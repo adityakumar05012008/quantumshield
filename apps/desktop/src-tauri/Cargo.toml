@@ -1,0 +1,51 @@
+[package]
+name = "quantumshield-desktop"
+description = "QuantumShield desktop app (Tauri 2): pairing and verified file transfers"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+license = "MIT OR Apache-2.0"
+
+# A workspace of its own: the main workspace's CI does not need WebKit/GTK to build it.
+[workspace]
+
+[lib]
+name = "quantumshield_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+qs-core = { path = "../../../crates/qs-core" }
+qs-identity = { path = "../../../crates/qs-identity" }
+qs-crypto = { path = "../../../crates/qs-crypto" }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync", "time"] }
+zeroize = "1"
+
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }
+
+# Argon2id and the PQ primitives are slow unoptimised; tests and debug builds stay usable.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = "debuginfo"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "warn"

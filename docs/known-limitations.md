@@ -66,7 +66,14 @@ This list is meant to be complete and plain. If something is not here and you th
 * **Traffic analysis.** File sizes are padded only to the chunk size, and timing is not hidden.
 * **Compromised endpoints.** Malware on your computer can read your files before encryption and after decryption, and can capture your passphrase. No protocol can prevent that (QS-DOC-02 §7).
 
-## 6. Platforms
+## 6. Desktop app
+
+* **The passphrase passes through the web view.** You type it into the app's page, which hands it to the Rust side over IPC. The Rust side wipes its copy after use, but JavaScript strings cannot be wiped, so a copy may stay in the web view's memory until it is reused.
+* **Closing the window quits the app.** There is no background mode or tray icon. Transfers and discovery stop until you open it again.
+* **No automatic updates.** Install new versions yourself.
+* **No QR codes yet.** Invitations are copied as text.
+
+## 7. Platforms
 
 * **Tested platforms.**
   - Developed and tested on macOS (Apple silicon).

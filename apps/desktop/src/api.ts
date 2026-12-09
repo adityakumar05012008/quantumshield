@@ -1,0 +1,128 @@
+// Typed access to the QuantumShield service in the Rust side of the app (src-tauri/src/lib.rs).
+// Types mirror qs_core's serialized structs.
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+export interface Status {
+  exists: boolean;
+  unlocked: boolean;
+  download_dir: string;
+}
+
+export interface MeInfo {
+  device_id: string;
+  name: string;
+  fingerprint: string;
+  profile: string;
+  signature: string;
+  listen: string;
+  addresses: string[];
+  discovery: boolean;
+}
+
+export interface PeerInfo {
+  device_id: string;
+  name: string;
+  platform: string;
+  fingerprint: string;
+  suite: string;
+  paired_at: number;
+  online: boolean;
+  connected: boolean;
+  address: string | null;
+}
+
+export type TransferState =
+  | { kind: "waiting_for_peer" }
+  | { kind: "offered" }
+  | { kind: "awaiting_decision" }
+  | { kind: "running" }
+  | { kind: "completed" }
+  | { kind: "failed"; reason: string };
+
+export interface ReceivedFile {
+  path: string;
+  sha384: string;
+}
+
+export interface TransferInfo {
+  id: string;
+  peer: string;
+  peer_name: string;
+  direction: "send" | "receive";
+  state: TransferState;
+  names: string[];
+  files: number;
+  total_bytes: number;
+  done_bytes: number;
+  note: string;
+  dest: string | null;
+  received: ReceivedFile[];
+  expires_at: number;
+  created_ms: number;
+  updated_ms: number;
+}
+
+export interface LogEntry {
+  time_ms: number;
+  level: "info" | "warning" | "security";
+  message: string;
+}
+
+export interface InviteInfo {
+  text: string;
+  expires_at: number;
+}
+
+export type CoreEvent =
+  | { type: "peers_changed" }
+  | {
+      type: "pairing_confirm";
+      pairing_id: number;
+      peer_name: string;
+      platform: string;
+      fingerprint: string;
+      device_id: string;
+      problem: string | null;
+    }
+  | { type: "pairing_finished"; pairing_id: number; ok: boolean; message: string }
+  | { type: "invitation_closed" }
+  | ({ type: "transfer" } & TransferInfo)
+  | ({ type: "log" } & LogEntry)
+  | { type: "resync" };
+
+export type PairingRequest = Extract<CoreEvent, { type: "pairing_confirm" }>;
+
+export const api = {
+  status: () => invoke<Status>("status"),
+  passphraseOk: (passphrase: string, name: string) => invoke<boolean>("passphrase_ok", { passphrase, name }),
+  create: (name: string, passphrase: string, high: boolean) => invoke<MeInfo>("create", { name, passphrase, high }),
+  unlock: (passphrase: string) => invoke<MeInfo>("unlock", { passphrase }),
+  lock: () => invoke<void>("lock"),
+  me: () => invoke<MeInfo>("me"),
+  peers: () => invoke<PeerInfo[]>("peers"),
+  transfers: () => invoke<TransferInfo[]>("transfers"),
+  log: () => invoke<LogEntry[]>("log"),
+  invite: () => invoke<InviteInfo>("invite"),
+  cancelInvite: () => invoke<void>("cancel_invite"),
+  join: (text: string) => invoke<number>("join", { text }),
+  decidePairing: (pairingId: number, approve: boolean) => invoke<void>("decide_pairing", { pairingId, approve }),
+  send: (peer: string, paths: string[], note: string) => invoke<string>("send", { peer, paths, note }),
+  accept: (id: string, dest: string | null) => invoke<void>("accept", { id, dest }),
+  decline: (id: string) => invoke<void>("decline", { id }),
+  cancel: (id: string) => invoke<void>("cancel", { id }),
+  revoke: (peer: string, reason: "removed" | "lost" | "compromised") => invoke<void>("revoke", { peer, reason }),
+  setPeerAddress: (peer: string, address: string) => invoke<void>("set_peer_address", { peer, address }),
+  connect: (peer: string) => invoke<void>("connect", { peer }),
+};
+
+export function onCoreEvent(handler: (e: CoreEvent) => void): Promise<UnlistenFn> {
+  return listen<CoreEvent>("qs://event", (e) => handler(e.payload));
+}
+
+/** Error text from a rejected command. */
+export function errorText(e: unknown): string {
+  if (typeof e === "string") return e;
+  if (e instanceof Error) return e.message;
+  return "Something went wrong.";
+}

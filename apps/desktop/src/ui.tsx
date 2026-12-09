@@ -1,0 +1,109 @@
+import { useEffect, useRef, type ReactNode } from "react";
+
+export function formatBytes(n: number): string {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let v = n;
+  let i = 0;
+  while (v >= 1000 && i < units.length - 1) {
+    v /= 1000;
+    i++;
+  }
+  return i === 0 ? `${n} B` : `${v.toFixed(v < 10 ? 1 : 0)} ${units[i]}`;
+}
+
+export function formatTime(ms: number): string {
+  return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+export function formatDate(seconds: number): string {
+  return new Date(seconds * 1000).toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" });
+}
+
+/** The last path component, for either separator. */
+export function baseName(p: string): string {
+  const parts = p.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? p;
+}
+
+/** A fingerprint as a grid of 5-digit groups, easy to compare aloud. */
+export function Fingerprint({ value, large }: { value: string; large?: boolean }) {
+  const groups = value.split(/\s+/).filter(Boolean);
+  return (
+    <div className={large ? "fingerprint large" : "fingerprint"} aria-label={`Fingerprint ${value}`}>
+      {groups.map((g, i) => (
+        <span key={i}>{g}</span>
+      ))}
+    </div>
+  );
+}
+
+export function Modal({
+  title,
+  children,
+  onClose,
+  wide,
+}: {
+  title: string;
+  children: ReactNode;
+  onClose?: () => void;
+  wide?: boolean;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && onClose) onClose();
+    };
+    window.addEventListener("keydown", key);
+    ref.current?.focus();
+    return () => window.removeEventListener("keydown", key);
+  }, [onClose]);
+  return (
+    <div className="backdrop">
+      <div className={wide ? "modal wide" : "modal"} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={ref}>
+        <div className="modal-head">
+          <h2>{title}</h2>
+          {onClose && (
+            <button className="icon-button" onClick={onClose} aria-label="Close">
+              ×
+            </button>
+          )}
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export function Spinner({ label }: { label?: string }) {
+  return (
+    <span className="spinner-wrap">
+      <span className="spinner" aria-hidden="true" />
+      {label && <span>{label}</span>}
+    </span>
+  );
+}
+
+export function StatusDot({ connected, online }: { connected: boolean; online: boolean }) {
+  const cls = connected ? "dot connected" : online ? "dot online" : "dot offline";
+  const label = connected ? "Connected" : online ? "On this network" : "Not seen";
+  return (
+    <span className="status">
+      <span className={cls} aria-hidden="true" />
+      {label}
+    </span>
+  );
+}
+
+/** A progress bar whose width is set through the CSSOM (allowed by the strict CSP). */
+export function Progress({ value, max }: { value: number; max: number }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const pct = max > 0 ? Math.min(100, (value / max) * 100) : 0;
+  useEffect(() => {
+    ref.current?.style.setProperty("width", `${pct}%`);
+  }, [pct]);
+  return (
+    <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct)}>
+      <div className="progress-fill" ref={ref} />
+    </div>
+  );
+}

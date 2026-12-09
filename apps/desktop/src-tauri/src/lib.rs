@@ -1,0 +1,318 @@
+//! QuantumShield desktop app: a thin Tauri shell around `qs-core`.
+//!
+//! The web view gets only the commands below (listed in `build.rs`, granted in
+//! `capabilities/default.json`) and one event channel, `qs://event`, carrying `qs_core::CoreEvent`.
+//! It never sees key material: passphrases go in, and only public data (names, fingerprints,
+//! addresses, transfer state, log lines) comes out.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use qs_core::{Config, Core, InviteInfo, LogEntry, MeInfo, PeerInfo, TransferInfo};
+use qs_identity::RevocationReason;
+use serde::Serialize;
+use tauri::{AppHandle, Builder, Emitter, Manager, RunEvent, Runtime, State};
+use tokio::sync::Mutex;
+use zeroize::Zeroizing;
+
+/// Event channel to the web view.
+const EVENT: &str = "qs://event";
+
+struct AppState {
+    core: Mutex<Option<Core>>,
+    data_dir: PathBuf,
+    download_dir: PathBuf,
+    low_memory_kdf: bool,
+}
+
+/// Where the app keeps its identity and saves received files.
+#[derive(Clone, Debug)]
+pub struct Dirs {
+    /// Identity, keys and trust store.
+    pub data_dir: PathBuf,
+    /// Default folder for received files.
+    pub download_dir: PathBuf,
+    /// Argon2id at the floor parameters (tests only).
+    pub low_memory_kdf: bool,
+}
+
+type CmdResult<T> = Result<T, String>;
+
+impl AppState {
+    fn new(d: Dirs) -> Self {
+        Self {
+            core: Mutex::new(None),
+            data_dir: d.data_dir,
+            download_dir: d.download_dir,
+            low_memory_kdf: d.low_memory_kdf,
+        }
+    }
+
+    async fn core(&self) -> CmdResult<Core> {
+        self.core.lock().await.clone().ok_or_else(|| "QuantumShield is locked.".to_owned())
+    }
+
+    fn config(&self) -> Config {
+        let mut c = Config::new(self.data_dir.clone(), self.download_dir.clone());
+        c.low_memory_kdf = self.low_memory_kdf;
+        c
+    }
+}
+
+#[derive(Serialize)]
+struct Status {
+    /// An identity exists in the data folder.
+    exists: bool,
+    /// It is unlocked and the service is running.
+    unlocked: bool,
+    /// Where received files go by default.
+    download_dir: String,
+}
+
+#[tauri::command]
+async fn status(state: State<'_, AppState>) -> CmdResult<Status> {
+    Ok(Status {
+        exists: Core::exists(&state.data_dir),
+        unlocked: state.core.lock().await.is_some(),
+        download_dir: state.download_dir.display().to_string(),
+    })
+}
+
+/// Live feedback while the user types a new passphrase. The final check is in `create`.
+#[tauri::command]
+fn passphrase_ok(passphrase: String, name: String) -> bool {
+    let passphrase = Zeroizing::new(passphrase);
+    qs_identity::passphrase_is_strong(&passphrase, &[name.as_str(), "quantumshield"])
+}
+
+/// Forwards service events to the web view until the service stops.
+fn forward_events<R: Runtime>(app: &AppHandle<R>, core: &Core) {
+    let mut rx = core.subscribe();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        use tokio::sync::broadcast::error::RecvError;
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    let _ = app.emit(EVENT, &ev);
+                }
+                // Missed events: the UI reloads everything.
+                Err(RecvError::Lagged(_)) => {
+                    let _ = app.emit(EVENT, serde_json::json!({ "type": "resync" }));
+                }
+                Err(RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
+#[tauri::command]
+async fn create<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    name: String,
+    passphrase: String,
+    high: bool,
+) -> CmdResult<MeInfo> {
+    let passphrase = Zeroizing::new(passphrase);
+    let mut slot = state.core.lock().await;
+    if slot.is_some() {
+        return Err("Already unlocked.".into());
+    }
+    let core = Core::create(state.config(), name.trim(), passphrase, high).await.map_err(|e| e.0)?;
+    forward_events(&app, &core);
+    let me = core.me();
+    *slot = Some(core);
+    Ok(me)
+}
+
+#[tauri::command]
+async fn unlock<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, passphrase: String) -> CmdResult<MeInfo> {
+    let passphrase = Zeroizing::new(passphrase);
+    let mut slot = state.core.lock().await;
+    if let Some(c) = slot.as_ref() {
+        return Ok(c.me());
+    }
+    let core = Core::unlock(state.config(), passphrase).await.map_err(|e| e.0)?;
+    forward_events(&app, &core);
+    let me = core.me();
+    *slot = Some(core);
+    Ok(me)
+}
+
+/// Stops the service and forgets the unlocked keys.
+#[tauri::command]
+async fn lock(state: State<'_, AppState>) -> CmdResult<()> {
+    let core = state.core.lock().await.take();
+    if let Some(c) = core {
+        c.shutdown().await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn me(state: State<'_, AppState>) -> CmdResult<MeInfo> {
+    Ok(state.core().await?.me())
+}
+
+#[tauri::command]
+async fn peers(state: State<'_, AppState>) -> CmdResult<Vec<PeerInfo>> {
+    Ok(state.core().await?.peers())
+}
+
+#[tauri::command]
+async fn transfers(state: State<'_, AppState>) -> CmdResult<Vec<TransferInfo>> {
+    Ok(state.core().await?.transfers())
+}
+
+#[tauri::command]
+async fn log(state: State<'_, AppState>) -> CmdResult<Vec<LogEntry>> {
+    Ok(state.core().await?.log())
+}
+
+#[tauri::command]
+async fn invite(state: State<'_, AppState>) -> CmdResult<InviteInfo> {
+    state.core().await?.invite().map_err(|e| e.0)
+}
+
+#[tauri::command]
+async fn cancel_invite(state: State<'_, AppState>) -> CmdResult<()> {
+    state.core().await?.cancel_invite();
+    Ok(())
+}
+
+#[tauri::command]
+async fn join(state: State<'_, AppState>, text: String) -> CmdResult<u64> {
+    state.core().await?.join(text.trim()).map_err(|e| e.0)
+}
+
+#[tauri::command]
+async fn decide_pairing(state: State<'_, AppState>, pairing_id: u64, approve: bool) -> CmdResult<()> {
+    state.core().await?.decide_pairing(pairing_id, approve).map_err(|e| e.0)
+}
+
+#[tauri::command]
+async fn send(state: State<'_, AppState>, peer: String, paths: Vec<String>, note: String) -> CmdResult<String> {
+    if paths.is_empty() {
+        return Err("Choose at least one file or folder.".into());
+    }
+    let paths = paths.into_iter().map(PathBuf::from).collect();
+    state.core().await?.send(&peer, paths, note).await.map_err(|e| e.0)
+}
+
+#[tauri::command]
+async fn accept(state: State<'_, AppState>, id: String, dest: Option<String>) -> CmdResult<()> {
+    state.core().await?.accept(&id, dest.map(PathBuf::from)).map_err(|e| e.0)
+}
+
+#[tauri::command]
+async fn decline(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    state.core().await?.decline(&id).map_err(|e| e.0)
+}
+
+#[tauri::command]
+async fn cancel(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    state.core().await?.cancel(&id).map_err(|e| e.0)
+}
+
+#[tauri::command]
+async fn revoke(state: State<'_, AppState>, peer: String, reason: String) -> CmdResult<()> {
+    let reason = match reason.as_str() {
+        "lost" => RevocationReason::LostOrStolen,
+        "compromised" => RevocationReason::Compromised,
+        _ => RevocationReason::Removed,
+    };
+    state.core().await?.revoke(&peer, reason).map_err(|e| e.0)
+}
+
+#[tauri::command]
+async fn set_peer_address(state: State<'_, AppState>, peer: String, address: String) -> CmdResult<()> {
+    let addr: SocketAddr = address
+        .trim()
+        .parse()
+        .map_err(|_| "Enter the address as IP:port, for example 192.168.1.20:47801.".to_owned())?;
+    state.core().await?.set_peer_address(&peer, addr).map_err(|e| e.0)
+}
+
+#[tauri::command]
+async fn connect(state: State<'_, AppState>, peer: String) -> CmdResult<()> {
+    state.core().await?.connect(&peer).map_err(|e| e.0)
+}
+
+/// The app without its window system: plugins, state and commands. `dirs` overrides the
+/// platform folders (tests).
+pub fn app_builder<R: Runtime>(builder: Builder<R>, dirs: Option<Dirs>) -> Builder<R> {
+    let builder = builder.plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_opener::init());
+    let builder = match dirs {
+        Some(d) => builder.manage(AppState::new(d)),
+        None => builder.setup(|app| {
+            let data_dir = app.path().app_data_dir()?;
+            let download_dir =
+                app.path().download_dir().unwrap_or_else(|_| data_dir.join("Downloads")).join("QuantumShield");
+            app.manage(AppState::new(Dirs { data_dir, download_dir, low_memory_kdf: false }));
+            Ok(())
+        }),
+    };
+    builder.invoke_handler(tauri::generate_handler![
+        status,
+        passphrase_ok,
+        create,
+        unlock,
+        lock,
+        me,
+        peers,
+        transfers,
+        log,
+        invite,
+        cancel_invite,
+        join,
+        decide_pairing,
+        send,
+        accept,
+        decline,
+        cancel,
+        revoke,
+        set_peer_address,
+        connect,
+    ])
+}
+
+/// The app's configuration, assets and permissions, compiled in from `tauri.conf.json` and
+/// `capabilities/`.
+#[must_use]
+pub fn context<R: Runtime>() -> tauri::Context<R> {
+    tauri::generate_context!()
+}
+
+/// Stops the service, if it runs: closes sessions in an orderly way and stops announcing this
+/// device.
+fn shutdown<R: Runtime>(handle: &AppHandle<R>) {
+    let state = handle.state::<AppState>();
+    tauri::async_runtime::block_on(async {
+        let core = state.core.lock().await.take();
+        if let Some(c) = core {
+            c.shutdown().await;
+        }
+    });
+}
+
+/// Builds and runs the app.
+///
+/// # Panics
+/// If the window system cannot start (nothing useful can be done then).
+#[allow(clippy::expect_used)]
+pub fn run() {
+    // Refuse to run on a machine where the primitives give wrong answers.
+    if qs_crypto::selftest::run().is_err() {
+        eprintln!("QuantumShield: cryptographic self-test failed; refusing to run.");
+        std::process::exit(1);
+    }
+    let app = app_builder(tauri::Builder::default(), None)
+        .build(context())
+        .expect("QuantumShield could not start its window");
+    app.run(|handle, event| {
+        if let RunEvent::Exit = event {
+            shutdown(handle);
+        }
+    });
+}

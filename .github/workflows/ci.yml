@@ -1,4 +1,4 @@
-# QuantumShield CI (Stage 3). Before the repository is public, pin every third-party action to
+# QuantumShield CI. Before the repository is public, pin every third-party action to
 # a full commit SHA (supply-chain hardening, QS-DOC-02); tags are used here until then.
 name: ci
 
@@ -51,6 +51,32 @@ jobs:
         run: cargo test --release -p qs-fuzz --test stable_runner
         env:
           QS_FUZZ_ITERS: "20000"
+
+  desktop:
+    name: desktop app (macOS)
+    needs: policy
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+      - run: npm ci
+      - run: npm audit --omit=dev
+      - run: npm run build # type check, then the production bundle the app embeds
+      - run: cargo clippy --all-targets
+        working-directory: apps/desktop/src-tauri
+      - run: cargo test
+        working-directory: apps/desktop/src-tauri
 
   fuzz:
     name: libFuzzer, 1 h per target

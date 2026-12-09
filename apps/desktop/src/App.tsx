@@ -1,0 +1,246 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  api,
+  errorText,
+  onCoreEvent,
+  type CoreEvent,
+  type InviteInfo,
+  type LogEntry,
+  type MeInfo,
+  type PairingRequest,
+  type PeerInfo,
+  type TransferInfo,
+} from "./api";
+import { CreateIdentity, Unlock } from "./views/Welcome";
+import { AddDevice, ConfirmPairing } from "./views/Pairing";
+import { Devices } from "./views/Devices";
+import { Send } from "./views/Send";
+import { Transfers } from "./views/Transfers";
+import { Activity, ThisDevice } from "./views/Info";
+import { Spinner } from "./ui";
+
+type Gate = { kind: "loading" } | { kind: "create" } | { kind: "unlock" } | { kind: "ready"; me: MeInfo };
+
+export function App() {
+  const [gate, setGate] = useState<Gate>({ kind: "loading" });
+  const [downloadDir, setDownloadDir] = useState("");
+  const [fatal, setFatal] = useState("");
+
+  const refreshGate = useCallback(async () => {
+    try {
+      const s = await api.status();
+      setDownloadDir(s.download_dir);
+      if (s.unlocked) setGate({ kind: "ready", me: await api.me() });
+      else setGate({ kind: s.exists ? "unlock" : "create" });
+    } catch (e) {
+      setFatal(errorText(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshGate();
+  }, [refreshGate]);
+
+  if (fatal) return <div className="welcome"><p className="error">{fatal}</p></div>;
+  switch (gate.kind) {
+    case "loading":
+      return (
+        <div className="welcome">
+          <Spinner label="Starting…" />
+        </div>
+      );
+    case "create":
+      return <CreateIdentity onDone={(me) => setGate({ kind: "ready", me })} />;
+    case "unlock":
+      return <Unlock onDone={(me) => setGate({ kind: "ready", me })} />;
+    case "ready":
+      return (
+        <Main
+          initialMe={gate.me}
+          downloadDir={downloadDir}
+          onLock={async () => {
+            await api.lock();
+            setGate({ kind: "unlock" });
+          }}
+        />
+      );
+  }
+}
+
+type Tab = "devices" | "send" | "transfers" | "activity" | "device";
+
+interface Toast {
+  id: number;
+  text: string;
+  bad: boolean;
+}
+
+function Main({ initialMe, downloadDir, onLock }: { initialMe: MeInfo; downloadDir: string; onLock: () => void }) {
+  const [tab, setTab] = useState<Tab>("devices");
+  const [me, setMe] = useState<MeInfo>(initialMe);
+  const [peers, setPeers] = useState<PeerInfo[]>([]);
+  const [transfers, setTransfers] = useState<TransferInfo[]>([]);
+  const [log, setLog] = useState<LogEntry[]>([]);
+  const [pairings, setPairings] = useState<PairingRequest[]>([]);
+  const [adding, setAdding] = useState(false);
+  const [invite, setInvite] = useState<InviteInfo | null>(null);
+  const [joining, setJoining] = useState(false);
+  const [target, setTarget] = useState("");
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const toastId = useRef(0);
+
+  const notify = useCallback((text: string, bad = false) => {
+    const id = ++toastId.current;
+    setToasts((t) => [...t, { id, text, bad }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), bad ? 8000 : 4500);
+  }, []);
+
+  const reloadAll = useCallback(async () => {
+    try {
+      const [m, p, t, l] = await Promise.all([api.me(), api.peers(), api.transfers(), api.log()]);
+      setMe(m);
+      setPeers(p);
+      setTransfers(t);
+      setLog(l);
+    } catch (e) {
+      notify(errorText(e), true);
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    const handle = (e: CoreEvent) => {
+      switch (e.type) {
+        case "peers_changed":
+          api.peers().then(setPeers, () => {});
+          break;
+        case "transfer": {
+          const { type: _type, ...t } = e;
+          setTransfers((list) => {
+            const i = list.findIndex((x) => x.id === t.id);
+            if (i < 0) return [t, ...list];
+            const copy = list.slice();
+            copy[i] = t;
+            return copy;
+          });
+          if (t.direction === "receive" && t.state.kind === "awaiting_decision") {
+            notify(`${t.peer_name} wants to send you ${t.files} file${t.files === 1 ? "" : "s"}.`);
+          }
+          break;
+        }
+        case "log": {
+          const { type: _type, ...l } = e;
+          setLog((list) => [...list.slice(-999), l]);
+          if (l.level === "security") notify(l.message, true);
+          break;
+        }
+        case "pairing_confirm":
+          setPairings((p) => [...p.filter((x) => x.pairing_id !== e.pairing_id), e]);
+          setAdding(false);
+          break;
+        case "pairing_finished":
+          setPairings((p) => p.filter((x) => x.pairing_id !== e.pairing_id));
+          setJoining(false);
+          setInvite(null);
+          notify(e.message, !e.ok);
+          api.peers().then(setPeers, () => {});
+          break;
+        case "invitation_closed":
+          setInvite(null);
+          break;
+        case "resync":
+          void reloadAll();
+          break;
+      }
+    };
+    let stop: (() => void) | undefined;
+    let cancelled = false;
+    onCoreEvent(handle).then((f) => {
+      if (cancelled) f();
+      else stop = f;
+    });
+    void reloadAll();
+    // Online status also changes by timeout; refresh it now and then.
+    const t = setInterval(() => api.peers().then(setPeers, () => {}), 5000);
+    return () => {
+      cancelled = true;
+      stop?.();
+      clearInterval(t);
+    };
+  }, [notify, reloadAll]);
+
+  const pending = transfers.filter((t) => t.state.kind === "awaiting_decision").length;
+  const active = transfers.filter((t) => t.state.kind === "running").length;
+  const currentPairing = pairings[0];
+
+  const nav: { id: Tab; label: string; badge?: number }[] = [
+    { id: "devices", label: "Devices" },
+    { id: "send", label: "Send" },
+    { id: "transfers", label: "Transfers", badge: pending || active || undefined },
+    { id: "activity", label: "Activity" },
+    { id: "device", label: "This device" },
+  ];
+
+  return (
+    <div className="shell">
+      <nav className="sidebar" aria-label="Sections">
+        <div className="brand">
+          <img src="/icon.png" alt="" />
+          <span>QuantumShield</span>
+        </div>
+        {nav.map((n) => (
+          <button key={n.id} className={tab === n.id ? "nav active" : "nav"} onClick={() => setTab(n.id)}>
+            {n.label}
+            {n.badge ? <span className={pending ? "count attention" : "count"}>{n.badge}</span> : null}
+          </button>
+        ))}
+        <div className="sidebar-foot">
+          <span className="muted small">{me.name}</span>
+          <span className="tag">Development build · not audited</span>
+        </div>
+      </nav>
+      <main className="content">
+        {tab === "devices" && (
+          <Devices
+            peers={peers}
+            onAdd={() => setAdding(true)}
+            onSendTo={(id) => {
+              setTarget(id);
+              setTab("send");
+            }}
+            notify={notify}
+          />
+        )}
+        {tab === "send" && <Send peers={peers} target={target} setTarget={setTarget} onSent={() => setTab("transfers")} />}
+        {tab === "transfers" && <Transfers transfers={transfers} notify={notify} />}
+        {tab === "activity" && <Activity log={log} />}
+        {tab === "device" && <ThisDevice me={me} downloadDir={downloadDir} onLock={onLock} />}
+      </main>
+      {adding && !currentPairing && (
+        <AddDevice
+          invite={invite}
+          setInvite={setInvite}
+          joining={joining}
+          setJoining={setJoining}
+          onClose={() => setAdding(false)}
+        />
+      )}
+      {currentPairing && (
+        <ConfirmPairing
+          request={currentPairing}
+          me={me}
+          onDone={(approved) => {
+            setPairings((p) => p.slice(1));
+            if (approved) notify("Waiting for the other device to confirm…");
+          }}
+        />
+      )}
+      <div className="toasts" aria-live="polite">
+        {toasts.map((t) => (
+          <div key={t.id} className={t.bad ? "toast bad" : "toast"}>
+            {t.text}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

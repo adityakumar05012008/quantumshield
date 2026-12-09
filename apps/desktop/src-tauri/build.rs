@@ -1,0 +1,30 @@
+fn main() {
+    // The app's own commands. Declaring them means each needs a permission, granted in
+    // capabilities/default.json through the `allow-app-commands` set (permissions/app.toml).
+    let commands = &[
+        "status",
+        "passphrase_ok",
+        "create",
+        "unlock",
+        "lock",
+        "me",
+        "peers",
+        "transfers",
+        "log",
+        "invite",
+        "cancel_invite",
+        "join",
+        "decide_pairing",
+        "send",
+        "accept",
+        "decline",
+        "cancel",
+        "revoke",
+        "set_peer_address",
+        "connect",
+    ];
+    tauri_build::try_build(
+        tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(commands)),
+    )
+    .unwrap_or_else(|e| panic!("tauri build: {e:#}"));
+}

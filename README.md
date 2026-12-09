@@ -4,7 +4,7 @@ A post-quantum, end-to-end encrypted, peer-to-peer file-sharing application for 
 
 > **Status: development version 0.1. Not audited. Unsigned builds.**
 >
-> Two computers on the same network can pair with an invitation and send each other files and folders. Transport is QUIC with hybrid post-quantum TLS. QSH sessions use ML-KEM-768 + X25519 and ML-DSA identities. Every file is verified against a signed manifest. This works from the `qs` command-line client today.
+> Two computers on the same network can pair with an invitation and send each other files and folders. Transport is QUIC with hybrid post-quantum TLS. QSH sessions use ML-KEM-768 + X25519 and ML-DSA identities. Every file is verified against a signed manifest. This works from the **desktop app** (Tauri; built and tested on macOS) and from the `qs` command-line client. See the [user guide](docs/user-guide.md).
 >
 > **Not yet built:**
 > - the rendezvous server and relays, so connections over the internet without a VPN;
@@ -30,6 +30,7 @@ Each device has an **ML-DSA-65** identity (FIPS 204). Devices are paired by QR c
 | QS-DOC-04 | [Development Roadmap](docs/04-development-roadmap.md) | Draft v0.1 |
 | QS-DOC-05 | [Network Protocol](docs/05-network-protocol.md) | Draft v0.1 (direct connections and LAN presence; no server yet) |
 | QS-DOC-06 | [File Transfer Protocol](docs/06-file-transfer-protocol.md) | Draft v0.1 |
+| | [Installation and user guide](docs/user-guide.md) | 2026-12-10 |
 | | [Known limitations](docs/known-limitations.md) | 2026-12-10 |
 
 | ADR-0001 | [aws-lc-rs API verification](docs/adr/0001-aws-lc-rs-api-verification.md) | Accepted |
@@ -39,6 +40,7 @@ Each device has an **ML-DSA-65** identity (FIPS 204). Devices are paired by QR c
 | Test record | [Stage 3 cryptographic prototype](docs/test-reports/stage3-crypto-prototype.md) | 2026-12-10 |
 | Test record | [Stage 4 direct networking](docs/test-reports/stage4-network.md) | 2026-12-10 |
 | Test record | [Stage 5 file transfer](docs/test-reports/stage5-file-transfer.md) | 2026-12-10 |
+| Test record | [Stage 7 desktop app](docs/test-reports/stage7-desktop.md) | 2026-12-10 |
 
 The remaining required documents (key management, API, security testing report) are scheduled in QS-DOC-04 §6.
 
@@ -54,6 +56,7 @@ The remaining required documents (key management, API, security testing report) 
 | [`crates/qs-net`](crates/qs-net) | QUIC transport (X25519MLKEM768-only TLS 1.3, certificate pinning, channel binding), signaling envelopes, LAN presence |
 | [`crates/qs-core`](crates/qs-core) | The service shared by the CLI and the desktop app: pairing, sessions, presence, transfers, events |
 | [`crates/qs-cli`](crates/qs-cli) | `qs`, the command-line client |
+| [`apps/desktop`](apps/desktop) | The desktop app: Tauri 2 shell (`src-tauri`, its own Cargo workspace) and React UI (`src`) |
 | [`crates/qs-fuzz`](crates/qs-fuzz), [`fuzz/`](fuzz) | Fuzz targets with oracles: a stable mutation runner, plus cargo-fuzz targets for libFuzzer |
 
 Build and test (the Rust toolchain is pinned in `rust-toolchain.toml`):
@@ -64,6 +67,12 @@ cargo test --workspace
 
 ```bash
 cargo clippy --workspace --all-targets && ./scripts/check-policy.sh
+```
+
+Build the desktop app (Node.js 20+; see the [user guide](docs/user-guide.md) for platform prerequisites). The app bundle and installer land in `apps/desktop/src-tauri/target/release/bundle/`:
+
+```bash
+cd apps/desktop && npm ci && npx tauri build
 ```
 
 Pair two local installations and send files between them (throwaway directories, demo passphrases, loopback only):

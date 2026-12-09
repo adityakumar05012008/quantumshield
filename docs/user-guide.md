@@ -1,0 +1,120 @@
+# QuantumShield: Installation and User Guide
+
+| | |
+|---|---|
+| Document | Installation guide and user guide (required documents, QS-DOC-04 §6) |
+| Date | 2026-12-10 |
+| Applies to | Version 0.1 (development): the desktop app and the `qs` command-line client |
+
+> **Before you rely on it.** QuantumShield 0.1 has not been audited, and its builds are not code-signed. Read [Known limitations](known-limitations.md) first. Most importantly, both devices must be on the same network (or reachable over a VPN); there is no internet relay yet.
+
+## 1. Install
+
+There are no signed release downloads yet. Build from source, or use a build someone you trust made for you.
+
+### 1.1 Prerequisites
+
+| | macOS 11+ | Windows 10/11 | Linux |
+|---|---|---|---|
+| Rust | [rustup](https://rustup.rs); the repository pins 1.100.1 and rustup installs it on first build | same | same |
+| Node.js | 20 or later, for the desktop app only | same | same |
+| System | Xcode Command Line Tools (`xcode-select --install`) | Microsoft C++ Build Tools, WebView2 (preinstalled on Windows 11); the crypto library (aws-lc-rs) may also need CMake and NASM, see its build documentation | `libwebkit2gtk-4.1-dev`, `build-essential`, `libssl-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev` (Debian/Ubuntu names) |
+
+Windows and Linux builds of the desktop app have not been tried yet (see Known limitations).
+
+### 1.2 Build the desktop app
+
+From the repository root:
+
+```bash
+cd apps/desktop && npm ci && npx tauri build
+```
+
+If macOS asks to let your terminal control Finder, that is the step that lays out the disk image window. Allow it, or build with `CI=true npx tauri build`, which skips that step.
+
+The result is in `apps/desktop/src-tauri/target/release/bundle/`:
+- macOS: `macos/QuantumShield.app` and `dmg/QuantumShield_0.1.0_*.dmg`;
+- Windows: an `.msi` and an `.exe` installer;
+- Linux: `.deb`, `.rpm` and `.AppImage`.
+
+**macOS: opening an unsigned app.**
+1. An app you built yourself opens normally. A copy that was downloaded or sent to you is refused the first time ("cannot be verified"). Open it only if you trust whoever built it: then go to System Settings → Privacy & Security, and choose **Open Anyway** next to the QuantumShield message.
+2. When QuantumShield first looks for your devices, macOS asks to let it **find devices on your local network**. Choose **Allow**: without it, QuantumShield cannot reach your other computers.
+
+### 1.3 Build the command-line client
+
+```bash
+cargo build --release --bin qs
+```
+
+The binary is `target/release/qs`. See the README for commands, or run `qs help`.
+
+## 2. First start
+
+1. **Name this device.** Other devices see this name when you pair.
+2. **Choose a passphrase.**
+   - Four or more random words work well. The app refuses passphrases that are easy to guess.
+   - It encrypts this device's keys (Argon2id, then AES-256-GCM).
+   - **There is no recovery.** If you forget it, create a new identity and pair your devices again.
+3. **Choose a security profile.**
+   - **Standard** suits almost everyone: hybrid ML-KEM-768 + X25519, ML-DSA-65 signatures.
+   - **High** uses ML-KEM-1024 and ML-DSA-87, post-quantum only. It pairs only with devices that also chose High. It cannot be changed later.
+
+Creating the keys takes a few seconds. After that, the app asks for the passphrase at each start.
+
+## 3. Pair two devices
+
+Both devices need QuantumShield and must be on the same network.
+
+1. On device A: **Devices → Add a device → Invite from this device.** A one-time invitation appears (`QS1INV:…`). It is valid for 10 minutes.
+2. Get that text to device B in a way you trust: a note to yourself, a message to your own account, or typing it in. **Treat it as secret**: anyone who has it while it is valid can try to pair with A. You would still see their fingerprint and have to approve them.
+3. On device B: **Devices → Add a device → Enter an invitation**, paste the text, and choose **Connect**.
+4. Both devices now show **Confirm the other device**, with both fingerprints. **Compare the fingerprints on the two screens**: side by side, or read them aloud. Each device must show the other's own fingerprint (under This device). If anything differs, choose **Decline**.
+5. Tick the box and choose **Pair** on both devices.
+
+The CLI equivalent: `qs invite` on A, `qs join --invite 'QS1INV:…'` on B. It shows the same fingerprints and asks the same question.
+
+## 4. Send and receive files
+
+* **Send.** Choose **Send** or a device's **Send files**. Pick the device, then add files and folders (or drop them on the window), add a note if you like, and choose **Send**.
+  - QuantumShield first hashes every file and signs a list of them.
+  - If the other device is not reachable, the transfer waits until it is, as long as both apps stay open.
+* **Receive.** An incoming offer appears under **Transfers → Needs your decision**, with the sender, file names, size and note. Choose **Accept** (saves to `Downloads/QuantumShield`), **Accept to folder…**, or **Decline**. Nothing is saved without your approval.
+* **Verification.**
+  - Every chunk is authenticated as it arrives, and every file is checked against the sender's signed hash before it appears under its real name.
+  - Partial data is kept in a hidden `.qs-partial` folder until then.
+  - A transfer that fails verification is stopped and its partial data removed.
+* **Interruptions.** If the connection drops, the transfer resumes when the devices reconnect, while both apps stay open. Closing either app abandons unfinished transfers; send them again.
+
+## 5. Remove a device
+
+**Devices → Remove…** revokes a paired device: this device refuses it from then on, permanently.
+- Choose "lost or stolen" or "compromised" when that is the reason.
+- Remove it on your other devices too. Revocation is per device.
+
+## 6. When devices cannot find each other
+
+1. Check that both are on the same network, and that the app is open and unlocked on both.
+2. On macOS, check System Settings → Privacy & Security → **Local Network**, and allow QuantumShield.
+3. Allow QuantumShield through any firewall: UDP 47801 (connections) and UDP 47802 (discovery).
+4. Some networks block discovery: guest Wi-Fi, "client isolation", some mesh systems. Use **Set address…** on the device card. Enter the other computer's address shown under its **This device → Reachable at**, for example `192.168.1.20:47801`.
+5. Over a VPN (for example WireGuard or Tailscale), use **Set address…** with the other device's VPN address.
+
+**Activity** lists connection attempts, refusals and verification results, and **Security events only** filters them.
+
+## 7. Where things are
+
+| | macOS | Windows | Linux |
+|---|---|---|---|
+| Identity, keys, paired devices | `~/Library/Application Support/app.quantumshield.desktop/` | `%APPDATA%\app.quantumshield.desktop\` | `~/.local/share/app.quantumshield.desktop/` |
+| Received files (default) | `~/Downloads/QuantumShield/` | `Downloads\QuantumShield\` | `~/Downloads/QuantumShield/` |
+
+* The key files are encrypted under your passphrase. The trust store (paired devices) is encrypted and authenticated with a storage key, which is itself kept encrypted under your passphrase.
+* Nothing else is stored: no history, no logs on disk.
+* To remove QuantumShield completely, delete the app and the identity folder. Deleting the identity is permanent: you would pair again with a new one.
+
+## 8. Good practice
+
+* Compare fingerprints every time you pair. It is the step that stops an attacker who can intercept the connection.
+* Keep the passphrase strong and unique. Lock the app (This device → Lock) or quit it when you step away. Locking stops the service, closes connections and releases the unlocked keys; the passphrase is needed again.
+* Keep your operating system updated. QuantumShield cannot protect files from malware on the computer itself.

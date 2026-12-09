@@ -1,0 +1,25 @@
+[[set]]
+identifier = "allow-app-commands"
+description = "Every QuantumShield command the main window uses."
+permissions = [
+  "allow-status",
+  "allow-passphrase-ok",
+  "allow-create",
+  "allow-unlock",
+  "allow-lock",
+  "allow-me",
+  "allow-peers",
+  "allow-transfers",
+  "allow-log",
+  "allow-invite",
+  "allow-cancel-invite",
+  "allow-join",
+  "allow-decide-pairing",
+  "allow-send",
+  "allow-accept",
+  "allow-decline",
+  "allow-cancel",
+  "allow-revoke",
+  "allow-set-peer-address",
+  "allow-connect",
+]
