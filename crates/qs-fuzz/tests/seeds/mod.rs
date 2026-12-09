@@ -234,3 +234,29 @@ pub fn transfer() -> Vec<Vec<u8>> {
         tagged(4, "caf\u{e9}/r\u{e9}sum\u{e9}.pdf".as_bytes().to_vec()),
     ]
 }
+
+pub fn network() -> Vec<Vec<u8>> {
+    use qs_net::signal::{SignalBody, SignalPlaintext};
+    let presence = SignalPlaintext {
+        sender: [1; 32],
+        counter: 1_796_852_449_000 * 1024,
+        timestamp_ms: 1_796_852_449_000,
+        body: SignalBody::Presence { port: 47801, cert_fp: [0xC3; 48] },
+    };
+    let direct = SignalPlaintext {
+        sender: [1; 32],
+        counter: 1_796_852_449_001 * 1024,
+        timestamp_ms: 1_796_852_449_001,
+        body: SignalBody::DirectConnect { channel_binding: [0x7E; 48] },
+    };
+    let k = qs_fuzz::network_key();
+    let fp = "c3".repeat(48);
+    vec![
+        tagged(0, presence.to_bytes().unwrap()),
+        tagged(0, direct.to_bytes().unwrap()),
+        tagged(1, k.seal(&[0x11; 32], &presence).unwrap()),
+        tagged(1, k.seal(&[0x22; 32], &direct).unwrap()),
+        tagged(2, format!("quic://192.168.1.20:47801,10.0.0.5:47801/{fp}").into_bytes()),
+        tagged(2, format!("quic://[fe80::1]:47801,169.254.10.2:5000/{fp}").into_bytes()),
+    ]
+}

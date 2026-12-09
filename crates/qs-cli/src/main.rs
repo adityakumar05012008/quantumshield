@@ -1,47 +1,47 @@
-//! `qs`: the QuantumShield developer CLI (Stage 3). It pairs two installations over loopback
-//! TCP with an invitation and exchanges text messages over QSH sessions.
+//! `qs`: the QuantumShield command-line client.
+//!
+//! It runs the same service as the desktop app (`qs-core`): QUIC with hybrid post-quantum TLS,
+//! QSH sessions, invitation pairing and verified file transfers.
 //!
 //! The passphrase comes from the `QS_PASSPHRASE` environment variable or, with
-//! `--passphrase-stdin`, from the first line of standard input. The OS-keystore path is not wired
-//! into the CLI yet (ADR-0003). This is a developer tool, not the product.
+//! `--passphrase-stdin`, from the first line of standard input. Nothing is written to the OS
+//! keystore (ADR-0003).
 #![allow(clippy::print_stdout, clippy::print_stderr)] // a CLI's job is to print
 
-mod net;
+use std::io::Write;
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
 
-use net::Conn;
+use qs_core::{Config, Core, CoreEvent, TransferInfo, TransferState};
 use qs_crypto::sig::SigAlg;
-use qs_identity::{
-    Install, KdfParams, KwkSource, NewTrustRecord, PairingMethod, RevocationReason, TrustRecord, Unlock, hex,
-};
-use qs_proto::{
-    Decision, Event, IdentityFields, InitiatorConfig, InvitationPayload, InvitationSlot, Limits, Pairing,
-    PairingStatus, Platform, ResponderConfig, Suite, Target, identity::fingerprint_display, pairing::InvitationError,
-};
-use std::{
-    io::{BufRead, Write},
-    net::{TcpListener, TcpStream},
-    path::PathBuf,
-    process::ExitCode,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use qs_identity::{Install, RevocationReason, Unlock, hex};
+use qs_proto::Suite;
+use qs_proto::identity::fingerprint_display;
+use tokio::io::AsyncBufReadExt;
+use tokio::sync::{broadcast, mpsc};
 use zeroize::Zeroizing;
-
-/// Application control type for a demo text message.
-const DEMO_TEXT: u16 = 0x0200;
-const MAX_TEXT: usize = 16 * 1024;
 
 const USAGE: &str = "\
 usage: qs <command> --dir DIR [options]
 
-  init    --name NAME [--high] [--low-memory]   create an identity (passphrase-protected)
-  show                                          print this device's ID and fingerprint
-  invite  [--addr 127.0.0.1:0] [--yes]          show an invitation and wait for one device to join
-  join    --invite TEXT [--connect ADDR] [--yes]  join with an invitation
-  peers                                         list paired devices and revocations
-  revoke  PEER [--reason lost|compromised|removed]  revoke a paired device (permanent)
-  listen  --peer PEER [--addr 127.0.0.1:0]      accept one session from PEER and print its messages
-  send    --peer PEER --connect ADDR --message TEXT  open a session to PEER and send TEXT
+  init     --name NAME [--high] [--low-memory]       create an identity (passphrase-protected)
+  show                                               this device's ID and fingerprint
+  peers                                              paired devices and revocations
+  revoke   PEER [--reason lost|compromised|removed]  revoke a paired device (permanent)
 
+  invite   [--yes]                                   show an invitation; pair with one device
+  join     --invite TEXT [--yes]                     pair using another device's invitation
+  send     PEER PATH... [--note TEXT] [--connect IP:PORT] [--wait SECS]
+                                                     send files/folders; waits until verified
+                                                     (gives up if the device is not reached
+                                                     within SECS, default 120; 0 = no limit)
+  receive  [--accept-from PEER] [--once]             wait for transfers (asks, unless from PEER)
+  run                                                interactive console (type `help`)
+
+Network options: --port N (default 47801), --bind IP (default all interfaces; 127.0.0.1 for
+a same-machine demo), --no-discovery, --download DIR (default DIR/downloads).
 PEER is a device-ID prefix (at least 4 hex digits) from `qs peers`.
 Passphrase: QS_PASSPHRASE, or --passphrase-stdin.";
 
@@ -51,7 +51,7 @@ struct Args {
     opts: Vec<(String, Option<String>)>,
 }
 
-const FLAGS: &[&str] = &["--high", "--low-memory", "--yes", "--passphrase-stdin"];
+const FLAGS: &[&str] = &["--high", "--low-memory", "--yes", "--passphrase-stdin", "--once", "--no-discovery"];
 
 impl Args {
     fn parse() -> Result<Self, String> {
@@ -90,7 +90,7 @@ impl Args {
     fn passphrase(&self) -> Result<Zeroizing<String>, String> {
         if self.flag("--passphrase-stdin") {
             let mut line = Zeroizing::new(String::new());
-            std::io::stdin().lock().read_line(&mut line).map_err(|e| e.to_string())?;
+            std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
             return Ok(Zeroizing::new(line.trim_end_matches(['\r', '\n']).to_owned()));
         }
         std::env::var("QS_PASSPHRASE")
@@ -98,39 +98,37 @@ impl Args {
             .map_err(|_| "set QS_PASSPHRASE or pass --passphrase-stdin".to_owned())
     }
 
-    fn unlock(&self) -> Result<Install, String> {
+    fn unlock_files(&self) -> Result<Install, String> {
         let pass = self.passphrase()?;
         Install::unlock(&self.dir()?, Unlock::Passphrase(&pass)).map_err(|e| e.to_string())
+    }
+
+    fn config(&self) -> Result<Config, String> {
+        let dir = self.dir()?;
+        let download = self.get("--download").map_or_else(|| dir.join("downloads"), PathBuf::from);
+        let mut cfg = Config::new(dir, download);
+        if let Some(p) = self.get("--port") {
+            cfg.port = Some(p.parse().map_err(|_| "--port needs a number")?);
+        }
+        if let Some(ip) = self.get("--bind") {
+            cfg.bind_ip = ip.parse::<IpAddr>().map_err(|_| "--bind needs an IP address")?;
+        }
+        if self.flag("--no-discovery") {
+            cfg.presence = None;
+        }
+        cfg.low_memory_kdf = self.flag("--low-memory");
+        Ok(cfg)
+    }
+
+    async fn start(&self) -> Result<Core, String> {
+        let cfg = self.config()?;
+        let pass = self.passphrase()?;
+        Core::unlock(cfg, pass).await.map_err(|e| e.to_string())
     }
 }
 
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
-fn suite_name(s: Suite) -> &'static str {
-    match s {
-        Suite::Standard => "Standard (X25519 + ML-KEM-768, ML-DSA)",
-        Suite::PqOnly => "PQ-only (ML-KEM-768, ML-DSA)",
-        Suite::High => "High (ML-KEM-1024, ML-DSA-87)",
-    }
-}
-
-fn alg_name(a: SigAlg) -> &'static str {
-    match a {
-        SigAlg::MlDsa65 => "ML-DSA-65",
-        SigAlg::MlDsa87 => "ML-DSA-87",
-    }
-}
-
-fn this_platform() -> Platform {
-    if cfg!(target_os = "macos") {
-        Platform::MacOs
-    } else if cfg!(target_os = "windows") {
-        Platform::Windows
-    } else {
-        Platform::Linux
-    }
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 fn confirm(prompt: &str, yes: bool) -> Result<bool, String> {
@@ -141,175 +139,67 @@ fn confirm(prompt: &str, yes: bool) -> Result<bool, String> {
     print!("{prompt} [y/N] ");
     std::io::stdout().flush().map_err(|e| e.to_string())?;
     let mut line = String::new();
-    std::io::stdin().lock().read_line(&mut line).map_err(|e| e.to_string())?;
+    std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
     Ok(matches!(line.trim(), "y" | "Y" | "yes"))
 }
 
-fn cmd_init(args: &Args) -> Result<(), String> {
-    let name = args.need("--name")?;
-    let (alg, profile) =
-        if args.flag("--high") { (SigAlg::MlDsa87, Suite::High) } else { (SigAlg::MlDsa65, Suite::Standard) };
-    let params = if args.flag("--low-memory") { KdfParams::FLOOR } else { KdfParams::DEFAULT };
-    let pass = args.passphrase()?;
-    let fields = IdentityFields {
-        created_at: now(),
-        display_name: name.to_owned(),
-        platform: this_platform(),
-        profile_suite: profile,
-        supported_suites: Suite::ALL.to_vec(),
-        doc_serial: 1,
-    };
-    let install = Install::create(&args.dir()?, KwkSource::Passphrase { passphrase: &pass, params }, alg, fields)
-        .map_err(|e| e.to_string())?;
-    println!("created identity for \"{name}\"");
-    print_identity(&install);
-    Ok(())
+fn size(n: u64) -> String {
+    const U: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let (mut v, mut i) = (n as f64, 0);
+    while v >= 1000.0 && i < 4 {
+        v /= 1000.0;
+        i += 1;
+    }
+    if i == 0 { format!("{n} B") } else { format!("{v:.1} {}", U[i]) }
 }
 
-fn print_identity(install: &Install) {
+// ------------------------------------------------------------------------------------------------
+// Offline commands (identity files only, no network)
+// ------------------------------------------------------------------------------------------------
+
+fn cmd_init(args: &Args) -> Result<(), String> {
+    let name = args.need("--name")?;
+    let pass = args.passphrase()?;
+    let mut cfg = args.config()?;
+    cfg.presence = None;
+    let rt = runtime()?;
+    rt.block_on(async {
+        let core = Core::create(cfg, name, pass, args.flag("--high")).await.map_err(|e| e.to_string())?;
+        println!("created identity for \"{name}\"");
+        print_me(&core);
+        core.shutdown().await;
+        Ok(())
+    })
+}
+
+fn print_me(core: &Core) {
+    let me = core.me();
+    println!("device id:   {}", me.device_id);
+    println!("name:        {}", me.name);
+    println!("fingerprint: {}", me.fingerprint);
+    println!("signature:   {}", me.signature);
+    println!("profile:     {}", me.profile);
+}
+
+fn cmd_show(args: &Args) -> Result<(), String> {
+    let install = args.unlock_files()?;
     let doc = install.identity().doc();
     println!("device id:   {}", hex(doc.device_id()));
     println!("name:        {}", doc.display_name());
     println!("fingerprint: {}", fingerprint_display(&doc.fingerprint()));
-    println!("signature:   {}", alg_name(doc.sig_alg()));
-    println!("profile:     {}", suite_name(doc.profile_suite()));
-}
-
-fn decide_and_store(conn: &mut Conn, mut pairing: Pairing, install: &mut Install, yes: bool) -> Result<bool, String> {
-    let peer = pairing.peer().clone();
-    println!("peer:        \"{}\" ({:?})", peer.display_name(), peer.platform());
-    println!("peer id:     {}", hex(peer.device_id()));
-    println!("fingerprint: {}", fingerprint_display(&peer.fingerprint()));
-    let approve = match pairing.pinned_suite() {
-        Ok(s) => {
-            println!("pinned:      {}", suite_name(s));
-            confirm("pair with this device?", yes)?
-        }
-        Err(e) => {
-            println!("cannot pair: {e:?} (the other device must also use the High profile)");
-            false
-        }
-    };
-    let decision = Decision {
-        approve,
-        fingerprints_compared: approve,
-        same_owner: false,
-        mailboxes: vec![qs_crypto::rand::array::<32>().map_err(|e| e.to_string())?],
-    };
-    pairing.decide(decision).map_err(|e| e.to_string())?;
-    match net::run_pairing(conn, &mut pairing)? {
-        PairingStatus::Approved => {}
-        PairingStatus::Rejected { by_peer: true } => return Err("the other device declined".into()),
-        _ => return Err("pairing declined".into()),
-    }
-    let outcome = pairing.outcome().ok_or("pairing incomplete")?;
-    let method = PairingMethod::Invite;
-    let record = TrustRecord::new(NewTrustRecord {
-        peer: outcome.peer,
-        pinned_suite: outcome.pinned_suite,
-        method,
-        paired_at: now(),
-        same_owner: outcome.same_owner,
-        mailboxes: outcome.peer_mailboxes,
-        k_sig: outcome.k_sig,
-    })
-    .map_err(|e| e.to_string())?;
-    install.trust_mut().add(record).map_err(|e| e.to_string())?;
-    install.save_trust().map_err(|e| e.to_string())?;
-    println!("paired with \"{}\"", peer.display_name());
-    Ok(true)
-}
-
-fn bind(args: &Args) -> Result<TcpListener, String> {
-    let addr = args.get("--addr").unwrap_or("127.0.0.1:0");
-    let l = TcpListener::bind(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
-    let local = l.local_addr().map_err(|e| e.to_string())?;
-    println!("listening on {local}");
-    Ok(l)
-}
-
-fn cmd_invite(args: &Args) -> Result<(), String> {
-    let mut install = args.unlock()?;
-    let listener = bind(args)?;
-    let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let mut slot = InvitationSlot::new(*install.identity().doc().device_id(), now()).map_err(|e| e.to_string())?;
-    let text = slot.payload(&format!("tcp://{addr}")).to_text().map_err(|e| e.to_string())?;
-    println!("invitation (secret, valid 10 minutes, single use):");
-    println!("{}", text.as_str());
-    loop {
-        let Some(invitation) = slot.for_attempt(now()) else {
-            return Err("invitation expired or burned after failed attempts".into());
-        };
-        let (stream, from) = listener.accept().map_err(|e| e.to_string())?;
-        println!("connection from {from}");
-        let cfg = ResponderConfig {
-            identity: install.identity().clone(),
-            channel_binding: net::channel_binding(),
-            enabled_suites: Suite::ALL.to_vec(),
-            expected_peer: None,
-            invitation: Some(invitation),
-            manual_pairing_open: false,
-            limits: Limits::default(),
-        };
-        let result = Conn::new(stream).and_then(|mut conn| {
-            let (session, _) = net::respond(&mut conn, cfg)?;
-            let pairing = Pairing::new(session, install.identity().doc()).map_err(|e| e.to_string())?;
-            decide_and_store(&mut conn, pairing, &mut install, args.flag("--yes"))
-        });
-        match result {
-            Ok(_) => {
-                slot.consume();
-                return Ok(());
-            }
-            Err(e) => {
-                eprintln!("pairing attempt failed: {e}");
-                slot.record_failure();
-            }
-        }
-    }
-}
-
-fn cmd_join(args: &Args) -> Result<(), String> {
-    let mut install = args.unlock()?;
-    let payload = InvitationPayload::parse(args.need("--invite")?, now()).map_err(|e| match e {
-        InvitationError::Expired => "the invitation has expired; ask for a new one".to_owned(),
-        InvitationError::UnsupportedVersion => "the invitation needs a newer version of QuantumShield".to_owned(),
-        InvitationError::Malformed => "that is not a valid QuantumShield invitation".to_owned(),
-    })?;
-    let addr = match args.get("--connect") {
-        Some(a) => a.to_owned(),
-        None => payload
-            .server_url
-            .strip_prefix("tcp://")
-            .ok_or("the invitation carries no address; use --connect")?
-            .to_owned(),
-    };
-    let mut conn = Conn::new(TcpStream::connect(&addr).map_err(|e| format!("cannot connect to {addr}: {e}"))?)?;
-    let cfg = InitiatorConfig {
-        identity: install.identity().clone(),
-        target: Target::PairingInvite { inviter: payload.inviter, invitation: payload.invitation },
-        channel_binding: net::channel_binding(),
-        limits: Limits::default(),
-    };
-    let (session, _) = net::initiate(&mut conn, cfg)?;
-    let pairing = Pairing::new(session, install.identity().doc()).map_err(|e| e.to_string())?;
-    decide_and_store(&mut conn, pairing, &mut install, args.flag("--yes")).map(|_| ())
+    println!("signature:   {}", if doc.sig_alg() == SigAlg::MlDsa87 { "ML-DSA-87" } else { "ML-DSA-65" });
+    println!("profile:     {}", if doc.profile_suite() == Suite::High { "High" } else { "Standard" });
+    Ok(())
 }
 
 fn cmd_peers(args: &Args) -> Result<(), String> {
-    let install = args.unlock()?;
+    let install = args.unlock_files()?;
     let trust = install.trust();
     if trust.records().is_empty() {
         println!("no paired devices");
     }
     for r in trust.records() {
-        println!(
-            "{}  \"{}\"  {}  paired {}",
-            hex(r.device_id()),
-            r.peer().display_name(),
-            suite_name(r.pinned_suite()),
-            r.paired_at()
-        );
+        println!("{}  \"{}\"  paired {}", hex(r.device_id()), r.peer().display_name(), r.paired_at());
         println!("    fingerprint {}", r.fingerprint_display());
     }
     for t in trust.tombstones() {
@@ -319,14 +209,9 @@ fn cmd_peers(args: &Args) -> Result<(), String> {
 }
 
 fn cmd_revoke(args: &Args) -> Result<(), String> {
-    let mut install = args.unlock()?;
+    let mut install = args.unlock_files()?;
     let prefix = args.positional.first().ok_or_else(|| format!("revoke needs a PEER\n\n{USAGE}"))?;
-    let reason = match args.get("--reason").unwrap_or("removed") {
-        "lost" => RevocationReason::LostOrStolen,
-        "compromised" => RevocationReason::Compromised,
-        "removed" => RevocationReason::Removed,
-        other => return Err(format!("unknown reason {other}")),
-    };
+    let reason = parse_reason(args.get("--reason").unwrap_or("removed"))?;
     let id = *install.trust().find_by_hex_prefix(prefix).map_err(|e| e.to_string())?.device_id();
     install.trust_mut().revoke(&id, reason, now()).map_err(|e| e.to_string())?;
     install.save_trust().map_err(|e| e.to_string())?;
@@ -334,71 +219,375 @@ fn cmd_revoke(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
-/// After a successful session both sides move to the session's signaling key (QS-DOC-03 §6).
-fn advance_k_sig(install: &mut Install, peer: &qs_proto::identity::DeviceId, k_sig: &[u8; 32]) -> Result<(), String> {
-    if let Some(r) = install.trust_mut().get_mut(peer) {
-        r.advance_k_sig(Zeroizing::new(*k_sig));
+fn parse_reason(r: &str) -> Result<RevocationReason, String> {
+    match r {
+        "lost" => Ok(RevocationReason::LostOrStolen),
+        "compromised" => Ok(RevocationReason::Compromised),
+        "removed" => Ok(RevocationReason::Removed),
+        other => Err(format!("unknown reason {other}")),
     }
-    install.save_trust().map_err(|e| e.to_string())
 }
 
-fn peer_pin(install: &Install, prefix: &str) -> Result<qs_proto::TrustedPeer, String> {
-    let id = *install.trust().find_by_hex_prefix(prefix).map_err(|e| e.to_string())?.device_id();
-    install.trust().trusted_peer(&id).filter(|p| !p.revoked).ok_or_else(|| "that device is revoked".to_owned())
+// ------------------------------------------------------------------------------------------------
+// Network commands
+// ------------------------------------------------------------------------------------------------
+
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())
 }
 
-fn cmd_listen(args: &Args) -> Result<(), String> {
-    let mut install = args.unlock()?;
-    let pin = peer_pin(&install, args.need("--peer")?)?;
-    let listener = bind(args)?;
-    let (stream, _) = listener.accept().map_err(|e| e.to_string())?;
-    let mut conn = Conn::new(stream)?;
-    let cfg = ResponderConfig {
-        identity: install.identity().clone(),
-        channel_binding: net::channel_binding(),
-        enabled_suites: Suite::ALL.to_vec(),
-        expected_peer: Some(pin.clone()),
-        invitation: None,
-        manual_pairing_open: false,
-        limits: Limits::default(),
-    };
-    let (mut session, early) = net::respond(&mut conn, cfg)?;
-    let name = session.peer().display_name().to_owned();
-    println!("session {} with \"{name}\" ({})", hex(session.session_id()), suite_name(session.suite()));
-    for e in net::receive_until_closed(&mut conn, &mut session, early)? {
-        if let Event::Control { msg_type: DEMO_TEXT, body } = e {
-            let text = String::from_utf8_lossy(&body[..body.len().min(MAX_TEXT)]).into_owned();
-            println!("message from \"{name}\": {text}");
+async fn next(rx: &mut broadcast::Receiver<CoreEvent>) -> Result<CoreEvent, String> {
+    loop {
+        match rx.recv().await {
+            Ok(e) => return Ok(e),
+            Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Err(broadcast::error::RecvError::Closed) => return Err("service stopped".into()),
         }
     }
-    let k_sig = *session.signaling_key();
-    advance_k_sig(&mut install, &pin.device_id, &k_sig)?;
-    println!("session closed");
+}
+
+/// Shows a pairing confirmation and sends the user's answer.
+async fn confirm_pairing(core: &Core, ev: &CoreEvent, yes: bool) -> Result<(), String> {
+    let CoreEvent::PairingConfirm { pairing_id, peer_name, platform, fingerprint, device_id, problem } = ev else {
+        return Ok(());
+    };
+    println!("other device: \"{peer_name}\" ({platform})");
+    println!("device id:    {device_id}");
+    println!("fingerprint:  {fingerprint}");
+    println!("Check that the other device shows the same fingerprint for this one, and that this");
+    println!("is the fingerprint shown on the other device's own screen.");
+    let approve = match problem {
+        Some(p) => {
+            println!("cannot pair: {p}");
+            false
+        }
+        None => tokio::task::spawn_blocking(move || confirm("pair with this device?", yes))
+            .await
+            .map_err(|e| e.to_string())??,
+    };
+    core.decide_pairing(*pairing_id, approve).map_err(|e| e.to_string())
+}
+
+async fn cmd_invite(args: &Args) -> Result<(), String> {
+    let core = args.start().await?;
+    let mut rx = core.subscribe();
+    let inv = core.invite().map_err(|e| e.to_string())?;
+    println!("listening on {}", core.local_addr().map_err(|e| e.to_string())?);
+    println!("invitation (secret, valid 10 minutes, single use):");
+    println!("{}", inv.text);
+    loop {
+        match next(&mut rx).await? {
+            ev @ CoreEvent::PairingConfirm { .. } => confirm_pairing(&core, &ev, args.flag("--yes")).await?,
+            CoreEvent::PairingFinished { ok, message, .. } => {
+                println!("{message}");
+                core.shutdown().await;
+                return if ok { Ok(()) } else { Err("not paired".into()) };
+            }
+            CoreEvent::InvitationClosed => {
+                core.shutdown().await;
+                return Err("the invitation expired or was used up by failed attempts".into());
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn cmd_join(args: &Args) -> Result<(), String> {
+    let core = args.start().await?;
+    let mut rx = core.subscribe();
+    let pid = core.join(args.need("--invite")?).map_err(|e| e.to_string())?;
+    loop {
+        match next(&mut rx).await? {
+            ev @ CoreEvent::PairingConfirm { pairing_id, .. } if pairing_id == pid => {
+                confirm_pairing(&core, &ev, args.flag("--yes")).await?;
+            }
+            CoreEvent::PairingFinished { pairing_id, ok, message } if pairing_id == pid => {
+                println!("{message}");
+                core.shutdown().await;
+                return if ok { Ok(()) } else { Err("not paired".into()) };
+            }
+            _ => {}
+        }
+    }
+}
+
+fn describe(t: &TransferInfo) -> String {
+    let state = match &t.state {
+        TransferState::WaitingForPeer => "waiting for the device".to_owned(),
+        TransferState::Offered => "offered".to_owned(),
+        TransferState::AwaitingDecision => "waiting for your decision".to_owned(),
+        TransferState::Running => format!("{} of {}", size(t.done_bytes), size(t.total_bytes)),
+        TransferState::Completed => "complete, every file verified".to_owned(),
+        TransferState::Failed { reason } => format!("stopped: {reason}"),
+    };
+    let dir = if t.direction == "send" { "to" } else { "from" };
+    format!("{} {dir} \"{}\" ({} file(s)): {state}", &t.id[..8], t.peer_name, t.files)
+}
+
+async fn cmd_send(args: &Args) -> Result<(), String> {
+    let peer = args.positional.first().ok_or_else(|| format!("send needs a PEER\n\n{USAGE}"))?.clone();
+    let paths: Vec<PathBuf> = args.positional[1..].iter().map(PathBuf::from).collect();
+    if paths.is_empty() {
+        return Err(format!("send needs at least one PATH\n\n{USAGE}"));
+    }
+    let core = args.start().await?;
+    let mut rx = core.subscribe();
+    if let Some(a) = args.get("--connect") {
+        let addr: SocketAddr = a.parse().map_err(|_| "--connect needs IP:PORT")?;
+        core.set_peer_address(&peer, addr).map_err(|e| e.to_string())?;
+    }
+    let wait: u64 = args.get("--wait").unwrap_or("120").parse().map_err(|_| "--wait needs a number of seconds")?;
+    println!("preparing (hashing every file)…");
+    let id = core.send(&peer, paths, args.get("--note").unwrap_or("").to_owned()).await.map_err(|e| e.to_string())?;
+    let mut last = String::new();
+    let mut reached = false;
+    let give_up = tokio::time::sleep(Duration::from_secs(if wait == 0 { u64::MAX / 4 } else { wait }));
+    tokio::pin!(give_up);
+    loop {
+        let ev = tokio::select! {
+            e = next(&mut rx) => e?,
+            () = &mut give_up, if !reached => {
+                let _ = core.cancel(&id);
+                core.shutdown().await;
+                return Err(format!("the device was not reached within {wait} s (is it running and on this network?)"));
+            }
+        };
+        match ev {
+            CoreEvent::Transfer(t) if t.id == id => {
+                reached |= t.state != TransferState::WaitingForPeer;
+                let line = describe(&t);
+                if line != last {
+                    println!("{line}");
+                    last = line;
+                }
+                match t.state {
+                    TransferState::Completed => break,
+                    TransferState::Failed { reason } => {
+                        core.shutdown().await;
+                        return Err(reason);
+                    }
+                    _ => {}
+                }
+            }
+            CoreEvent::Log(l) if l.level != "info" => eprintln!("[{}] {}", l.level, l.message),
+            _ => {}
+        }
+    }
+    core.shutdown().await;
     Ok(())
 }
 
-fn cmd_send(args: &Args) -> Result<(), String> {
-    let mut install = args.unlock()?;
-    let pin = peer_pin(&install, args.need("--peer")?)?;
-    let message = args.need("--message")?;
-    if message.len() > MAX_TEXT {
-        return Err("message too long".into());
-    }
-    let addr = args.need("--connect")?;
-    let mut conn = Conn::new(TcpStream::connect(addr).map_err(|e| format!("cannot connect to {addr}: {e}"))?)?;
-    let device_id = pin.device_id;
-    let cfg = InitiatorConfig {
-        identity: install.identity().clone(),
-        target: Target::Session(pin),
-        channel_binding: net::channel_binding(),
-        limits: Limits::default(),
+async fn cmd_receive(args: &Args) -> Result<(), String> {
+    let core = args.start().await?;
+    let mut rx = core.subscribe();
+    let auto = match args.get("--accept-from") {
+        Some(p) => Some(
+            core.peers()
+                .into_iter()
+                .find(|x| x.device_id.starts_with(&p.to_lowercase()))
+                .ok_or("--accept-from: no such paired device")?
+                .device_id,
+        ),
+        None => None,
     };
-    let (mut session, _) = net::initiate(&mut conn, cfg)?;
-    println!("session {} ({})", hex(session.session_id()), suite_name(session.suite()));
-    net::send_and_close(&mut conn, &mut session, DEMO_TEXT, &[message.as_bytes()])?;
-    let k_sig = *session.signaling_key();
-    advance_k_sig(&mut install, &device_id, &k_sig)?;
-    println!("sent");
+    println!("listening on {}", core.local_addr().map_err(|e| e.to_string())?);
+    println!("waiting for transfers (Ctrl-C to stop)");
+    let mut last = std::collections::HashMap::new();
+    loop {
+        let ev = tokio::select! {
+            e = next(&mut rx) => e?,
+            _ = tokio::signal::ctrl_c() => break,
+        };
+        match ev {
+            CoreEvent::Transfer(t) if t.direction == "receive" => {
+                let line = describe(&t);
+                if last.get(&t.id) != Some(&line) {
+                    println!("{line}");
+                    last.insert(t.id.clone(), line);
+                }
+                match &t.state {
+                    TransferState::AwaitingDecision => {
+                        println!("  files: {}", t.names.join(", "));
+                        if !t.note.is_empty() {
+                            println!("  note: {}", t.note);
+                        }
+                        let accept = if auto.as_deref() == Some(t.peer.as_str()) {
+                            println!("  accepted automatically (--accept-from)");
+                            true
+                        } else {
+                            let prompt = format!("accept {} ({})?", size(t.total_bytes), t.peer_name);
+                            tokio::task::spawn_blocking(move || confirm(&prompt, false))
+                                .await
+                                .map_err(|e| e.to_string())??
+                        };
+                        let r = if accept { core.accept(&t.id, None) } else { core.decline(&t.id) };
+                        r.map_err(|e| e.to_string())?;
+                    }
+                    TransferState::Completed => {
+                        for f in &t.received {
+                            println!("  saved {}  sha384 {}…", f.path, &f.sha384[..16]);
+                        }
+                        if args.flag("--once") {
+                            break;
+                        }
+                    }
+                    TransferState::Failed { .. } if args.flag("--once") => break,
+                    _ => {}
+                }
+            }
+            CoreEvent::Log(l) if l.level != "info" => eprintln!("[{}] {}", l.level, l.message),
+            _ => {}
+        }
+    }
+    core.shutdown().await;
+    Ok(())
+}
+
+const RUN_HELP: &str = "\
+commands:
+  me                         this device
+  peers                      paired devices and their status
+  invite                     create an invitation (share its text with the other device only)
+  join TEXT                  pair using an invitation
+  yes ID | no ID             answer a pairing confirmation
+  send PEER PATH...          send files or folders
+  accept ID [DIR] | decline ID | cancel ID
+  transfers                  all transfers
+  address PEER IP:PORT       where to reach a device that LAN discovery cannot see
+  revoke PEER                revoke a device (permanent)
+  log                        activity and security log
+  quit";
+
+async fn cmd_run(args: &Args) -> Result<(), String> {
+    let core = args.start().await?;
+    let mut rx = core.subscribe();
+    let (tx, mut lines) = mpsc::unbounded_channel::<String>();
+    tokio::spawn(async move {
+        let mut r = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+        while let Ok(Some(l)) = r.next_line().await {
+            if tx.send(l).is_err() {
+                break;
+            }
+        }
+    });
+    print_me(&core);
+    println!("listening on {}\ntype `help` for commands", core.local_addr().map_err(|e| e.to_string())?);
+    loop {
+        tokio::select! {
+            ev = next(&mut rx) => match ev? {
+                CoreEvent::PairingConfirm { pairing_id, peer_name, fingerprint, problem, .. } => {
+                    println!("\npairing request from \"{peer_name}\"\n  fingerprint {fingerprint}");
+                    match problem {
+                        Some(p) => println!("  cannot pair: {p}  (answer: no {pairing_id})"),
+                        None => println!("  compare it with the other screen, then answer: yes {pairing_id}  or  no {pairing_id}"),
+                    }
+                }
+                CoreEvent::PairingFinished { message, .. } => println!("{message}"),
+                CoreEvent::InvitationClosed => println!("the invitation is closed"),
+                CoreEvent::Transfer(t) => {
+                    if t.state == TransferState::AwaitingDecision {
+                        println!("\nincoming {}: {}\n  files: {}\n  answer: accept {} [DIR]  or  decline {}", &t.id[..8], describe(&t), t.names.join(", "), &t.id[..8], &t.id[..8]);
+                    } else if t.state != TransferState::Running {
+                        println!("{}", describe(&t));
+                    }
+                }
+                CoreEvent::Log(l) if l.level != "info" => println!("[{}] {}", l.level, l.message),
+                _ => {}
+            },
+            l = lines.recv() => {
+                let Some(l) = l else { break };
+                let words: Vec<&str> = l.split_whitespace().collect();
+                if words.first() == Some(&"quit") {
+                    break;
+                }
+                if let Err(e) = run_command(&core, &words).await {
+                    println!("error: {e}");
+                }
+            }
+        }
+    }
+    core.shutdown().await;
+    Ok(())
+}
+
+fn full_id(core: &Core, prefix: &str) -> Result<String, String> {
+    let p = prefix.to_lowercase();
+    let v: Vec<String> = core.transfers().into_iter().map(|t| t.id).filter(|id| id.starts_with(&p)).collect();
+    match v.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => Err("no such transfer".into()),
+        _ => Err("ambiguous transfer ID".into()),
+    }
+}
+
+async fn run_command(core: &Core, w: &[&str]) -> Result<(), String> {
+    let e = |x: qs_core::CoreError| x.to_string();
+    match w {
+        [] => {}
+        ["help"] => println!("{RUN_HELP}"),
+        ["me"] => {
+            print_me(core);
+            println!("listening:   {}", core.me().listen);
+        }
+        ["peers"] => {
+            let peers = core.peers();
+            if peers.is_empty() {
+                println!("no paired devices");
+            }
+            for p in peers {
+                let status = if p.connected {
+                    "connected"
+                } else if p.online {
+                    "online"
+                } else {
+                    "not seen"
+                };
+                println!(
+                    "{}  \"{}\" ({})  {status}  {}",
+                    &p.device_id[..12],
+                    p.name,
+                    p.platform,
+                    p.address.unwrap_or_default()
+                );
+            }
+        }
+        ["invite"] => {
+            let i = core.invite().map_err(e)?;
+            println!("invitation (secret, valid 10 minutes, single use):\n{}", i.text);
+        }
+        ["join", text] => {
+            core.join(text).map_err(e)?;
+            println!("connecting…");
+        }
+        ["yes", id] | ["no", id] => {
+            let id: u64 = id.parse().map_err(|_| "pairing ID is a number")?;
+            core.decide_pairing(id, w[0] == "yes").map_err(e)?;
+        }
+        ["send", peer, paths @ ..] if !paths.is_empty() => {
+            println!("preparing…");
+            let id = core.send(peer, paths.iter().map(PathBuf::from).collect(), String::new()).await.map_err(e)?;
+            println!("transfer {} created", &id[..8]);
+        }
+        ["accept", id] => core.accept(&full_id(core, id)?, None).map_err(e)?,
+        ["accept", id, dir] => core.accept(&full_id(core, id)?, Some(PathBuf::from(dir))).map_err(e)?,
+        ["decline", id] => core.decline(&full_id(core, id)?).map_err(e)?,
+        ["cancel", id] => core.cancel(&full_id(core, id)?).map_err(e)?,
+        ["transfers"] => {
+            for t in core.transfers() {
+                println!("{}", describe(&t));
+            }
+        }
+        ["address", peer, addr] => {
+            core.set_peer_address(peer, addr.parse().map_err(|_| "need IP:PORT")?).map_err(e)?;
+        }
+        ["revoke", peer] => core.revoke(peer, RevocationReason::Removed).map_err(e)?,
+        ["log"] => {
+            for l in core.log() {
+                println!("[{}] {}", l.level, l.message);
+            }
+        }
+        _ => println!("unknown command; type `help`"),
+    }
     Ok(())
 }
 
@@ -407,13 +596,14 @@ fn run() -> Result<(), String> {
     qs_crypto::selftest::run().map_err(|_| "cryptographic self-test failed; refusing to run".to_owned())?;
     match args.cmd.as_str() {
         "init" => cmd_init(&args),
-        "show" => args.unlock().map(|i| print_identity(&i)),
-        "invite" => cmd_invite(&args),
-        "join" => cmd_join(&args),
+        "show" => cmd_show(&args),
         "peers" => cmd_peers(&args),
         "revoke" => cmd_revoke(&args),
-        "listen" => cmd_listen(&args),
-        "send" => cmd_send(&args),
+        "invite" => runtime()?.block_on(cmd_invite(&args)),
+        "join" => runtime()?.block_on(cmd_join(&args)),
+        "send" => runtime()?.block_on(cmd_send(&args)),
+        "receive" => runtime()?.block_on(cmd_receive(&args)),
+        "run" => runtime()?.block_on(cmd_run(&args)),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             Ok(())
@@ -423,11 +613,14 @@ fn run() -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    match run() {
+    let code = match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("qs: {e}");
             ExitCode::FAILURE
         }
-    }
+    };
+    // Give the runtime's background tasks no chance to keep the process alive.
+    std::thread::sleep(Duration::from_millis(10));
+    code
 }

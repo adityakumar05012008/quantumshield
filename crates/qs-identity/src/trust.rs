@@ -191,6 +191,13 @@ impl TrustRecord {
         }
     }
 
+    /// The previous epoch's signaling key, kept until a message under [`TrustRecord::k_sig`]
+    /// arrives (QS-DOC-03 §6).
+    #[must_use]
+    pub fn k_sig_prev(&self) -> Option<&[u8; 32]> {
+        self.k_sig_prev.as_deref()
+    }
+
     /// Moves to `K_sig_{e+1}` after a successful session (QS-DOC-03 §6). The previous key is kept
     /// until [`TrustRecord::drop_previous_k_sig`] is called on the first message under the new one.
     pub fn advance_k_sig(&mut self, next: Zeroizing<[u8; 32]>) {

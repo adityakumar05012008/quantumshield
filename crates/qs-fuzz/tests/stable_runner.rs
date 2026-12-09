@@ -101,6 +101,11 @@ fn transfer() {
 }
 
 #[test]
+fn network() {
+    run("network", qs_fuzz::network, seeds::network(), iters(20_000), 0x0E75);
+}
+
+#[test]
 fn honest_handshake_and_session_scripts_pass() {
     // Empty mutation script: the honest handshake must complete.
     qs_fuzz::handshake(&[]);

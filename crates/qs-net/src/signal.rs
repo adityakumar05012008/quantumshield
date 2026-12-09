@@ -1,0 +1,308 @@
+//! End-to-end signaling envelopes (QS-DOC-03 §6, QS-DOC-05 §4).
+//!
+//! ```text
+//! K_dir(X→Y) = HKDF-Expand-Label(HKDF-Extract("", K_sig_e), "sig dir", X.device_id ‖ Y.device_id, 32)
+//!
+//! struct { opaque tag[32]; opaque nonce[12]; opaque ciphertext<17..2^16-1>; } SignalEnvelope;
+//!     ciphertext = AES-256-GCM(K_dir, nonce, SignalPlaintext, AAD = tag)
+//! struct { opaque sender_device_id[32]; uint64 counter; uint64 timestamp_ms;
+//!          uint8 body_type; opaque body<0..2^16-1>; } SignalPlaintext;
+//! ```
+//!
+//! `tag` is QS-DOC-03's `recipient_mailbox`: an opaque routing value, authenticated as AAD. On
+//! the LAN it is a per-minute value derived from `K_dir` (see [`crate::lan`]), so passive
+//! observers cannot link beacons across minutes.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use qs_crypto::aead::StorageKey;
+use qs_crypto::kdf::Prk;
+use qs_wire::{Decode, Encode, Prefix, Reader, WireError, Writer};
+
+use crate::{DeviceId, NetError, now_ms};
+
+/// Largest accepted clock difference for a signaling message (QS-DOC-03 §6).
+pub const MAX_SKEW_MS: u64 = 5 * 60 * 1000;
+/// Length of the routing tag.
+pub const TAG_LEN: usize = 32;
+const NONCE_LEN: usize = 12;
+
+/// `K_dir(from → to)` for the signaling key `k_sig`, as an AEAD key.
+///
+/// # Errors
+/// [`NetError::Crypto`] on library failure.
+pub fn k_dir(k_sig: &[u8; 32], from: &DeviceId, to: &DeviceId) -> Result<DirKey, NetError> {
+    let prk = Prk::extract(b"", k_sig);
+    let key = prk.expand_label_key::<32>("sig dir", &[&from[..], &to[..]].concat()).map_err(|_| NetError::Crypto)?;
+    let tag_prk = Prk::extract(b"", key.as_ref());
+    Ok(DirKey { aead: StorageKey::new(&key).map_err(|_| NetError::Crypto)?, tag_prk })
+}
+
+/// A directional signaling key.
+pub struct DirKey {
+    aead: StorageKey,
+    tag_prk: Prk,
+}
+
+impl DirKey {
+    /// The LAN routing tag for minute `minute` (QS-DOC-05 §5):
+    /// `HKDF-Expand-Label(HKDF-Extract("", K_dir), "lan tag", uint64 minute, 32)`.
+    ///
+    /// # Errors
+    /// [`NetError::Crypto`] on library failure.
+    pub fn lan_tag(&self, minute: u64) -> Result<[u8; TAG_LEN], NetError> {
+        let t =
+            self.tag_prk.expand_label_key::<TAG_LEN>("lan tag", &minute.to_be_bytes()).map_err(|_| NetError::Crypto)?;
+        Ok(*t)
+    }
+
+    /// Seals `pt` into an envelope with routing tag `tag`.
+    ///
+    /// # Errors
+    /// [`NetError::Crypto`] on failure.
+    pub fn seal(&self, tag: &[u8; TAG_LEN], pt: &SignalPlaintext) -> Result<Vec<u8>, NetError> {
+        let encoded = pt.to_bytes().map_err(|_| NetError::Crypto)?;
+        let sealed = self.aead.seal(tag, &encoded).map_err(|_| NetError::Crypto)?;
+        let (nonce, ct) = sealed.split_at(NONCE_LEN);
+        let mut w = Writer::new();
+        w.fixed(tag).fixed(nonce);
+        w.vec(Prefix::U16, ct).map_err(|_| NetError::Crypto)?;
+        Ok(w.into_bytes())
+    }
+
+    /// Opens an envelope. Freshness and replay are the caller's checks ([`check_fresh`],
+    /// [`ReplayWindow`]); so is checking that `sender` is the device this key belongs to.
+    ///
+    /// # Errors
+    /// [`NetError::Signal`] if it is malformed or does not authenticate under this key.
+    pub fn open(&self, envelope: &[u8]) -> Result<SignalPlaintext, NetError> {
+        let mut r = Reader::new(envelope);
+        type Parts = ([u8; TAG_LEN], [u8; NONCE_LEN], Vec<u8>);
+        let parse = |r: &mut Reader<'_>| -> Result<Parts, WireError> {
+            let tag = r.fixed::<TAG_LEN>()?;
+            let nonce = r.fixed::<NONCE_LEN>()?;
+            let ct = r.vec(Prefix::U16, 17, 0xFFFF)?.to_vec();
+            r.finish()?;
+            Ok((tag, nonce, ct))
+        };
+        let (tag, nonce, ct) = parse(&mut r).map_err(|_| NetError::Signal("malformed envelope"))?;
+        let sealed = [&nonce[..], &ct[..]].concat();
+        let pt = self.aead.open(&tag, &sealed).map_err(|_| NetError::Signal("does not open"))?;
+        SignalPlaintext::from_bytes(&pt).map_err(|_| NetError::Signal("malformed plaintext"))
+    }
+}
+
+/// The routing tag of an envelope, without opening it.
+#[must_use]
+pub fn envelope_tag(envelope: &[u8]) -> Option<[u8; TAG_LEN]> {
+    envelope.get(..TAG_LEN).and_then(|t| t.try_into().ok())
+}
+
+/// What a signaling message says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignalBody {
+    /// LAN presence (QS-DOC-05 §5): "I listen on UDP `port` of the address this came from,
+    /// with the certificate whose SHA-384 is `cert_fp`."
+    Presence {
+        /// QUIC port.
+        port: u16,
+        /// Current TLS certificate fingerprint.
+        cert_fp: [u8; 48],
+    },
+    /// The preamble of a direct session-mode connection (QS-DOC-05 §3.2), bound to that QUIC
+    /// connection by its exporter value, so it cannot be replayed on another one.
+    DirectConnect {
+        /// The connection's `EXPORTER-QuantumShield-v1` value.
+        channel_binding: [u8; 48],
+    },
+}
+
+const BODY_PRESENCE: u8 = 0x10;
+const BODY_DIRECT_CONNECT: u8 = 0x11;
+
+/// The sealed content of an envelope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignalPlaintext {
+    /// The sender. Must equal the device the opening key belongs to.
+    pub sender: DeviceId,
+    /// Strictly increasing per (sender, recipient).
+    pub counter: u64,
+    /// Sender's clock, ms since the Unix epoch.
+    pub timestamp_ms: u64,
+    /// The message.
+    pub body: SignalBody,
+}
+
+impl Encode for SignalPlaintext {
+    fn encode(&self, w: &mut Writer) -> qs_wire::Result<()> {
+        w.fixed(&self.sender).u64(self.counter).u64(self.timestamp_ms);
+        let mut b = Writer::new();
+        let ty = match &self.body {
+            SignalBody::Presence { port, cert_fp } => {
+                b.u16(*port).fixed(cert_fp);
+                BODY_PRESENCE
+            }
+            SignalBody::DirectConnect { channel_binding } => {
+                b.fixed(channel_binding);
+                BODY_DIRECT_CONNECT
+            }
+        };
+        w.u8(ty);
+        w.vec(Prefix::U16, &b.into_bytes())?;
+        Ok(())
+    }
+}
+
+impl<'a> Decode<'a> for SignalPlaintext {
+    fn decode(r: &mut Reader<'a>) -> qs_wire::Result<Self> {
+        let sender = r.fixed::<32>()?;
+        let counter = r.u64()?;
+        let timestamp_ms = r.u64()?;
+        let ty = r.u8()?;
+        let mut b = r.nested(Prefix::U16, 0, 0xFFFF)?;
+        let body = match ty {
+            BODY_PRESENCE => SignalBody::Presence { port: b.u16()?, cert_fp: b.fixed()? },
+            BODY_DIRECT_CONNECT => SignalBody::DirectConnect { channel_binding: b.fixed()? },
+            _ => return Err(WireError::InvalidValue),
+        };
+        b.finish()?;
+        Ok(Self { sender, counter, timestamp_ms, body })
+    }
+}
+
+/// Whether `timestamp_ms` is within [`MAX_SKEW_MS`] of `now_ms`.
+#[must_use]
+pub fn check_fresh(timestamp_ms: u64, now_ms: u64) -> bool {
+    timestamp_ms.abs_diff(now_ms) <= MAX_SKEW_MS
+}
+
+/// A counter that increases strictly across process restarts without storage:
+/// `max(previous + 1, now_ms × 1024)`.
+#[derive(Debug, Default)]
+pub struct Counter(AtomicU64);
+
+impl Counter {
+    /// The next value.
+    pub fn next(&self) -> u64 {
+        let floor = now_ms().saturating_mul(1024);
+        let mut cur = self.0.load(Ordering::Relaxed);
+        loop {
+            let next = floor.max(cur.saturating_add(1));
+            match self.0.compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => return next,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+}
+
+/// A 64-message sliding replay window (QS-DOC-03 §6).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ReplayWindow {
+    high: u64,
+    seen: u64,
+}
+
+impl ReplayWindow {
+    /// Accepts `counter` once: true if it is new, false for a replay or one too old.
+    pub fn accept(&mut self, counter: u64) -> bool {
+        if counter == 0 {
+            return false;
+        }
+        if counter > self.high {
+            let shift = counter - self.high;
+            self.seen = if shift >= 64 { 0 } else { self.seen << shift };
+            self.seen |= 1;
+            self.high = counter;
+            return true;
+        }
+        let back = self.high - counter;
+        if back >= 64 || self.seen & (1 << back) != 0 {
+            return false;
+        }
+        self.seen |= 1 << back;
+        true
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn pt(counter: u64) -> SignalPlaintext {
+        SignalPlaintext {
+            sender: [1; 32],
+            counter,
+            timestamp_ms: now_ms(),
+            body: SignalBody::Presence { port: 47801, cert_fp: [7; 48] },
+        }
+    }
+
+    #[test]
+    fn seal_open_round_trip_and_direction_matters() {
+        let k = [9u8; 32];
+        let ab = k_dir(&k, &[1; 32], &[2; 32]).unwrap();
+        let ba = k_dir(&k, &[2; 32], &[1; 32]).unwrap();
+        let tag = ab.lan_tag(5).unwrap();
+        let p = pt(3);
+        let env = ab.seal(&tag, &p).unwrap();
+        assert_eq!(envelope_tag(&env), Some(tag));
+        assert_eq!(ab.open(&env).unwrap(), p);
+        assert!(ba.open(&env).is_err(), "the reverse direction's key must not open it");
+        assert!(k_dir(&[8; 32], &[1; 32], &[2; 32]).unwrap().open(&env).is_err());
+    }
+
+    #[test]
+    fn any_change_to_an_envelope_is_rejected() {
+        let k = k_dir(&[9; 32], &[1; 32], &[2; 32]).unwrap();
+        let env = k.seal(&[0xAA; 32], &pt(3)).unwrap();
+        for i in 0..env.len() {
+            let mut e = env.clone();
+            e[i] ^= 1;
+            assert!(k.open(&e).is_err(), "byte {i}");
+        }
+        assert!(k.open(&env[..env.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn tags_rotate_per_minute_and_differ_per_direction() {
+        let k = k_dir(&[9; 32], &[1; 32], &[2; 32]).unwrap();
+        let back = k_dir(&[9; 32], &[2; 32], &[1; 32]).unwrap();
+        assert_ne!(k.lan_tag(1).unwrap(), k.lan_tag(2).unwrap());
+        assert_ne!(k.lan_tag(1).unwrap(), back.lan_tag(1).unwrap());
+        assert_eq!(k.lan_tag(1).unwrap(), k_dir(&[9; 32], &[1; 32], &[2; 32]).unwrap().lan_tag(1).unwrap());
+    }
+
+    #[test]
+    fn freshness_is_five_minutes_either_way() {
+        let now = 1_796_852_449_000;
+        assert!(check_fresh(now, now));
+        assert!(check_fresh(now - MAX_SKEW_MS, now));
+        assert!(check_fresh(now + MAX_SKEW_MS, now));
+        assert!(!check_fresh(now - MAX_SKEW_MS - 1, now));
+        assert!(!check_fresh(now + MAX_SKEW_MS + 1, now));
+        assert!(!check_fresh(0, now));
+        assert!(!check_fresh(u64::MAX, now));
+    }
+
+    #[test]
+    fn replay_window() {
+        let mut w = ReplayWindow::default();
+        assert!(w.accept(10));
+        assert!(!w.accept(10));
+        assert!(w.accept(8));
+        assert!(!w.accept(8));
+        assert!(w.accept(100));
+        assert!(!w.accept(36), "more than 64 behind");
+        assert!(w.accept(37));
+        assert!(!w.accept(0));
+    }
+
+    #[test]
+    fn counters_increase() {
+        let c = Counter::default();
+        let a = c.next();
+        assert!(c.next() > a);
+    }
+}

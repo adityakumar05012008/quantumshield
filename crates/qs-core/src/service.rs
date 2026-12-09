@@ -1,0 +1,972 @@
+//! The service object and its public API.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use qs_crypto::sig::SigAlg;
+use qs_identity::{IdentityError, Install, KdfParams, KwkSource, RevocationReason, Unlock, hex};
+use qs_net::quic::{Node, Purpose, accept_streams, close_code};
+use qs_net::signal::{Counter, ReplayWindow};
+use qs_proto::identity::{DeviceId, fingerprint_display};
+use qs_proto::{IdentityFields, InvitationPayload, InvitationSlot, LocalIdentity, Platform, Suite};
+use qs_transfer::{Direction, Engine, EngineConfig, Notice, Prepared};
+use tokio::sync::{Notify, broadcast, oneshot, watch};
+use zeroize::Zeroizing;
+
+use crate::addr::local_ipv4s;
+use crate::{
+    Config, CoreError, CoreEvent, InviteInfo, LogEntry, MeInfo, PeerInfo, ReceivedFile, TransferInfo, TransferState,
+};
+use qs_net::invite::{InviteAddress, hex_decode};
+
+/// How long a LAN beacon keeps a device "online".
+const ONLINE_WINDOW_MS: u64 = 10_000;
+/// Log lines kept in memory.
+const MAX_LOG: usize = 1000;
+/// At most one progress event per transfer per this many ms.
+const PROGRESS_EVERY_MS: u64 = 250;
+/// Wait this long after a session ended before reconnecting just to re-offer.
+const REOFFER_AFTER_MS: u64 = 60_000;
+
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn now_s() -> u64 {
+    qs_net::now_ms() / 1000
+}
+
+/// State shared between a peer's sessions and the API: the engine and which session owns it.
+pub(crate) struct PeerShared {
+    pub engine: Mutex<Engine>,
+    /// The session ID currently driving the engine (0: none).
+    pub current: AtomicU64,
+}
+
+pub(crate) struct SessionMeta {
+    pub id: u64,
+    pub initiator: DeviceId,
+    pub stop: watch::Sender<bool>,
+    pub wake: Arc<Notify>,
+}
+
+pub(crate) struct PeerSlot {
+    pub name: String,
+    pub shared: Arc<PeerShared>,
+    pub session: Option<SessionMeta>,
+    pub addr: Option<SocketAddr>,
+    pub cert_fp: Option<[u8; 48]>,
+    pub last_seen_ms: u64,
+    pub last_session_end_ms: u64,
+    pub was_online: bool,
+    pub connecting: bool,
+    /// Something new for this device was queued while it was offline: connect as soon as it is
+    /// reachable (the once-a-minute re-offer rule does not apply).
+    pub want: bool,
+    /// Failed connection attempts in a row, and when background attempts may try again.
+    pub failures: u32,
+    pub next_try_ms: u64,
+}
+
+impl PeerSlot {
+    fn new(cfg: &Config, me: DeviceId, peer: qs_proto::IdentityDocument) -> Self {
+        let _ = cfg;
+        let name = peer.display_name().to_owned();
+        Self {
+            name,
+            shared: Arc::new(PeerShared {
+                engine: Mutex::new(Engine::new(EngineConfig::new(me), peer)),
+                current: AtomicU64::new(0),
+            }),
+            session: None,
+            addr: None,
+            cert_fp: None,
+            last_seen_ms: 0,
+            last_session_end_ms: 0,
+            was_online: false,
+            connecting: false,
+            want: false,
+            failures: 0,
+            next_try_ms: 0,
+        }
+    }
+
+    /// Whether a background task should start a connection now.
+    pub(crate) fn should_connect(&self, now: u64) -> bool {
+        if self.session.is_some() || self.connecting || self.addr.is_none() || now < self.next_try_ms {
+            return false;
+        }
+        if self.want {
+            return true;
+        }
+        let e = lock(&self.shared.engine);
+        e.has_output() || (e.active_sends() > 0 && now.saturating_sub(self.last_session_end_ms) >= REOFFER_AFTER_MS)
+    }
+
+    pub(crate) fn online(&self, now: u64) -> bool {
+        self.session.is_some() || now.saturating_sub(self.last_seen_ms) < ONLINE_WINDOW_MS
+    }
+}
+
+pub(crate) struct InviteState {
+    pub slot: InvitationSlot,
+    pub busy: bool,
+}
+
+pub(crate) struct Inner {
+    pub cfg: Config,
+    pub identity: Arc<LocalIdentity>,
+    pub me: DeviceId,
+    pub install: Mutex<Install>,
+    pub node: Node,
+    pub events: broadcast::Sender<CoreEvent>,
+    pub peers: Mutex<HashMap<DeviceId, PeerSlot>>,
+    pub invitation: Mutex<Option<InviteState>>,
+    pub pairings: Mutex<HashMap<u64, oneshot::Sender<bool>>>,
+    pub transfers: Mutex<BTreeMap<[u8; 32], (TransferInfo, u64)>>,
+    pub log: Mutex<VecDeque<LogEntry>>,
+    pub counter: Counter,
+    pub replay: Mutex<HashMap<DeviceId, ReplayWindow>>,
+    pub shutdown: watch::Sender<bool>,
+    pub next_id: AtomicU64,
+    pub discovery: AtomicBool,
+}
+
+impl Inner {
+    pub(crate) fn emit(&self, e: CoreEvent) {
+        let _ = self.events.send(e);
+    }
+
+    pub(crate) fn log(&self, level: &'static str, message: impl Into<String>) {
+        let entry = LogEntry { time_ms: qs_net::now_ms(), level, message: message.into() };
+        {
+            let mut log = lock(&self.log);
+            if log.len() >= MAX_LOG {
+                log.pop_front();
+            }
+            log.push_back(entry.clone());
+        }
+        self.emit(CoreEvent::Log(entry));
+    }
+
+    pub(crate) fn next_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(crate) fn peer_name(&self, peer: &DeviceId) -> String {
+        lock(&self.peers).get(peer).map_or_else(|| short(peer), |s| s.name.clone())
+    }
+
+    /// Adds a paired device to the running service.
+    pub(crate) fn add_peer(
+        &self,
+        doc: qs_proto::IdentityDocument,
+        addr: Option<SocketAddr>,
+        cert_fp: Option<[u8; 48]>,
+    ) {
+        let id = *doc.device_id();
+        let mut slot = PeerSlot::new(&self.cfg, self.me, doc);
+        slot.addr = addr;
+        slot.cert_fp = cert_fp;
+        lock(&self.peers).insert(id, slot);
+        self.emit(CoreEvent::PeersChanged);
+    }
+
+    /// Saves the trust store (after K_sig changes or pairing).
+    pub(crate) fn save_trust(&self, install: &mut Install) {
+        if let Err(e) = install.save_trust() {
+            self.log("warning", format!("Could not save the trust store: {e}"));
+        }
+    }
+
+    /// Records engine notices for `peer` as transfer updates and log lines.
+    pub(crate) fn handle_notices(&self, peer: &DeviceId, notices: Vec<Notice>) {
+        if notices.is_empty() {
+            return;
+        }
+        let name = self.peer_name(peer);
+        for n in notices {
+            match n {
+                Notice::OfferReceived(s) => {
+                    let now = qs_net::now_ms();
+                    let info = TransferInfo {
+                        id: hex(&s.transfer_id),
+                        peer: hex(peer),
+                        peer_name: name.clone(),
+                        direction: "receive",
+                        state: TransferState::AwaitingDecision,
+                        names: s.names.clone(),
+                        files: s.files,
+                        total_bytes: s.total_bytes,
+                        done_bytes: 0,
+                        note: s.note.clone(),
+                        dest: None,
+                        received: Vec::new(),
+                        expires_at: s.expires_at,
+                        created_ms: now,
+                        updated_ms: now,
+                    };
+                    self.log(
+                        "info",
+                        format!(
+                            "\"{name}\" offers {} file(s), {}",
+                            s.files,
+                            crate::service::human_bytes(s.total_bytes)
+                        ),
+                    );
+                    lock(&self.transfers).insert(s.transfer_id, (info.clone(), now));
+                    self.emit(CoreEvent::Transfer(info));
+                }
+                Notice::OfferRejected { transfer_id, detail } => {
+                    self.log(
+                        "security",
+                        format!("Refused an offer from \"{name}\" ({}): {detail}", short(&transfer_id)),
+                    );
+                }
+                Notice::Accepted { transfer_id } => {
+                    self.update_transfer(&transfer_id, true, |t| t.state = TransferState::Running);
+                }
+                Notice::Progress { transfer_id, done, total, .. } => {
+                    self.update_transfer(&transfer_id, false, |t| {
+                        t.done_bytes = done;
+                        t.total_bytes = total;
+                        if matches!(t.state, TransferState::Offered | TransferState::WaitingForPeer) {
+                            t.state = TransferState::Running;
+                        }
+                    });
+                }
+                Notice::FileReceived { transfer_id, path, sha384 } => {
+                    let f = ReceivedFile { path: path.display().to_string(), sha384: hex(&sha384) };
+                    self.update_transfer(&transfer_id, true, |t| t.received.push(f));
+                }
+                Notice::Completed { transfer_id, direction } => {
+                    self.update_transfer(&transfer_id, true, |t| {
+                        t.state = TransferState::Completed;
+                        t.done_bytes = t.total_bytes;
+                    });
+                    let verb = if direction == Direction::Send { "Sent to" } else { "Received from" };
+                    self.log(
+                        "info",
+                        format!("{verb} \"{name}\": transfer {} complete, every file verified", short(&transfer_id)),
+                    );
+                }
+                Notice::Failed { transfer_id, reason, detail, .. } => {
+                    let text = reason.describe().to_owned();
+                    self.update_transfer(&transfer_id, true, |t| {
+                        t.state = TransferState::Failed { reason: text.clone() }
+                    });
+                    let level = match reason {
+                        qs_transfer::Reason::Integrity
+                        | qs_transfer::Reason::BadOffer
+                        | qs_transfer::Reason::SourceChanged => "security",
+                        _ => "info",
+                    };
+                    self.log(
+                        level,
+                        format!("Transfer {} with \"{name}\" stopped: {text} ({detail})", short(&transfer_id)),
+                    );
+                }
+            }
+        }
+    }
+
+    pub(crate) fn update_transfer(&self, id: &[u8; 32], force: bool, f: impl FnOnce(&mut TransferInfo)) {
+        let now = qs_net::now_ms();
+        let emit = {
+            let mut map = lock(&self.transfers);
+            let Some((t, last)) = map.get_mut(id) else { return };
+            let before = t.state.clone();
+            f(t);
+            t.updated_ms = now;
+            if force || t.state != before || now.saturating_sub(*last) >= PROGRESS_EVERY_MS {
+                *last = now;
+                Some(t.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(t) = emit {
+            self.emit(CoreEvent::Transfer(t));
+        }
+    }
+
+    /// Marks unfinished transfers with `peer` as waiting after its session ended.
+    pub(crate) fn transfers_interrupted(&self, peer: &DeviceId) {
+        let p = hex(peer);
+        let ids: Vec<[u8; 32]> = lock(&self.transfers)
+            .iter()
+            .filter(|(_, (t, _))| t.peer == p && matches!(t.state, TransferState::Running | TransferState::Offered))
+            .map(|(k, _)| *k)
+            .collect();
+        for id in ids {
+            self.update_transfer(&id, true, |t| t.state = TransferState::WaitingForPeer);
+        }
+    }
+
+    /// After an API call changed a peer's engine: handle its notices, then wake its session or
+    /// start one if the engine has something to send.
+    pub(crate) fn after_engine_call(self: &Arc<Self>, peer: &DeviceId) {
+        let Some(shared) = lock(&self.peers).get(peer).map(|s| s.shared.clone()) else { return };
+        let (notices, wants) = {
+            let mut e = lock(&shared.engine);
+            (e.take_notices(), e.has_output() || e.active_sends() > 0)
+        };
+        self.handle_notices(peer, notices);
+        let wake = {
+            let mut peers = lock(&self.peers);
+            let Some(s) = peers.get_mut(peer) else { return };
+            if s.session.is_none() && wants {
+                // A user action: try now, whatever the backoff says.
+                s.want = true;
+                s.next_try_ms = 0;
+            }
+            s.session.as_ref().map(|m| m.wake.clone())
+        };
+        match wake {
+            Some(w) => w.notify_one(),
+            None if wants => crate::session::ensure_session(self.clone(), *peer),
+            None => {}
+        }
+    }
+}
+
+pub(crate) fn short(id: &[u8]) -> String {
+    hex(&id[..id.len().min(4)])
+}
+
+pub(crate) fn human_bytes(n: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = n as f64;
+    let mut u = 0;
+    while v >= 1000.0 && u < UNITS.len() - 1 {
+        v /= 1000.0;
+        u += 1;
+    }
+    if u == 0 { format!("{n} B") } else { format!("{v:.1} {}", UNITS[u]) }
+}
+
+pub(crate) fn platform_name(p: Platform) -> &'static str {
+    match p {
+        Platform::MacOs => "macOS",
+        Platform::Windows => "Windows",
+        Platform::Linux => "Linux",
+    }
+}
+
+pub(crate) fn suite_name(s: Suite) -> &'static str {
+    match s {
+        Suite::Standard => "Standard (X25519 + ML-KEM-768, ML-DSA)",
+        Suite::PqOnly => "PQ-only (ML-KEM-768, ML-DSA)",
+        Suite::High => "High (ML-KEM-1024, ML-DSA-87)",
+    }
+}
+
+fn this_platform() -> Platform {
+    if cfg!(target_os = "macos") {
+        Platform::MacOs
+    } else if cfg!(target_os = "windows") {
+        Platform::Windows
+    } else {
+        Platform::Linux
+    }
+}
+
+fn identity_error(e: &IdentityError) -> CoreError {
+    CoreError::new(match e {
+        IdentityError::WrongPassphraseOrCorrupt => "Wrong passphrase (or the key files were modified).".to_owned(),
+        IdentityError::WeakPassphrase => {
+            "That passphrase is too easy to guess. Use four or more random words, or 14+ mixed characters.".to_owned()
+        }
+        IdentityError::AlreadyInitialised => "This folder already holds a QuantumShield identity.".to_owned(),
+        IdentityError::NotInitialised => "No QuantumShield identity here yet.".to_owned(),
+        other => other.to_string(),
+    })
+}
+
+/// A running device.
+#[derive(Clone)]
+pub struct Core {
+    inner: Arc<Inner>,
+}
+
+impl Core {
+    /// Whether `data_dir` holds an identity.
+    #[must_use]
+    pub fn exists(data_dir: &Path) -> bool {
+        Install::exists(data_dir)
+    }
+
+    /// Creates an identity protected by `passphrase` and starts the service. `high` selects the
+    /// High profile (ML-DSA-87, ML-KEM-1024): it can only pair with other High devices.
+    ///
+    /// # Errors
+    /// [`CoreError`] for a weak passphrase, an existing identity, or a setup failure.
+    pub async fn create(cfg: Config, name: &str, passphrase: Zeroizing<String>, high: bool) -> Result<Self, CoreError> {
+        let name = name.trim().to_owned();
+        if name.is_empty() || name.chars().count() > 64 {
+            return Err(CoreError::new("Choose a device name of 1 to 64 characters."));
+        }
+        qs_crypto::selftest::run().map_err(|_| CoreError::new("Cryptographic self-test failed; refusing to run."))?;
+        let (alg, profile) = if high { (SigAlg::MlDsa87, Suite::High) } else { (SigAlg::MlDsa65, Suite::Standard) };
+        let params = if cfg.low_memory_kdf { KdfParams::FLOOR } else { KdfParams::DEFAULT };
+        let fields = IdentityFields {
+            created_at: now_s(),
+            display_name: name,
+            platform: this_platform(),
+            profile_suite: profile,
+            supported_suites: Suite::ALL.to_vec(),
+            doc_serial: 1,
+        };
+        let dir = cfg.data_dir.clone();
+        let install = tokio::task::spawn_blocking(move || {
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| CoreError::new(format!("Cannot create {}: {e}", dir.display())))?;
+            Install::create(&dir, KwkSource::Passphrase { passphrase: &passphrase, params }, alg, fields)
+                .map_err(|e| identity_error(&e))
+        })
+        .await
+        .map_err(|_| CoreError::new("internal error"))??;
+        Self::start(cfg, install).await
+    }
+
+    /// Unlocks an existing identity and starts the service.
+    ///
+    /// # Errors
+    /// [`CoreError`] for a wrong passphrase or a setup failure.
+    pub async fn unlock(cfg: Config, passphrase: Zeroizing<String>) -> Result<Self, CoreError> {
+        qs_crypto::selftest::run().map_err(|_| CoreError::new("Cryptographic self-test failed; refusing to run."))?;
+        let dir = cfg.data_dir.clone();
+        let install = tokio::task::spawn_blocking(move || {
+            Install::unlock(&dir, Unlock::Passphrase(&passphrase)).map_err(|e| identity_error(&e))
+        })
+        .await
+        .map_err(|_| CoreError::new("internal error"))??;
+        Self::start(cfg, install).await
+    }
+
+    async fn start(cfg: Config, install: Install) -> Result<Self, CoreError> {
+        std::fs::create_dir_all(&cfg.download_dir)
+            .map_err(|e| CoreError::new(format!("Cannot create {}: {e}", cfg.download_dir.display())))?;
+        let removed = remove_stale_quarantine(&cfg.download_dir);
+        let node = match cfg.port {
+            None => Node::bind(SocketAddr::new(cfg.bind_ip, qs_net::quic::DEFAULT_PORT))
+                .or_else(|_| Node::bind(SocketAddr::new(cfg.bind_ip, 0))),
+            Some(p) => Node::bind(SocketAddr::new(cfg.bind_ip, p)),
+        }
+        .map_err(|e| CoreError::new(format!("Cannot open the network port: {e}")))?;
+        let identity = install.identity().clone();
+        let me = *identity.doc().device_id();
+        let mut peers = HashMap::new();
+        for r in install.trust().records() {
+            if !install.trust().is_revoked(r.device_id(), r.peer().sig_pk()) {
+                peers.insert(*r.device_id(), PeerSlot::new(&cfg, me, r.peer().clone()));
+            }
+        }
+        let (events, _) = broadcast::channel(4096);
+        let (shutdown, _) = watch::channel(false);
+        let inner = Arc::new(Inner {
+            cfg,
+            identity,
+            me,
+            install: Mutex::new(install),
+            node,
+            events,
+            peers: Mutex::new(peers),
+            invitation: Mutex::new(None),
+            pairings: Mutex::new(HashMap::new()),
+            transfers: Mutex::new(BTreeMap::new()),
+            log: Mutex::new(VecDeque::new()),
+            counter: Counter::default(),
+            replay: Mutex::new(HashMap::new()),
+            shutdown,
+            next_id: AtomicU64::new(1),
+            discovery: AtomicBool::new(false),
+        });
+        let addr = inner.node.local_addr().map(|a| a.to_string()).unwrap_or_default();
+        inner.log("info", format!("Started. Listening on UDP {addr} (QUIC, TLS 1.3 with X25519MLKEM768)."));
+        if removed > 0 {
+            inner.log(
+                "info",
+                format!("Removed {removed} unfinished incoming transfer(s) left from the last run (they cannot resume after a restart)."),
+            );
+        }
+        tokio::spawn(accept_loop(inner.clone()));
+        tokio::spawn(housekeeping(inner.clone()));
+        if let Some(port) = inner.cfg.presence {
+            tokio::spawn(crate::presence::run(inner.clone(), port));
+        }
+        Ok(Self { inner })
+    }
+
+    /// Events from the service. A slow receiver can lag; on `Lagged`, re-read the state.
+    #[must_use]
+    pub fn subscribe(&self) -> broadcast::Receiver<CoreEvent> {
+        self.inner.events.subscribe()
+    }
+
+    /// This device.
+    #[must_use]
+    pub fn me(&self) -> MeInfo {
+        let doc = self.inner.identity.doc();
+        MeInfo {
+            device_id: hex(doc.device_id()),
+            name: doc.display_name().to_owned(),
+            fingerprint: fingerprint_display(&doc.fingerprint()),
+            profile: suite_name(doc.profile_suite()).to_owned(),
+            signature: match doc.sig_alg() {
+                SigAlg::MlDsa65 => "ML-DSA-65".to_owned(),
+                SigAlg::MlDsa87 => "ML-DSA-87".to_owned(),
+            },
+            listen: self.inner.node.local_addr().map(|a| a.to_string()).unwrap_or_default(),
+            addresses: self.reachable_at().iter().map(SocketAddr::to_string).collect(),
+            discovery: self.inner.discovery.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Where other devices can reach this one: the advertised IPs (or this machine's private
+    /// IPv4 addresses, or the loopback address it is bound to) with the QUIC port.
+    fn reachable_at(&self) -> Vec<SocketAddr> {
+        let Ok(local) = self.inner.node.local_addr() else { return Vec::new() };
+        let ips = if !self.inner.cfg.advertise.is_empty() {
+            self.inner.cfg.advertise.clone()
+        } else if !self.inner.cfg.bind_ip.is_unspecified() {
+            vec![self.inner.cfg.bind_ip]
+        } else {
+            local_ipv4s()
+        };
+        ips.into_iter().map(|ip| SocketAddr::new(ip, local.port())).collect()
+    }
+
+    /// The QUIC listening address.
+    ///
+    /// # Errors
+    /// If the socket is gone.
+    pub fn local_addr(&self) -> Result<SocketAddr, CoreError> {
+        self.inner.node.local_addr().map_err(|e| CoreError::new(e.to_string()))
+    }
+
+    /// Paired devices.
+    #[must_use]
+    pub fn peers(&self) -> Vec<PeerInfo> {
+        let now = qs_net::now_ms();
+        let install = lock(&self.inner.install);
+        let peers = lock(&self.inner.peers);
+        let mut v: Vec<PeerInfo> = install
+            .trust()
+            .records()
+            .iter()
+            .filter_map(|r| {
+                let slot = peers.get(r.device_id())?;
+                Some(PeerInfo {
+                    device_id: hex(r.device_id()),
+                    name: r.peer().display_name().to_owned(),
+                    platform: platform_name(r.peer().platform()).to_owned(),
+                    fingerprint: r.fingerprint_display(),
+                    suite: suite_name(r.pinned_suite()).to_owned(),
+                    paired_at: r.paired_at(),
+                    online: slot.online(now),
+                    connected: slot.session.is_some(),
+                    address: slot.addr.map(|a| a.to_string()),
+                })
+            })
+            .collect();
+        v.sort_by_key(|a| a.name.to_lowercase());
+        v
+    }
+
+    fn resolve(&self, peer: &str) -> Result<DeviceId, CoreError> {
+        let peer = peer.trim().to_lowercase();
+        if peer.len() < 4 {
+            return Err(CoreError::new("Give at least 4 hex digits of the device ID."));
+        }
+        let peers = lock(&self.inner.peers);
+        let matches: Vec<DeviceId> = peers.keys().filter(|id| hex(&id[..]).starts_with(&peer)).copied().collect();
+        match matches.as_slice() {
+            [one] => Ok(*one),
+            [] => Err(CoreError::new("No paired device with that ID.")),
+            _ => Err(CoreError::new("That prefix matches several devices; give more digits.")),
+        }
+    }
+
+    /// Creates an invitation (valid 10 minutes, one use, burned after 3 failed attempts),
+    /// replacing any previous one. Share its text with the other device only.
+    ///
+    /// # Errors
+    /// If this machine has no usable network address.
+    pub fn invite(&self) -> Result<InviteInfo, CoreError> {
+        let addrs: Vec<SocketAddr> = self
+            .reachable_at()
+            .into_iter()
+            .filter(qs_net::invite::is_listen_address)
+            .take(qs_net::invite::MAX_INVITE_ADDRS)
+            .collect();
+        if addrs.is_empty() {
+            return Err(CoreError::new("This computer has no local network address. Connect to a network first."));
+        }
+        let addr = InviteAddress { addrs, cert_fp: *self.inner.node.cert_fingerprint() };
+        let slot = InvitationSlot::new(self.inner.me, now_s())
+            .map_err(|_| CoreError::new("Could not create an invitation."))?;
+        let payload = slot.payload(&addr.to_url());
+        let text = payload.to_text().map_err(|_| CoreError::new("Could not encode the invitation."))?;
+        let info = InviteInfo { text: text.to_string(), expires_at: u64::from(payload.expires_at) };
+        *lock(&self.inner.invitation) = Some(InviteState { slot, busy: false });
+        self.inner.log("info", "Created an invitation (valid 10 minutes, single use).");
+        Ok(info)
+    }
+
+    /// Cancels the live invitation.
+    pub fn cancel_invite(&self) {
+        if lock(&self.inner.invitation).take().is_some() {
+            self.inner.emit(CoreEvent::InvitationClosed);
+        }
+    }
+
+    /// Joins with an invitation from another device. Returns the pairing ID; the rest arrives
+    /// as [`CoreEvent::PairingConfirm`] and [`CoreEvent::PairingFinished`].
+    ///
+    /// # Errors
+    /// If the text is not a valid, current invitation.
+    pub fn join(&self, text: &str) -> Result<u64, CoreError> {
+        use qs_proto::pairing::InvitationError;
+        let payload = InvitationPayload::parse(text.trim(), now_s()).map_err(|e| {
+            CoreError::new(match e {
+                InvitationError::Expired => "That invitation has expired. Ask for a new one.",
+                InvitationError::UnsupportedVersion => "That invitation needs a newer version of QuantumShield.",
+                InvitationError::Malformed => "That is not a valid QuantumShield invitation.",
+            })
+        })?;
+        if payload.inviter == self.inner.me {
+            return Err(CoreError::new("That invitation was created on this device. Open it on the other device."));
+        }
+        if lock(&self.inner.peers).contains_key(&payload.inviter) {
+            return Err(CoreError::new("This device is already paired with that one."));
+        }
+        let addr = InviteAddress::parse(&payload.server_url)
+            .ok_or_else(|| CoreError::new("The invitation carries no address this version can use."))?;
+        let pid = self.inner.next_id();
+        tokio::spawn(crate::pairing::join(self.inner.clone(), payload, addr, pid));
+        Ok(pid)
+    }
+
+    /// Answers a [`CoreEvent::PairingConfirm`]. Approve only after checking the other device's
+    /// name and fingerprint on its own screen.
+    ///
+    /// # Errors
+    /// If that pairing is no longer waiting.
+    pub fn decide_pairing(&self, pairing_id: u64, approve: bool) -> Result<(), CoreError> {
+        let tx =
+            lock(&self.inner.pairings).remove(&pairing_id).ok_or_else(|| CoreError::new("That pairing has ended."))?;
+        tx.send(approve).map_err(|_| CoreError::new("That pairing has ended."))
+    }
+
+    /// Sends files or folders to a paired device (by device-ID prefix). Hashes everything first,
+    /// which takes a while for large files. Returns the transfer ID.
+    ///
+    /// # Errors
+    /// Unknown device, unreadable files, or nothing to send.
+    pub async fn send(&self, peer: &str, paths: Vec<PathBuf>, note: String) -> Result<String, CoreError> {
+        let peer = self.resolve(peer)?;
+        if paths.is_empty() {
+            return Err(CoreError::new("Choose at least one file or folder."));
+        }
+        let shared = lock(&self.inner.peers)
+            .get(&peer)
+            .map(|s| s.shared.clone())
+            .ok_or_else(|| CoreError::new("Unknown device."))?;
+        let chunk_size = qs_transfer::manifest::DEFAULT_CHUNK_SIZE;
+        let prepared = tokio::task::spawn_blocking(move || Prepared::new(&paths, &note, chunk_size))
+            .await
+            .map_err(|_| CoreError::new("internal error"))?
+            .map_err(|e| CoreError::new(e.to_string()))?;
+        if prepared.entries() == 0 {
+            return Err(CoreError::new("Nothing to send (only links or special files were selected)."));
+        }
+        let (total, count) = (prepared.total_bytes(), prepared.files());
+        let identity = self.inner.identity.clone();
+        let (id, skipped, note, names) = {
+            let mut e = lock(&shared.engine);
+            let (id, skipped) = e.send_prepared(&identity, prepared).map_err(|e| CoreError::new(e.to_string()))?;
+            let (note, names) = e.outgoing_summary(&id).unwrap_or_default();
+            (id, skipped, note, names)
+        };
+        let connected = lock(&self.inner.peers).get(&peer).is_some_and(|s| s.session.is_some());
+        let now = qs_net::now_ms();
+        let info = TransferInfo {
+            id: hex(&id),
+            peer: hex(&peer),
+            peer_name: self.inner.peer_name(&peer),
+            direction: "send",
+            state: if connected { TransferState::Offered } else { TransferState::WaitingForPeer },
+            names,
+            files: u32::try_from(count).unwrap_or(u32::MAX),
+            total_bytes: total,
+            done_bytes: 0,
+            note,
+            dest: None,
+            received: Vec::new(),
+            expires_at: now + qs_transfer::manifest::DEFAULT_LIFETIME_MS,
+            created_ms: now,
+            updated_ms: now,
+        };
+        lock(&self.inner.transfers).insert(id, (info.clone(), now));
+        self.inner.emit(CoreEvent::Transfer(info));
+        for s in skipped {
+            self.inner.log("warning", format!("Skipped {} (links and special files are not sent).", s.display()));
+        }
+        self.inner.after_engine_call(&peer);
+        Ok(hex(&id))
+    }
+
+    fn transfer(&self, id: &str) -> Result<([u8; 32], DeviceId), CoreError> {
+        let tid: [u8; 32] = hex_decode(id.trim())
+            .and_then(|v| v.try_into().ok())
+            .ok_or_else(|| CoreError::new("Not a transfer ID."))?;
+        let map = lock(&self.inner.transfers);
+        let (t, _) = map.get(&tid).ok_or_else(|| CoreError::new("Unknown transfer."))?;
+        let peer: DeviceId =
+            hex_decode(&t.peer).and_then(|v| v.try_into().ok()).ok_or_else(|| CoreError::new("Unknown transfer."))?;
+        Ok((tid, peer))
+    }
+
+    fn engine(&self, peer: &DeviceId) -> Result<Arc<PeerShared>, CoreError> {
+        lock(&self.inner.peers)
+            .get(peer)
+            .map(|s| s.shared.clone())
+            .ok_or_else(|| CoreError::new("That device is no longer paired."))
+    }
+
+    /// Accepts an incoming transfer, saving into `dest` (default: the download folder).
+    ///
+    /// # Errors
+    /// Unknown or already-decided transfer, or the folder cannot be used.
+    pub fn accept(&self, transfer_id: &str, dest: Option<PathBuf>) -> Result<(), CoreError> {
+        let (tid, peer) = self.transfer(transfer_id)?;
+        let dest = dest.unwrap_or_else(|| self.inner.cfg.download_dir.clone());
+        std::fs::create_dir_all(&dest).map_err(|e| CoreError::new(format!("Cannot use {}: {e}", dest.display())))?;
+        let shared = self.engine(&peer)?;
+        lock(&shared.engine).accept(&tid, &dest).map_err(|e| CoreError::new(e.to_string()))?;
+        let d = dest.display().to_string();
+        self.inner.update_transfer(&tid, true, |t| {
+            t.state = TransferState::Running;
+            t.dest = Some(d);
+        });
+        self.inner.after_engine_call(&peer);
+        Ok(())
+    }
+
+    /// Declines an incoming transfer.
+    ///
+    /// # Errors
+    /// Unknown transfer.
+    pub fn decline(&self, transfer_id: &str) -> Result<(), CoreError> {
+        let (tid, peer) = self.transfer(transfer_id)?;
+        lock(&self.engine(&peer)?.engine).decline(&tid);
+        self.inner.update_transfer(&tid, true, |t| t.state = TransferState::Failed { reason: "declined".into() });
+        self.inner.after_engine_call(&peer);
+        Ok(())
+    }
+
+    /// Cancels a transfer in either direction.
+    ///
+    /// # Errors
+    /// Unknown transfer.
+    pub fn cancel(&self, transfer_id: &str) -> Result<(), CoreError> {
+        let (tid, peer) = self.transfer(transfer_id)?;
+        lock(&self.engine(&peer)?.engine).cancel(&tid);
+        self.inner.after_engine_call(&peer);
+        Ok(())
+    }
+
+    /// All transfers since the service started, newest first.
+    #[must_use]
+    pub fn transfers(&self) -> Vec<TransferInfo> {
+        let mut v: Vec<TransferInfo> = lock(&self.inner.transfers).values().map(|(t, _)| t.clone()).collect();
+        v.sort_by_key(|a| std::cmp::Reverse(a.created_ms));
+        v
+    }
+
+    /// The activity and security log, oldest first.
+    #[must_use]
+    pub fn log(&self) -> Vec<LogEntry> {
+        lock(&self.inner.log).iter().cloned().collect()
+    }
+
+    /// Revokes a paired device: permanent; it can only come back by pairing a new identity.
+    ///
+    /// # Errors
+    /// Unknown device or the trust store cannot be saved.
+    pub fn revoke(&self, peer: &str, reason: RevocationReason) -> Result<(), CoreError> {
+        let id = self.resolve(peer)?;
+        {
+            let mut install = lock(&self.inner.install);
+            install.trust_mut().revoke(&id, reason, now_s()).map_err(|e| CoreError::new(e.to_string()))?;
+            install.save_trust().map_err(|e| CoreError::new(e.to_string()))?;
+        }
+        let slot = lock(&self.inner.peers).remove(&id);
+        if let Some(slot) = slot {
+            if let Some(m) = slot.session {
+                let _ = m.stop.send(true);
+            }
+            self.inner.log("security", format!("Revoked \"{}\". It can no longer connect to this device.", slot.name));
+        }
+        let p = hex(&id);
+        let ids: Vec<[u8; 32]> = lock(&self.inner.transfers)
+            .iter()
+            .filter(|(_, (t, _))| {
+                t.peer == p && !matches!(t.state, TransferState::Completed | TransferState::Failed { .. })
+            })
+            .map(|(k, _)| *k)
+            .collect();
+        for tid in ids {
+            self.inner
+                .update_transfer(&tid, true, |t| t.state = TransferState::Failed { reason: "device revoked".into() });
+        }
+        self.inner.emit(CoreEvent::PeersChanged);
+        Ok(())
+    }
+
+    /// Tells the service where a paired device can be reached (when LAN discovery cannot see it).
+    ///
+    /// # Errors
+    /// Unknown device.
+    pub fn set_peer_address(&self, peer: &str, addr: SocketAddr) -> Result<(), CoreError> {
+        let id = self.resolve(peer)?;
+        if let Some(s) = lock(&self.inner.peers).get_mut(&id) {
+            s.addr = Some(addr);
+            s.cert_fp = None;
+            s.next_try_ms = 0;
+        }
+        self.inner.emit(CoreEvent::PeersChanged);
+        self.inner.after_engine_call(&id);
+        Ok(())
+    }
+
+    /// Connects to a paired device now (if it is reachable).
+    ///
+    /// # Errors
+    /// Unknown device.
+    pub fn connect(&self, peer: &str) -> Result<(), CoreError> {
+        let id = self.resolve(peer)?;
+        if let Some(s) = lock(&self.inner.peers).get_mut(&id) {
+            s.next_try_ms = 0;
+        }
+        crate::session::ensure_session(self.inner.clone(), id);
+        Ok(())
+    }
+
+    /// Closes sessions in an orderly way and stops the service.
+    pub async fn shutdown(&self) {
+        let _ = self.inner.shutdown.send(true);
+        let stops: Vec<watch::Sender<bool>> =
+            lock(&self.inner.peers).values().filter_map(|s| s.session.as_ref().map(|m| m.stop.clone())).collect();
+        for s in &stops {
+            let _ = s.send(true);
+        }
+        for _ in 0..40 {
+            if lock(&self.inner.peers).values().all(|s| s.session.is_none()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        self.inner.node.close();
+    }
+}
+
+async fn accept_loop(inner: Arc<Inner>) {
+    let mut stop = inner.shutdown.subscribe();
+    loop {
+        tokio::select! {
+            inc = inner.node.accept() => {
+                let Some(inc) = inc else { break };
+                let i = inner.clone();
+                tokio::spawn(async move { handle_incoming(i, inc).await });
+            }
+            _ = stop.changed() => break,
+        }
+    }
+}
+
+async fn handle_incoming(inner: Arc<Inner>, inc: quinn::Incoming) {
+    let from = inc.remote_address();
+    let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(10), inc).await else { return };
+    let (purpose, streams) = match accept_streams(&conn).await {
+        Ok(x) => x,
+        Err(_) => {
+            conn.close(close_code::PROTOCOL.into(), b"");
+            return;
+        }
+    };
+    match purpose {
+        Purpose::Session(env) => crate::session::accept(inner, conn, streams, env).await,
+        Purpose::PairingInvite => crate::pairing::accept_invite(inner, conn, streams).await,
+        Purpose::PairingManual => {
+            inner.log("info", format!("Refused a manual-pairing request from {from} (not offered in this version)."));
+            conn.close(close_code::NOT_ACCEPTING.into(), b"");
+        }
+    }
+}
+
+async fn housekeeping(inner: Arc<Inner>) {
+    let mut stop = inner.shutdown.subscribe();
+    let mut tick = tokio::time::interval(Duration::from_secs(5));
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {}
+            _ = stop.changed() => break,
+        }
+        let now = qs_net::now_ms();
+        let mut changed = false;
+        let mut retry = Vec::new();
+        {
+            let mut peers = lock(&inner.peers);
+            for (id, s) in peers.iter_mut() {
+                let online = s.online(now);
+                if online != s.was_online {
+                    s.was_online = online;
+                    changed = true;
+                }
+                if s.should_connect(now) {
+                    retry.push(*id);
+                }
+            }
+        }
+        if changed {
+            inner.emit(CoreEvent::PeersChanged);
+        }
+        for id in retry {
+            crate::session::ensure_session(inner.clone(), id);
+        }
+        let expired = {
+            let mut inv = lock(&inner.invitation);
+            let dead = inv.as_ref().is_some_and(|s| !s.busy && s.slot.for_attempt(now_s()).is_none());
+            if dead {
+                *inv = None;
+            }
+            dead
+        };
+        if expired {
+            inner.emit(CoreEvent::InvitationClosed);
+        }
+    }
+}
+
+/// Removes `<download>/.qs-partial/<transfer id>` folders left by a previous run. Only folders
+/// named like transfer IDs (64 hex digits) are touched.
+fn remove_stale_quarantine(download: &Path) -> usize {
+    let q = download.join(qs_transfer::fsops::PARTIAL_DIR);
+    let Ok(rd) = std::fs::read_dir(&q) else { return 0 };
+    let mut n = 0;
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()) && std::fs::remove_dir_all(e.path()).is_ok()
+        {
+            n += 1;
+        }
+    }
+    let _ = std::fs::remove_dir(&q);
+    n
+}

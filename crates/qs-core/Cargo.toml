@@ -1,0 +1,25 @@
+[package]
+name = "qs-core"
+description = "QuantumShield service: identity, pairing, sessions, discovery and transfers, for the desktop app and the CLI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+qs-crypto.workspace = true
+qs-proto.workspace = true
+qs-identity.workspace = true
+qs-transfer.workspace = true
+qs-net.workspace = true
+zeroize.workspace = true
+tokio.workspace = true
+quinn.workspace = true
+serde = { version = "1", features = ["derive"] }
+if-addrs = "0.13"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

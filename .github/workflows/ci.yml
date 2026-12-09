@@ -59,7 +59,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [decoders, invitation, handshake, session, transfer]
+        target: [decoders, invitation, handshake, session, transfer, network]
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install nightly --profile minimal

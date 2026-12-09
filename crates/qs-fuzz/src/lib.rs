@@ -10,6 +10,7 @@
 //! | [`handshake`] | mutation script | unmutated ⇒ both sides complete with one session ID; any mutated byte ⇒ not both complete |
 //! | [`session`] | operation script | honest operations only ⇒ `feed` never fails and messages arrive in order |
 //! | [`transfer`] | selector byte + encoding | transfer messages decode canonically; an accepted path never leaves the destination |
+//! | [`network`] | selector byte + input | signaling plaintexts decode canonically; an envelope that opens re-seals to the same plaintext; invitation addresses round-trip and are listenable |
 //!
 //! The same functions run under libFuzzer (`fuzz/`, nightly + cargo-fuzz) and under the stable
 //! mutation runner in `tests/`.
@@ -534,4 +535,52 @@ fn path_stays_inside(rel: &str) {
         "accepted path {rel:?} maps outside the destination: {}",
         local.display()
     );
+}
+
+// ----------------------------------------------------------------------------------------------
+// network
+// ----------------------------------------------------------------------------------------------
+
+/// Number of inputs [`network`] selects among.
+pub const NETWORK_SELECTOR_COUNT: u8 = 3;
+
+/// The pairwise key [`network`] opens envelopes with; the seeds are sealed under it.
+#[allow(clippy::panic)] // fuzz setup cannot continue without it
+pub fn network_key() -> &'static qs_net::signal::DirKey {
+    static KEY: OnceLock<qs_net::signal::DirKey> = OnceLock::new();
+    KEY.get_or_init(|| match qs_net::signal::k_dir(&[0x5A; 32], &[1; 32], &[2; 32]) {
+        Ok(k) => k,
+        Err(e) => panic!("fuzz setup: k_dir failed: {e}"),
+    })
+}
+
+/// `data[0] % NETWORK_SELECTOR_COUNT` picks what the rest is: a signaling plaintext, a signaling
+/// envelope (presence beacon or connection preamble) opened under [`network_key`], or an
+/// invitation's `server_url`.
+#[allow(clippy::panic)] // a failed oracle is a finding
+pub fn network(data: &[u8]) {
+    use qs_net::invite::{InviteAddress, is_listen_address};
+    use qs_net::signal::{SignalPlaintext, envelope_tag};
+
+    let Some((&sel, input)) = data.split_first() else { return };
+    match sel % NETWORK_SELECTOR_COUNT {
+        0 => roundtrip::<SignalPlaintext>(input),
+        1 => {
+            let k = network_key();
+            let tag = envelope_tag(input);
+            if let Ok(pt) = k.open(input) {
+                // Oracle: what opens has a tag, and re-sealing it under that tag opens to the same plaintext.
+                let Some(tag) = tag else { panic!("an envelope that opens has no tag") };
+                let Ok(again) = k.seal(&tag, &pt) else { panic!("an opened plaintext does not re-seal") };
+                assert_eq!(k.open(&again).ok(), Some(pt), "envelope does not round-trip");
+            }
+        }
+        _ => {
+            let s = String::from_utf8_lossy(input);
+            if let Some(a) = InviteAddress::parse(&s) {
+                assert!(a.addrs.iter().all(is_listen_address), "accepted an address nobody listens on");
+                assert_eq!(InviteAddress::parse(&a.to_url()).as_ref(), Some(&a), "invite address does not round-trip");
+            }
+        }
+    }
 }

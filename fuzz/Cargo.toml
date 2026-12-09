@@ -51,3 +51,10 @@ path = "fuzz_targets/transfer.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "network"
+path = "fuzz_targets/network.rs"
+test = false
+doc = false
+bench = false

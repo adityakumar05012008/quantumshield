@@ -1,0 +1,75 @@
+# QuantumShield: Known Limitations
+
+| | |
+|---|---|
+| Document | Known limitations (required document, QS-DOC-04 §6) |
+| Date | 2026-12-10 |
+| Applies to | Version 0.1 (development): `qs` CLI and the desktop app |
+
+This list is meant to be complete and plain. If something is not here and you think it should be, it is a documentation bug.
+
+## 1. Assurance
+
+* **Not audited.** No external cryptographic or security review has taken place (QS-DOC-04 Stage 8).
+  - All evidence so far is internal: known-answer, differential, property, adversarial and end-to-end tests, fuzzing, and a symbolic Tamarin model of the handshake.
+  - Internal testing is not an audit.
+* **The formal model is symbolic.**
+  - Tamarin verifies agreement and hybrid key secrecy for QSH session mode and invitation pairing under perfect-cryptography assumptions.
+  - It says nothing about implementation bugs, side channels or computational security.
+  - Rekeying, transfers and the network layer are not modelled.
+* **Not "quantum-proof".** The design uses NIST's post-quantum standards (ML-KEM, ML-DSA) in hybrid with X25519, so an attacker must break both. That is the claim, and the only one.
+* **Unsigned builds.**
+  - Release binaries are not code-signed or notarized (QS-DOC-04 Stage 9 needs Apple and Windows signing certificates).
+  - macOS Gatekeeper and Windows SmartScreen will warn. Verify what you run, for example by building from source.
+
+## 2. Connectivity
+
+* **Same network only.** There is no rendezvous server, NAT traversal or relay yet (QS-DOC-05 §9).
+  - Two devices can connect when they are on the same local network, or when one is reachable at a routable address (for example over a VPN such as WireGuard or Tailscale).
+  - Internet connectivity needs a server with a public address and a domain.
+* **IPv4 only.**
+* **LAN discovery uses multicast.**
+  - Some Wi-Fi networks (guest networks, "client isolation", some mesh systems) block multicast or traffic between devices. Then devices are not found automatically.
+  - In that case, give the other device's address by hand: the CLI's `--connect` and `address`, or the desktop app's "Set address".
+* **macOS Local Network permission.**
+  - On macOS 15 and later, the app must be allowed to use the local network (System Settings → Privacy & Security → Local Network).
+  - Without it, discovery and direct connections to other computers fail. Connections on the same machine still work.
+* **Firewalls.** The app listens on UDP port 47801 (QUIC) and 47802 (presence). A host firewall may need to allow them. On Windows, the system asks the first time.
+* **Pairing needs both devices at once.** An invitation is valid for 10 minutes, single use, and closes after 3 failed attempts.
+
+## 3. Transfers
+
+* **No resume across an app restart.** Transfers resume across disconnects while both apps keep running. After a restart, an unfinished transfer must be sent again (QS-DOC-06 §10). Partial data is in a hidden quarantine folder until then, and is removed at the next start.
+* **History is not kept.** The transfer list and the activity log live in memory and are empty after a restart. Files you received stay where they were saved.
+* **Large transfers.**
+  - At most 100 000 entries per transfer.
+  - Hashing happens before sending, so a very large selection takes a while to prepare.
+  - The receiver does not check free disk space before accepting. A full disk stops the transfer with an error, and the partial data is removed.
+* **Symbolic links and special files are skipped**, and the sender is told which ones.
+* **File metadata.** Received files get their names and contents only. The sender's modification time is carried in the signed manifest but not applied. Permissions, owners, extended attributes and resource forks are not carried. On macOS, received files get the "downloaded from the internet" quarantine marking.
+
+## 4. Identity and keys
+
+* **Passphrase only on desktop.**
+  - The key-wrapping key comes from your passphrase (Argon2id).
+  - Storing it in the OS keychain (ADR-0003) is not offered yet, so you type the passphrase at each start.
+* **No recovery.** If you forget the passphrase, the identity cannot be opened. Create a new one and pair your devices again. This is deliberate: there is no back door.
+* **No backup or multi-device identity.** Each installation is its own device with its own keys.
+* **Revocation is local.** Revoking a device stops your device from talking to it. The revoked device is not told, and devices that are paired with it but not with you are not affected.
+* **Groups are not implemented** (QS-DOC-03 §12).
+
+## 5. Privacy
+
+* **Metadata on the local network.**
+  - Presence beacons reveal that a QuantumShield device is at an IP address, and roughly how many pairings it has (one beacon per paired device every 3 seconds).
+  - Tags change every minute and do not identify the paired devices.
+* **Traffic analysis.** File sizes are padded only to the chunk size, and timing is not hidden.
+* **Compromised endpoints.** Malware on your computer can read your files before encryption and after decryption, and can capture your passphrase. No protocol can prevent that (QS-DOC-02 §7).
+
+## 6. Platforms
+
+* **Tested platforms.**
+  - Developed and tested on macOS (Apple silicon).
+  - CI is configured for Linux, macOS and Windows but has not yet run on the current branches; see the README.
+  - Windows and Linux builds of the desktop app have not been tried.
+* **No mobile apps.**

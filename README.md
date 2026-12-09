@@ -2,7 +2,19 @@
 
 A post-quantum, end-to-end encrypted, peer-to-peer file-sharing application for macOS, Windows and Linux.
 
-> **Status: Stage 3, cryptographic prototype (in progress).** Gate 0 decisions were approved on 2026-12-10. The crypto layer, wire codec, session protocol (QSH handshake, record layer, rekey), pairing and encrypted identity storage are implemented as sans-IO Rust crates. They have known-answer, differential, property, adversarial and fuzz tests. A developer CLI pairs two installations and exchanges messages over loopback TCP. The real network transport, file transfer, groups and the desktop app do not exist yet. Fuzzing found and fixed one protocol bug (a rekey liveness failure); the symbolic Tamarin model of the handshake verifies agreement and hybrid key secrecy for session mode and invitation pairing. None of this is an audit or a computational proof, and nothing has been externally reviewed.
+> **Status: development version 0.1. Not audited. Unsigned builds.**
+>
+> Two computers on the same network can pair with an invitation and send each other files and folders. Transport is QUIC with hybrid post-quantum TLS. QSH sessions use ML-KEM-768 + X25519 and ML-DSA identities. Every file is verified against a signed manifest. This works from the `qs` command-line client today.
+>
+> **Not yet built:**
+> - the rendezvous server and relays, so connections over the internet without a VPN;
+> - groups;
+> - persistence of unfinished transfers across restarts;
+> - an external audit and signed releases.
+>
+> See [Known limitations](docs/known-limitations.md).
+>
+> **Assurance so far is internal only:** tests, fuzzing (which found and fixed one rekey bug), and a symbolic Tamarin model of the handshake. None of this is an audit or a computational proof.
 
 ## Design in one paragraph
 
@@ -16,14 +28,19 @@ Each device has an **ML-DSA-65** identity (FIPS 204). Devices are paired by QR c
 | QS-DOC-02 | [Threat Model](docs/02-threat-model.md) | Draft v0.1 |
 | QS-DOC-03 | [Cryptographic Architecture & Protocol Design](docs/03-cryptographic-architecture.md) | Draft v0.1 (not yet formally analysed) |
 | QS-DOC-04 | [Development Roadmap](docs/04-development-roadmap.md) | Draft v0.1 |
+| QS-DOC-05 | [Network Protocol](docs/05-network-protocol.md) | Draft v0.1 (direct connections and LAN presence; no server yet) |
+| QS-DOC-06 | [File Transfer Protocol](docs/06-file-transfer-protocol.md) | Draft v0.1 |
+| | [Known limitations](docs/known-limitations.md) | 2026-12-10 |
 
 | ADR-0001 | [aws-lc-rs API verification](docs/adr/0001-aws-lc-rs-api-verification.md) | Accepted |
 | ADR-0002 | [Hand-written strict wire codec](docs/adr/0002-hand-written-wire-codec.md) | Accepted |
 | ADR-0003 | [OS keystore access for the KWK](docs/adr/0003-os-keystore-adapter.md) | Proposed |
 | Formal | [Tamarin model of QSH](formal/README.md) | Run with Tamarin 1.12.0: all lemmas verified (symbolic model) |
 | Test record | [Stage 3 cryptographic prototype](docs/test-reports/stage3-crypto-prototype.md) | 2026-12-10 |
+| Test record | [Stage 4 direct networking](docs/test-reports/stage4-network.md) | 2026-12-10 |
+| Test record | [Stage 5 file transfer](docs/test-reports/stage5-file-transfer.md) | 2026-12-10 |
 
-The remaining required documents (network protocol, file-transfer protocol, key management, API, installation, security testing report, known limitations) are scheduled in QS-DOC-04 §6.
+The remaining required documents (key management, API, security testing report) are scheduled in QS-DOC-04 §6.
 
 ## Code
 
@@ -33,7 +50,10 @@ The remaining required documents (network protocol, file-transfer protocol, key 
 | [`crates/qs-wire`](crates/qs-wire) | Strict, dependency-free TLS-presentation-language codec |
 | [`crates/qs-proto`](crates/qs-proto) | Sans-IO QSH handshake, identity documents, record layer, KeyUpdate, PQ rekey, close, pairing (invitations, `PairingDecision`) |
 | [`crates/qs-identity`](crates/qs-identity) | KWK (OS keystore boundary or Argon2id passphrase), sealed key files, trust records and revocation tombstones |
-| [`crates/qs-cli`](crates/qs-cli) | `qs`, a developer CLI: pair two installations and exchange messages over loopback TCP |
+| [`crates/qs-transfer`](crates/qs-transfer) | File transfer: signed manifests, chunk encryption, verification, quarantine and release, the per-peer engine |
+| [`crates/qs-net`](crates/qs-net) | QUIC transport (X25519MLKEM768-only TLS 1.3, certificate pinning, channel binding), signaling envelopes, LAN presence |
+| [`crates/qs-core`](crates/qs-core) | The service shared by the CLI and the desktop app: pairing, sessions, presence, transfers, events |
+| [`crates/qs-cli`](crates/qs-cli) | `qs`, the command-line client |
 | [`crates/qs-fuzz`](crates/qs-fuzz), [`fuzz/`](fuzz) | Fuzz targets with oracles: a stable mutation runner, plus cargo-fuzz targets for libFuzzer |
 
 Build and test (the Rust toolchain is pinned in `rust-toolchain.toml`):
@@ -46,11 +66,47 @@ cargo test --workspace
 cargo clippy --workspace --all-targets && ./scripts/check-policy.sh
 ```
 
-Pair two local installations and send a message (throwaway directories, demo passphrases):
+Pair two local installations and send files between them (throwaway directories, demo passphrases, loopback only):
 
 ```bash
 ./scripts/demo-loopback.sh
 ```
+
+### Using the command-line client on two computers
+
+Build it with `cargo build --release --bin qs`. The binary is `target/release/qs`. `qs` reads the passphrase from the `QS_PASSPHRASE` environment variable (or, with `--passphrase-stdin`, from standard input). To keep it out of your shell history, read it without echo once per terminal:
+
+```bash
+read -rs QS_PASSPHRASE && export QS_PASSPHRASE
+```
+
+On each computer, create an identity (use four or more random words):
+
+```bash
+qs init --dir ~/.quantumshield --name "My laptop"
+```
+
+On the first computer, show an invitation. On the second, join with the text it prints. Both screens show the other device's fingerprint: compare them before you answer.
+
+```bash
+qs invite --dir ~/.quantumshield
+```
+
+```bash
+qs join --dir ~/.quantumshield --invite 'QS1INV:…'
+```
+
+Then receive on one side and send from the other. `PEER` is the start of a device ID from `qs peers`.
+
+```bash
+qs receive --dir ~/.quantumshield
+```
+
+```bash
+qs send --dir ~/.quantumshield PEER ~/Documents/report.pdf ~/Pictures/trip
+```
+
+`qs run --dir ~/.quantumshield` opens an interactive console that does all of this in one place (type `help`).
 
 ## What QuantumShield does not claim
 

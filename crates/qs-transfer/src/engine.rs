@@ -250,6 +250,12 @@ impl Prepared {
     pub fn entries(&self) -> usize {
         self.scan.sources.len()
     }
+
+    /// Number of files.
+    #[must_use]
+    pub fn files(&self) -> usize {
+        self.scan.sources.iter().filter(|s| s.entry.kind == EntryKind::File).count()
+    }
 }
 
 /// The transfer engine for one peer.

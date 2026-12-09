@@ -20,6 +20,18 @@ fn every_seed_passes() {
     for s in seeds::transfer() {
         qs_fuzz::transfer(&s);
     }
+    for s in seeds::network() {
+        qs_fuzz::network(&s);
+    }
+}
+
+#[test]
+fn network_seeds_reach_the_deep_paths() {
+    use qs_net::invite::InviteAddress;
+    let s = seeds::network();
+    assert!(qs_fuzz::network_key().open(&s[2][1..]).is_ok(), "sealed seed opens");
+    assert!(InviteAddress::parse(std::str::from_utf8(&s[4][1..]).unwrap()).is_some());
+    assert!(InviteAddress::parse(std::str::from_utf8(&s[5][1..]).unwrap()).is_some());
 }
 
 #[test]

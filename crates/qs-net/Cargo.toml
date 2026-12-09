@@ -1,0 +1,23 @@
+[package]
+name = "qs-net"
+description = "QuantumShield transport: QUIC with pinned ephemeral certificates and exporter channel binding, E2E signaling envelopes, LAN presence (QS-DOC-05)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+qs-crypto.workspace = true
+qs-wire.workspace = true
+zeroize.workspace = true
+quinn.workspace = true
+rustls.workspace = true
+rcgen.workspace = true
+tokio.workspace = true
+socket2.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true
