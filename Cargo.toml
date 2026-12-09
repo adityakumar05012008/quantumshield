@@ -17,6 +17,7 @@ qs-crypto = { path = "crates/qs-crypto" }
 qs-wire = { path = "crates/qs-wire" }
 qs-proto = { path = "crates/qs-proto" }
 qs-identity = { path = "crates/qs-identity" }
+qs-transfer = { path = "crates/qs-transfer" }
 # Password hashing for the passphrase fallback (Gate 0 D1). Salts come from the aws-lc RNG.
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 # Passphrase strength gate (QS-DOC-03 §13.3: zxcvbn score >= 3).

@@ -17,6 +17,21 @@ fn every_seed_passes() {
     for s in seeds::session() {
         qs_fuzz::session(&s);
     }
+    for s in seeds::transfer() {
+        qs_fuzz::transfer(&s);
+    }
+}
+
+#[test]
+fn transfer_seed_manifest_is_valid_and_paths_are_checked() {
+    use qs_transfer::SignedManifest;
+    use qs_wire::Decode;
+    let (a, b) = qs_fuzz::devices();
+    let sm = SignedManifest::from_bytes(&seeds::transfer_manifest()).unwrap();
+    sm.verify(a.doc()).unwrap();
+    let m = sm.manifest();
+    qs_transfer::manifest::validate_pairwise(m, b.doc().device_id(), &m.transfer_id, m.created_at).unwrap();
+    assert!(qs_transfer::path::validate_rel_path("../escape").is_err());
 }
 
 #[test]

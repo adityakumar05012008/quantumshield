@@ -205,6 +205,13 @@ impl<'a> Reader<'a> {
         self.data.len()
     }
 
+    /// The bytes not yet consumed, without consuming them (to keep the exact encoding of a
+    /// value that is about to be decoded, for example a signed structure).
+    #[must_use]
+    pub fn peek_rest(&self) -> &'a [u8] {
+        self.data
+    }
+
     /// Whether all input has been consumed.
     #[must_use]
     pub fn is_empty(&self) -> bool {

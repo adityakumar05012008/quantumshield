@@ -626,7 +626,7 @@ stateDiagram-v2
 ### 11.1 Objects
 
 * **Transfer:** one send action to one or more recipients. It contains one or more **entries** (files or directories) and has a random 32-byte `transfer_id` and a fresh **transfer key `TK`** (32 random bytes).
-* **Entry:** one file or directory, split into `chunk_count = max(1, ⌈size / chunk_size⌉)` chunks. `chunk_size` is a power of two from 64 KiB to 4 MiB, default **1 MiB**. A directory entry has no chunks.
+* **Entry:** one file or directory, split into `chunk_count = max(1, ⌈size / chunk_size⌉)` chunks. `chunk_size` is a power of two from 64 KiB to 4 MiB (2 MiB in QS1, see QS-DOC-06 §2), default **1 MiB**. A directory entry has no chunks.
 
 ### 11.2 Keys
 
@@ -660,8 +660,8 @@ struct {
     uint64 group_epoch;                     // 0 if not a group transfer
     uint64 created_at;
     uint64 expires_at;                      // default created_at + 7 days
-    uint32 chunk_size;
-    Entry  entries<1..2^24-1>;
+    uint32 chunk_size;                      // 64 KiB .. 2 MiB in QS1 (QS-DOC-06 §2)
+    Entry  entries<1..2^32-1>;              // ≤ 100 000 entries; encoded manifest ≤ 64 MiB (QS-DOC-06)
     opaque note<0..1024>;                   // optional message, UTF-8
 } Manifest;
 

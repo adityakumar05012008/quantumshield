@@ -9,6 +9,7 @@
 //! | [`invitation`] | invitation text | a parsed invitation re-encodes and re-parses to the same fields |
 //! | [`handshake`] | mutation script | unmutated ⇒ both sides complete with one session ID; any mutated byte ⇒ not both complete |
 //! | [`session`] | operation script | honest operations only ⇒ `feed` never fails and messages arrive in order |
+//! | [`transfer`] | selector byte + encoding | transfer messages decode canonically; an accepted path never leaves the destination |
 //!
 //! The same functions run under libFuzzer (`fuzz/`, nightly + cargo-fuzz) and under the stable
 //! mutation runner in `tests/`.
@@ -468,4 +469,69 @@ fn deliver_all(sides: &mut [Session; 2], expect: &mut [Expect; 2]) -> Result<(),
         }
     }
     Ok(())
+}
+
+// ----------------------------------------------------------------------------------------------
+// transfer
+// ----------------------------------------------------------------------------------------------
+
+/// Number of decoders [`transfer`] selects among.
+pub const TRANSFER_DECODER_COUNT: u8 = 5;
+
+/// Folder that [`transfer`]'s path oracle pretends to save into.
+const FUZZ_DEST: &str = "/qs-fuzz-dest";
+
+/// `data[0] % TRANSFER_DECODER_COUNT` picks what the rest is: a transfer control message (first
+/// byte picks the type, 0x0200..=0x0207, the last of which must be refused), a `LeafHashes` or
+/// `Chunk` record, a signed manifest, or a relative path from a manifest.
+pub fn transfer(data: &[u8]) {
+    use qs_transfer::manifest::validate_pairwise;
+    use qs_transfer::messages::{Chunk, Control, LeafHashes};
+    use qs_transfer::path::validate_rel_path;
+
+    let Some((&sel, input)) = data.split_first() else { return };
+    match sel % TRANSFER_DECODER_COUNT {
+        0 => {
+            let Some((&t, body)) = input.split_first() else { return };
+            let msg_type = 0x0200 + u16::from(t % 8);
+            if let Ok(m) = Control::decode(msg_type, body) {
+                assert!(msg_type <= 0x0206, "unknown transfer control type accepted");
+                assert_eq!(m.encode().ok(), Some((msg_type, body.to_vec())), "control message not canonical");
+            }
+        }
+        1 => roundtrip::<LeafHashes>(input),
+        2 => roundtrip::<Chunk>(input),
+        3 => {
+            let Ok(sm) = qs_transfer::SignedManifest::from_bytes(input) else { return };
+            assert_eq!(sm.to_bytes().ok().as_deref(), Some(input), "signed manifest not canonical");
+            let (a, b) = devices();
+            let _ = sm.verify(a.doc());
+            let m = sm.manifest();
+            if validate_pairwise(m, b.doc().device_id(), &m.transfer_id, m.created_at).is_ok() {
+                for e in &m.entries {
+                    path_stays_inside(&e.rel_path);
+                }
+            }
+        }
+        _ => {
+            let p = String::from_utf8_lossy(input);
+            if validate_rel_path(&p).is_ok() {
+                path_stays_inside(&p);
+            }
+        }
+    }
+}
+
+/// Oracle: an accepted relative path maps to a strict descendant of the destination, through
+/// plain names only.
+fn path_stays_inside(rel: &str) {
+    use std::path::{Component, Path};
+    let dest = Path::new(FUZZ_DEST);
+    let local = qs_transfer::path::local_path(dest, rel);
+    let below = local.strip_prefix(dest).ok();
+    assert!(
+        below.is_some_and(|b| b.components().count() > 0 && b.components().all(|c| matches!(c, Component::Normal(_)))),
+        "accepted path {rel:?} maps outside the destination: {}",
+        local.display()
+    );
 }

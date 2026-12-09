@@ -11,6 +11,7 @@ qs-crypto.workspace = true
 qs-wire.workspace = true
 qs-proto.workspace = true
 qs-identity.workspace = true
+qs-transfer.workspace = true
 zeroize.workspace = true
 
 [lints]

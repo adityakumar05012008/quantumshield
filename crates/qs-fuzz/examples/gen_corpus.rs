@@ -11,6 +11,7 @@ fn main() {
         ("invitation", seeds::invitation()),
         ("handshake", seeds::handshake()),
         ("session", seeds::session()),
+        ("transfer", seeds::transfer()),
     ] {
         let dir = out.join(name);
         std::fs::create_dir_all(&dir).unwrap();

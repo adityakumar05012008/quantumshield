@@ -148,3 +148,89 @@ pub fn session() -> Vec<Vec<u8>> {
         vec![0x0D, 0x00, 5, 0, 0, 0, 5, 1, 0x06],    // injected garbage
     ]
 }
+
+/// A valid signed manifest from device A to device B: one folder and one 3-byte file.
+pub fn transfer_manifest() -> Vec<u8> {
+    use qs_transfer::chunk::{leaf, merkle_root};
+    use qs_transfer::{Entry, EntryKind, Manifest, SignedManifest};
+    let (a, b) = qs_fuzz::devices();
+    let data = b"abc";
+    let m = Manifest {
+        transfer_id: [0x7A; 32],
+        sender: *a.doc().device_id(),
+        recipients: vec![*b.doc().device_id()],
+        group_id: Vec::new(),
+        group_epoch: 0,
+        created_at: 1_765_000_000_000,
+        expires_at: 1_765_000_000_000 + 86_400_000,
+        chunk_size: 1 << 20,
+        entries: vec![
+            Entry {
+                entry_index: 0,
+                kind: EntryKind::Directory,
+                rel_path: "photos".into(),
+                size: 0,
+                mtime: 0,
+                chunk_count: 0,
+                merkle_root: [0; 48],
+                sha384: [0; 48],
+            },
+            Entry {
+                entry_index: 1,
+                kind: EntryKind::File,
+                rel_path: "photos/a.txt".into(),
+                size: 3,
+                mtime: 1_765_000_000_000,
+                chunk_count: 1,
+                merkle_root: merkle_root(&[leaf(0, data)]),
+                sha384: qs_crypto::hash::sha384(data),
+            },
+        ],
+        note: "for you".into(),
+    };
+    SignedManifest::sign(m, a).unwrap().to_bytes().unwrap()
+}
+
+pub fn transfer() -> Vec<Vec<u8>> {
+    use qs_transfer::Reason;
+    use qs_transfer::messages::{Chunk, ChunkRange, Control, EntryNeed, LeafHashes};
+    let id = [0x7A; 32];
+    let ctl = |m: Control| {
+        let (t, body) = m.encode().unwrap();
+        [vec![0, (t - 0x0200) as u8], body].concat()
+    };
+    vec![
+        ctl(Control::Offer {
+            transfer_id: id,
+            part_index: 0,
+            part_count: 1,
+            tk: vec![9; 32],
+            part: transfer_manifest(),
+        }),
+        ctl(Control::Offer { transfer_id: id, part_index: 1, part_count: 2, tk: vec![], part: vec![1, 2, 3] }),
+        ctl(Control::Accept {
+            transfer_id: id,
+            need: vec![EntryNeed {
+                entry_index: 1,
+                ranges: vec![ChunkRange { first: 0, count: 1 }, ChunkRange { first: 4, count: 2 }],
+            }],
+        }),
+        ctl(Control::Decline { transfer_id: id, reason: Reason::Declined }),
+        ctl(Control::Cancel { transfer_id: id, reason: Reason::Other(77) }),
+        ctl(Control::EntryComplete { transfer_id: id, entry_index: 1, sha384: [3; 48] }),
+        ctl(Control::Done { transfer_id: id }),
+        ctl(Control::Pause { transfer_id: id }),
+        tagged(
+            1,
+            LeafHashes { transfer_id: id, entry_index: 1, first_leaf: 0, leaves: vec![5; 96] }.to_bytes().unwrap(),
+        ),
+        tagged(
+            2,
+            Chunk { transfer_id: id, entry_index: 1, chunk_index: 0, ciphertext: vec![6; 19] }.to_bytes().unwrap(),
+        ),
+        tagged(3, transfer_manifest()),
+        tagged(4, b"photos/2026/beach.jpg".to_vec()),
+        tagged(4, b"../escape".to_vec()),
+        tagged(4, "caf\u{e9}/r\u{e9}sum\u{e9}.pdf".as_bytes().to_vec()),
+    ]
+}
