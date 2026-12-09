@@ -103,6 +103,8 @@ with the FIPS 204 context string `ctx` set to **empty**. That keeps signatures p
 
 **Traffic keys from a traffic secret `S`:** `key = HKDF-Expand-Label(S, "key", "", 32)`, `iv = HKDF-Expand-Label(S, "iv", "", 12)`.
 
+**Keys that are not HKDF secrets.** A key that did not come out of HKDF-SHA-384 (the 32-byte DSK, an Argon2id output, PS) is first turned into a PRK, `PRK = HKDF-Extract(salt, key)`, and labels are expanded from that PRK. The salt is `0^48` unless the derivation names one (§5.1 uses `invitation_id`, §13.3 the Argon2id salt).
+
 ### 2.4 Randomness and health checks
 
 At startup the core draws from the CSPRNG and runs a KAT of each primitive (ML-KEM, ML-DSA, AES-GCM, SHA-384, HKDF). On any failure it refuses to run. Nothing is ever seeded from time, PIDs or user input.
@@ -180,9 +182,32 @@ An `IdentityDocument` carries **no self-signature**. It is always authenticated 
 ### 4.4 Storage (summary, full detail in §13)
 
 * **KWK** (32 random bytes) is stored in the OS keystore: macOS Keychain (`WhenUnlockedThisDeviceOnly`), Windows Credential Manager, or Linux Secret Service. With no keystore, the KWK comes from an Argon2id passphrase (§13.3).
-* `identity.key` = `AEAD(KWK, nonce=random96, plaintext = ML-DSA private key (seed or PKCS#8, per QS-DOC-01 §8), AAD = "qs1 identity file" ‖ device_id)`.
-* `dsk.key` = `AEAD(KWK, …, DSK)`, where DSK is the data storage key for the local database (§14).
+* `identity.key` holds the ML-DSA **32-byte seed** (FIPS 204 ξ; the private key is re-expanded from it) and the identity document, sealed under the KWK.
+* `dsk.key` holds the DSK, the data storage key for the local database (§14), sealed under the KWK.
 * Private key bytes are decrypted into aws-lc key objects at startup and kept only in those objects (cleansed on drop). Plaintext key files never exist.
+
+File formats (implemented in `qs-identity`):
+
+```
+kwk.header   (plaintext; its exact bytes are part of the AAD of every KWK-sealed file)
+struct {
+    uint16 version = 1;
+    uint8  source;                                   // 1 = os_keystore, 2 = passphrase
+    select (source) {
+        case os_keystore: opaque account<1..64>;     // random per installation
+        case passphrase:  opaque salt[16]; uint32 m_kib; uint32 t; uint32 p;
+    };
+} KwkHeader;
+
+identity.key, dsk.key
+struct { uint16 version = 1; opaque device_id[32]; opaque sealed<28..2^16-1>; } WrappedFile;
+sealed = nonce[12] ‖ AES-256-GCM(KWK, nonce, plaintext, AAD)        // nonce random
+AAD    = domain ‖ 0x00 ‖ device_id ‖ kwk.header                      // domain: "qs1 identity file" | "qs1 dsk file"
+
+struct { uint16 sig_alg; opaque seed[32]; IdentityDocument doc; } IdentitySecret;   // identity.key plaintext
+```
+
+Binding `kwk.header` into the AAD means its Argon2id parameters or keystore account cannot be swapped or lowered without every file failing to open. On unlock, the seed must re-derive the stored document's public key and DeviceId; otherwise the files are refused as corrupt. `kwk.header` is written **last** and atomically, so an interrupted setup leaves no half-usable installation. On Unix, files are created `0600` in a `0700` directory and replaced by write-fsync-rename.
 
 ---
 
@@ -205,7 +230,8 @@ QR / link payload = "QS1INV:" ‖ base32( u8 1 ‖ A.device_id[32] ‖ invitatio
                                         ‖ u32 expires_at ‖ server_url<0..255> )
 ```
 
-* The invitation is valid for **10 minutes**, for a **single successful pairing**, and is burned after **3 failed attempts**. A registers `inv_mailbox` with the signaling server for that period.
+* The base32 alphabet is RFC 4648 without padding. Decoding accepts either case, but leftover bits must be zero (one canonical encoding per payload). Version `0` is malformed; versions above `1` are reported as "needs a newer version".
+* The invitation is valid for **10 minutes**, for a **single successful pairing**, and is burned after **3 failed attempts**. A failed attempt is a failed handshake (including a bad PairProof) or a rejection. A registers `inv_mailbox` with the signaling server for that period.
 * The QR code is shown on A's screen. The link form is offered for devices without a camera, with a warning to send it only over a channel the user trusts.
 
 **Protocol.**
@@ -261,6 +287,20 @@ After both approvals, each device stores a **trust record** for the other (encry
 | `peer_mailboxes` | Exchanged in `PairingDecision` |
 | `K_sig` state | `K_sig_0 = HKDF-Expand-Label(EMS, "signaling key", "", 32)` from the pairing session (§6) |
 | `status` | `trusted` (later `revoked` tombstone) |
+
+**PairingDecision** is application control type `0x0100` (§8.2), allowed only in pairing sessions:
+
+```
+struct {
+    uint8  decision;               // 0 = reject, 1 = approve
+    uint16 pinned_suite;           // the suite this device computed (§2.2); 0 when rejecting for "no usable suite"
+    opaque mailboxes<0..128>;      // up to 4 × 32-byte signaling mailbox IDs of the sender
+} PairingDecision;
+```
+
+* A device can approve only if the pinning rule yields a suite (otherwise the UI explains, e.g. "the other device must also use the High profile") and, in `pairing_manual`, only after the user ticked the comparison box.
+* Each side sends exactly one decision. A second decision, any other message type, or an approval naming a different `pinned_suite` is fatal (`QS_POLICY`).
+* Trust is committed only when the local user approved **and** the peer's approval arrived. Either rejection ends the pairing with nothing stored. Once the outcome is final the device closes the pairing session.
 
 The pairing session is then closed. PS, `inv_prk` and all invitation state are erased.
 
@@ -837,8 +877,9 @@ RevocationNotice { revoked_device_id[32]; revoked_pk_hash[48]; uint64 revoked_at
 
 ## 14. Local data protection and logging
 
-* **Database:** SQLite. Columns containing names, paths, manifests, keys and fingerprints are encrypted with AES-256-GCM under `K_tbl = HKDF-Expand-Label(DSK, "db table", table_name, 32)`, using random 96-bit nonces and `AAD = table ‖ row_id ‖ column`. The number of encryptions per key is counted, and `DSK` rotates before 2^30. (SQLCipher is the alternative under review, §18 Q7.)
-* **Security log:** append-only. Each entry is chained with `tag_n = HMAC(K_log, tag_{n−1} ‖ entry_n)`, where `K_log = HKDF-Expand-Label(DSK, "log mac", "", 48)`. That makes tampering *evident*, though it cannot stop a fully compromised endpoint. Logged: pairing, approval and rejection, revocation, rotation, policy changes, handshake and integrity failures (with reason codes), and group events.
+* **Database:** SQLite. Columns containing names, paths, manifests, keys and fingerprints are encrypted with AES-256-GCM under `K_tbl = HKDF-Expand-Label(HKDF-Extract(0^48, DSK), "db table", table_name, 32)` (§2.3), using random 96-bit nonces and `AAD = table ‖ row_id ‖ column`. The number of encryptions per key is counted, and `DSK` rotates before 2^30. (SQLCipher is the alternative under review, §18 Q7.)
+* **Security log:** append-only. Each entry is chained with `tag_n = HMAC(K_log, tag_{n−1} ‖ entry_n)`, where `K_log = HKDF-Expand-Label(HKDF-Extract(0^48, DSK), "log mac", "", 48)`. That makes tampering *evident*, though it cannot stop a fully compromised endpoint. Logged: pairing, approval and rejection, revocation, rotation, policy changes, handshake and integrity failures (with reason codes), and group events.
+* **Stage 3 stand-in.** Until the SQLite store exists (Stage 5), the trust records and tombstones are one sealed file: `trust.db = struct { uint16 version = 1; uint64 seal_count; opaque sealed<28..2^32-1>; }`, sealed under `K_tbl("trust")` with `AAD = "qs1 trust store" ‖ 0x00 ‖ device_id ‖ version ‖ seal_count`. `seal_count` counts uses of the key for the 2^30 limit. It does **not** stop rollback: someone who can write the profile directory can restore an older `trust.db`, for example one from before a revocation (open item, §18 Q11).
 * **Never logged, at any level:** plaintext content, keys, secrets, PS or invitation payloads, passphrases, recovery words, full file paths (default level shows file names only, and only in the transfer history). CI runs tests that inject canary secrets and fail the build if any appear in logs, panic messages or IPC payloads.
 * **UI boundary:** IPC commands return only display data (names, sizes, progress, fingerprint digits, session IDs). No command can return key material. The only secret that crosses IPC is the pairing invitation (§5.1): it goes out as a QR image to display, or comes in as a pasted link, because showing it is its purpose. It is single-use and expires in 10 minutes. Camera-based QR scanning is decoded in the Rust core.
 
@@ -876,7 +917,7 @@ Tauri updater: Ed25519 (minisign) signature per artifact
 | Deniability | **Not provided** | Signed transcripts and manifests |
 | Anonymity | **Not provided** | |
 | "Quantum-proof", "unbreakable" | **Never claimed** | |
-| Formal post-quantum security proof of the composed protocol | **Not claimed** | Formal model planned (§18). External review before release. |
+| Formal post-quantum security proof of the composed protocol | **Not claimed** | A first Tamarin model (`formal/qsh.spthy`, session and invitation pairing) is drafted but **not yet run** (§18). External review before release. |
 
 **Note 1 (hybrid vs PQ-only).** The Standard (hybrid) profile stays confidential if *either* ML-KEM or X25519 holds (X25519 only until a CRQC exists). The PQ-only profile relies on ML-KEM alone. Its benefit is compliance with environments that disallow classical algorithms (NIST IR 8547 after 2035), not more strength. The policy order in §2.2 reflects administrative strictness.
 
@@ -911,6 +952,7 @@ Tauri updater: Ed25519 (minisign) signature per artifact
 | Q8 | Seamless identity restore via backup: keep as opt-in? | Opt-in, recovery-key only, off by default |
 | Q9 | SLH-DSA verifier implementation for release signing | Use aws-lc-rs if it offers SLH-DSA by Stage 9, else RustCrypto `slh-dsa` (verify-only) after review |
 | Q10 | Chunk size default (1 MiB) vs 256 KiB | 1 MiB (throughput). Resume granularity is acceptable. |
+| Q11 | Rollback of local trust state (found in Stage 3): a sealed `trust.db` cannot prove it is the latest, so restoring an old copy can undo a revocation | Keep a monotonic counter in the OS keystore next to the KWK, checked on unlock. Decide with the Stage 5 database. |
 
 ---
 
@@ -953,5 +995,7 @@ All HKDF labels are prefixed `"qs1 "` on the wire (§2.3). Adding a label requir
 | `qs1 device id`, `qs1 fingerprint` | Identity derivations (§4.1) |
 | `qs1 chunk` | Chunk AAD (§11.3) |
 | `qs1 tk wrap` | TK wrap AAD (§11.5) |
-| `qs1 identity file` | Identity key file AAD (§4.4) |
+| `qs1 identity file`, `qs1 dsk file` | KWK-sealed key file AAD (§4.4) |
+| `qs1 trust store` | Stage 3 trust file AAD (§14) |
+| `qs1 demo tcp transport` | Channel binding of the developer CLI's plain-TCP transport. Not used by the product. |
 | `EXPORTER-QuantumShield-v1` | QUIC/TLS exporter label (§3) |

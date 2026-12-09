@@ -7,7 +7,7 @@
 //!   sequence counter ([`aead::SealingChain`]), chunk keys derive the nonce from the chunk index
 //!   ([`aead::ChunkKey`]), and single-use keys are consumed by use ([`aead::OneShotKey`]).
 //! * **One purpose per key.** Every derivation goes through the labelled
-//!   [`kdf::expand_label`] scheme (`"qs1 "` prefix), and every signature through
+//!   [`kdf::Prk::expand_label`] scheme (`"qs1 "` prefix), and every signature through
 //!   [`sig::sig_input`] with a purpose label.
 //! * **Secrets are zeroised on drop** and implement neither `Debug` nor `Display`.
 //! * **No RSA, no SHA-1, no unauthenticated encryption** are reachable from this crate.

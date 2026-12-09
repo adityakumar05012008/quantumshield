@@ -1,0 +1,78 @@
+# QuantumShield CI (Stage 3). Before the repository is public, pin every third-party action to
+# a full commit SHA (supply-chain hardening, QS-DOC-02); tags are used here until then.
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1" # weekly: long fuzzing
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  policy:
+    name: policy, format, dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install # reads rust-toolchain.toml
+      - run: sh scripts/check-policy.sh
+      - run: cargo fmt --all --check
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  test:
+    name: test (${{ matrix.os }})
+    needs: policy
+    strategy:
+      fail-fast: false
+      matrix:
+        # The roadmap also asks for macOS x64; add an Intel macOS runner when one is available.
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - name: NASM for aws-lc on Windows
+        if: runner.os == 'Windows'
+        uses: ilammy/setup-nasm@v1
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets
+      - run: cargo test --workspace
+      - name: Short fuzz (stable mutation runner)
+        run: cargo test --release -p qs-fuzz --test stable_runner
+        env:
+          QS_FUZZ_ITERS: "20000"
+
+  fuzz:
+    name: libFuzzer, 1 h per target
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [decoders, invitation, handshake, session]
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install nightly --profile minimal
+      - run: cargo +nightly install cargo-fuzz --locked
+      - run: rustup toolchain install # stable, for the corpus generator
+      - run: cargo run -p qs-fuzz --example gen_corpus -- fuzz/corpus
+      - run: cargo +nightly fuzz run ${{ matrix.target }} fuzz/corpus/${{ matrix.target }} -- -max_total_time=3600
+        env:
+          RUSTFLAGS: ""
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/

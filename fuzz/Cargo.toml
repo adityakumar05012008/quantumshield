@@ -1,0 +1,46 @@
+# libFuzzer harness (coverage-guided). Needs nightly and cargo-fuzz:
+#   cargo +nightly fuzz run <target> fuzz/corpus/<target>
+# Seed corpus: cargo run -p qs-fuzz --example gen_corpus -- fuzz/corpus
+# Kept outside the main workspace so stable builds never see it.
+[package]
+name = "qs-fuzz-libfuzzer"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+qs-fuzz = { path = "../crates/qs-fuzz" }
+
+[workspace]
+
+[[bin]]
+name = "decoders"
+path = "fuzz_targets/decoders.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "invitation"
+path = "fuzz_targets/invitation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "handshake"
+path = "fuzz_targets/handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "session"
+path = "fuzz_targets/session.rs"
+test = false
+doc = false
+bench = false

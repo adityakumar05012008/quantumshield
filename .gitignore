@@ -4,3 +4,4 @@
 *.partial
 /fuzz/artifacts/
 /fuzz/corpus/
+/fuzz/target/

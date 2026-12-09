@@ -1,0 +1,470 @@
+//! Fuzz targets for every decoder and state machine that sees peer- or disk-controlled bytes.
+//!
+//! Each target takes arbitrary bytes, must never panic on its own account, and checks an
+//! **oracle** with `assert!` (a failed assertion is a finding):
+//!
+//! | Target | Input | Oracle |
+//! |---|---|---|
+//! | [`decoders`] | selector byte + encoding | a successful decode re-encodes to exactly the input (canonical, strict) |
+//! | [`invitation`] | invitation text | a parsed invitation re-encodes and re-parses to the same fields |
+//! | [`handshake`] | mutation script | unmutated ⇒ both sides complete with one session ID; any mutated byte ⇒ not both complete |
+//! | [`session`] | operation script | honest operations only ⇒ `feed` never fails and messages arrive in order |
+//!
+//! The same functions run under libFuzzer (`fuzz/`, nightly + cargo-fuzz) and under the stable
+//! mutation runner in `tests/`.
+
+use qs_crypto::sig::{IdentityKeyPair, SigAlg};
+use qs_identity::{
+    TrustStore,
+    files::{KwkHeader, WrappedFile},
+};
+use qs_proto::{
+    Event, IdentityDocument, IdentityFields, Initiator, InitiatorConfig, InvitationPayload, Limits, LocalIdentity,
+    Platform, Responder, ResponderConfig, Session, Stream, Suite, Target, TrustedPeer,
+    messages::{
+        ClientHello, IdentityVerify, KeyUpdate, RekeyShare, ServerHello, frame_handshake, handshake_frame_len,
+        parse_handshake,
+    },
+};
+use qs_wire::{Decode, Encode};
+use std::sync::{Arc, OnceLock};
+
+// ----------------------------------------------------------------------------------------------
+// decoders
+// ----------------------------------------------------------------------------------------------
+
+fn roundtrip<T: for<'a> Decode<'a> + Encode>(input: &[u8]) {
+    if let Ok(v) = T::from_bytes(input) {
+        assert_eq!(v.to_bytes().ok().as_deref(), Some(input), "decode accepted a non-canonical encoding");
+    }
+}
+
+/// Number of decoders [`decoders`] selects among.
+pub const DECODER_COUNT: u8 = 10;
+
+/// `data[0] % DECODER_COUNT` picks the decoder; the rest is its input.
+pub fn decoders(data: &[u8]) {
+    let Some((&sel, input)) = data.split_first() else { return };
+    match sel % DECODER_COUNT {
+        0 => roundtrip::<ClientHello>(input),
+        1 => roundtrip::<ServerHello>(input),
+        2 => roundtrip::<IdentityDocument>(input),
+        3 => roundtrip::<IdentityVerify>(input),
+        4 => roundtrip::<KeyUpdate>(input),
+        5 => roundtrip::<RekeyShare>(input),
+        6 => roundtrip::<KwkHeader>(input),
+        7 => roundtrip::<WrappedFile>(input),
+        8 => {
+            if let Ok(store) = TrustStore::decode(input) {
+                assert_eq!(store.encode().ok().as_deref().map(Vec::as_slice), Some(input), "trust store not canonical");
+            }
+        }
+        _ => {
+            if let Ok(Some(n)) = handshake_frame_len(input) {
+                assert!(n <= input.len());
+                let (ty, body) = parse_handshake(&input[..n]).unwrap_or_else(|e| unreachable(e));
+                assert_eq!(frame_handshake(ty, body).ok().as_deref(), Some(&input[..n]));
+            } else {
+                // If the length helper refuses, the parser must refuse too.
+                assert!(handshake_frame_len(input).is_err() || parse_handshake(input).is_err());
+            }
+        }
+    }
+}
+
+#[allow(clippy::panic)] // a fuzz oracle failure
+fn unreachable<E: core::fmt::Debug>(e: E) -> ! {
+    panic!("frame length accepted but frame rejected: {e:?}")
+}
+
+// ----------------------------------------------------------------------------------------------
+// invitation
+// ----------------------------------------------------------------------------------------------
+
+/// Invitation text. An even first byte prefixes `QS1INV:` so the base32 body is reached.
+pub fn invitation(data: &[u8]) {
+    let Some((&first, rest)) = data.split_first() else { return };
+    let body = String::from_utf8_lossy(rest);
+    let text = if first % 2 == 0 { format!("QS1INV:{body}") } else { body.into_owned() };
+    let Ok(p) = InvitationPayload::parse(&text, 0) else { return };
+    let Ok(again) = p.to_text() else { return };
+    let q = InvitationPayload::parse(&again, 0);
+    assert!(q.is_ok(), "re-encoded invitation did not parse");
+    if let Ok(q) = q {
+        assert_eq!(q.inviter, p.inviter);
+        assert_eq!(q.invitation.id(), p.invitation.id());
+        assert_eq!(q.invitation.secret(), p.invitation.secret());
+        assert_eq!((q.expires_at, &q.server_url), (p.expires_at, &p.server_url));
+    }
+}
+
+// ----------------------------------------------------------------------------------------------
+// shared identities
+// ----------------------------------------------------------------------------------------------
+
+/// Two Standard-profile identities, generated once per process.
+#[must_use]
+pub fn devices() -> &'static (Arc<LocalIdentity>, Arc<LocalIdentity>) {
+    static DEVICES: OnceLock<(Arc<LocalIdentity>, Arc<LocalIdentity>)> = OnceLock::new();
+    DEVICES.get_or_init(|| (make_device("Fuzz A"), make_device("Fuzz B")))
+}
+
+#[allow(clippy::panic)] // setup failure in a fuzz harness
+fn make_device(name: &str) -> Arc<LocalIdentity> {
+    let fields = IdentityFields {
+        created_at: 1_765_000_000,
+        display_name: name.to_owned(),
+        platform: Platform::Linux,
+        profile_suite: Suite::Standard,
+        supported_suites: Suite::ALL.to_vec(),
+        doc_serial: 1,
+    };
+    match IdentityKeyPair::generate(SigAlg::MlDsa65).ok().and_then(|(kp, _)| LocalIdentity::new(kp, fields).ok()) {
+        Some(d) => Arc::new(d),
+        None => panic!("fuzz setup: identity generation failed"),
+    }
+}
+
+fn pin(of: &LocalIdentity) -> TrustedPeer {
+    TrustedPeer {
+        device_id: *of.doc().device_id(),
+        sig_alg: of.doc().sig_alg(),
+        sig_pk: of.doc().sig_pk().to_vec(),
+        pinned_suite: Suite::Standard,
+        revoked: false,
+    }
+}
+
+const CB: [u8; 48] = [0x5A; 48];
+
+fn configs() -> (InitiatorConfig, ResponderConfig) {
+    let (a, b) = devices();
+    let i = InitiatorConfig {
+        identity: a.clone(),
+        target: Target::Session(pin(b)),
+        channel_binding: CB,
+        limits: Limits::default(),
+    };
+    let r = ResponderConfig {
+        identity: b.clone(),
+        channel_binding: CB,
+        enabled_suites: Suite::ALL.to_vec(),
+        expected_peer: Some(pin(a)),
+        invitation: None,
+        manual_pairing_open: false,
+        limits: Limits::default(),
+    };
+    (i, r)
+}
+
+// ----------------------------------------------------------------------------------------------
+// handshake
+// ----------------------------------------------------------------------------------------------
+
+struct Mutation {
+    from_initiator: bool,
+    flight: usize,
+    pos: usize,
+    mask: u8,
+    truncate: bool,
+}
+
+fn mutations(data: &[u8]) -> Vec<Mutation> {
+    data.as_chunks::<5>()
+        .0
+        .iter()
+        .map(|c| Mutation {
+            from_initiator: c[0] & 1 == 0,
+            flight: usize::from((c[0] >> 1) & 3),
+            pos: usize::from(u16::from_be_bytes([c[1], c[2]])),
+            mask: c[3] | 1,
+            truncate: c[4] & 0x0F == 0,
+        })
+        .collect()
+}
+
+/// A full QSH handshake in which the script may flip bits in, or truncate, any flight.
+pub fn handshake(data: &[u8]) {
+    let muts = mutations(data);
+    let (icfg, rcfg) = configs();
+    let Ok(mut i) = Initiator::start(icfg) else { return };
+    let mut r = Responder::new(rcfg);
+    let (mut flights_i, mut flights_r, mut mutated) = (0usize, 0usize, false);
+    let mut apply = |from_initiator: bool, idx: usize, buf: &mut Vec<u8>| {
+        let original = buf.clone();
+        for m in muts.iter().filter(|m| m.from_initiator == from_initiator && m.flight == idx) {
+            if buf.is_empty() {
+                continue;
+            }
+            let p = m.pos % buf.len();
+            if m.truncate {
+                buf.truncate(p);
+            } else {
+                buf[p] ^= m.mask;
+            }
+        }
+        // Two flips of the same bit cancel: only a real difference counts.
+        mutated |= *buf != original;
+    };
+    let mut ok = true;
+    for _ in 0..8 {
+        let mut out_i = i.take_output();
+        let mut out_r = r.take_output();
+        if out_i.is_empty() && out_r.is_empty() {
+            break;
+        }
+        if !out_i.is_empty() {
+            apply(true, flights_i, &mut out_i);
+            flights_i += 1;
+            if r.feed(&out_i).is_err() {
+                ok = false;
+                break;
+            }
+        }
+        if !out_r.is_empty() {
+            apply(false, flights_r, &mut out_r);
+            flights_r += 1;
+            if i.feed(&out_r).is_err() {
+                ok = false;
+                break;
+            }
+        }
+    }
+    let si = i.finish().ok().map(|(s, _)| *s.session_id());
+    let sr = r.finish().ok().map(|(s, _)| *s.session_id());
+    if mutated {
+        assert!(!(si.is_some() && sr.is_some()), "a modified handshake completed on both sides");
+    } else {
+        assert!(ok && si.is_some() && si == sr, "honest handshake failed");
+    }
+}
+
+// ----------------------------------------------------------------------------------------------
+// session
+// ----------------------------------------------------------------------------------------------
+
+/// An established honest session pair, or `None` if setup failed.
+#[must_use]
+pub fn session_pair() -> Option<(Session, Session)> {
+    let (icfg, rcfg) = configs();
+    let mut i = Initiator::start(icfg).ok()?;
+    let mut r = Responder::new(rcfg);
+    for _ in 0..8 {
+        let out_i = i.take_output();
+        if !out_i.is_empty() {
+            r.feed(&out_i).ok()?;
+        }
+        let out_r = r.take_output();
+        if !out_r.is_empty() {
+            i.feed(&out_r).ok()?;
+        }
+        if out_i.is_empty() && out_r.is_empty() {
+            break;
+        }
+    }
+    Some((i.finish().ok()?.0, r.finish().ok()?.0))
+}
+
+struct Cursor<'a>(&'a [u8]);
+
+impl Cursor<'_> {
+    fn byte(&mut self) -> Option<u8> {
+        let (&b, rest) = self.0.split_first()?;
+        self.0 = rest;
+        Some(b)
+    }
+    fn bytes(&mut self, max: usize) -> Vec<u8> {
+        let n = self.byte().map_or(0, usize::from) % (max + 1);
+        let n = n.min(self.0.len());
+        let (head, rest) = self.0.split_at(n);
+        self.0 = rest;
+        head.to_vec()
+    }
+}
+
+fn stream_of(b: u8) -> Stream {
+    if b & 1 == 0 { Stream::Control } else { Stream::Bulk }
+}
+
+/// What one side has sent and the other must receive, in order.
+#[derive(Default)]
+struct Expect {
+    sent: Vec<Event>,
+    got: Vec<Event>,
+}
+
+fn record(e: &Event) -> Option<Event> {
+    matches!(e, Event::Control { .. } | Event::Chunk(_) | Event::LeafHashes(_)).then(|| e.clone())
+}
+
+/// Events in order, per stream (the two streams are independent).
+fn per_stream(events: &[Event]) -> (Vec<&Event>, Vec<&Event>) {
+    events.iter().partition(|e| matches!(e, Event::Control { .. }))
+}
+
+/// What a [`session`] run did (lets tests check the oracle is not vacuous).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SessionReport {
+    /// Data events delivered (both directions).
+    pub delivered: usize,
+    /// Rekey epoch reached by each side.
+    pub epochs: [u32; 2],
+    /// Whether the script corrupted, dropped or injected traffic.
+    pub mutated: bool,
+    /// Whether both sides ended closed.
+    pub closed: bool,
+}
+
+/// Drives an honest session pair with a script of operations and optional corruptions.
+pub fn session(data: &[u8]) {
+    let _ = session_report(data);
+}
+
+/// [`session`], returning what happened.
+pub fn session_report(data: &[u8]) -> SessionReport {
+    let Some((a, b)) = session_pair() else { return SessionReport::default() };
+    let mut sides = [a, b];
+    let mut expect = [Expect::default(), Expect::default()]; // [to b, to a]
+    let mut mutated = false;
+    let mut c = Cursor(data);
+    let mut steps = 0;
+    while let Some(op) = c.byte() {
+        steps += 1;
+        if steps > 64 {
+            break;
+        }
+        let who = usize::from(op >> 7); // 0 = a, 1 = b
+        let other = 1 - who;
+        let res: Result<(), ()> = match op & 0x0F {
+            0 => {
+                let ty = 0x0100 + u16::from(c.byte().unwrap_or(0));
+                let body = c.bytes(64);
+                if sides[who].send_control(ty, &body).is_ok() {
+                    expect[who].sent.push(Event::Control { msg_type: ty, body });
+                }
+                Ok(())
+            }
+            1 => {
+                let body = c.bytes(200);
+                let pad = c.byte().unwrap_or(0) & 1 == 1;
+                if !body.is_empty() && sides[who].send_chunk(&body, pad).is_ok() {
+                    expect[who].sent.push(Event::Chunk(body));
+                }
+                Ok(())
+            }
+            2 => {
+                let body = c.bytes(96);
+                if !body.is_empty() && sides[who].send_leaf_hashes(&body).is_ok() {
+                    expect[who].sent.push(Event::LeafHashes(body));
+                }
+                Ok(())
+            }
+            3 => {
+                let _ = sides[who].key_update(stream_of(c.byte().unwrap_or(0)));
+                Ok(())
+            }
+            4 => {
+                let _ = sides[who].start_rekey();
+                Ok(())
+            }
+            5 => {
+                let _ = sides[who].close(0);
+                Ok(())
+            }
+            6..=8 => deliver_all(&mut sides, &mut expect),
+            9 => {
+                // Deliver one stream's pending bytes in two pieces (honest fragmentation).
+                let s = stream_of(c.byte().unwrap_or(0));
+                let out = sides[who].take_output(s);
+                let cut = usize::from(c.byte().unwrap_or(0)).min(out.len());
+                let r1 = feed(&mut sides[other], s, &out[..cut], &mut expect[who].got);
+                r1.and_then(|()| feed(&mut sides[other], s, &out[cut..], &mut expect[who].got))
+            }
+            10 => {
+                // Corrupt one byte of pending output.
+                let s = stream_of(c.byte().unwrap_or(0));
+                let mut out = sides[who].take_output(s);
+                if !out.is_empty() {
+                    let p = usize::from(c.byte().unwrap_or(0)) % out.len();
+                    out[p] ^= c.byte().unwrap_or(1) | 1;
+                    mutated = true;
+                }
+                let _ = feed(&mut sides[other], s, &out, &mut expect[who].got);
+                Ok(())
+            }
+            11 => {
+                // Drop pending output (lost data).
+                let s = stream_of(c.byte().unwrap_or(0));
+                mutated |= !sides[who].take_output(s).is_empty();
+                Ok(())
+            }
+            12 => {
+                // Deliver on the wrong stream.
+                let s = stream_of(c.byte().unwrap_or(0));
+                let out = sides[who].take_output(s);
+                mutated |= !out.is_empty();
+                let wrong = if s == Stream::Control { Stream::Bulk } else { Stream::Control };
+                let _ = feed(&mut sides[other], wrong, &out, &mut expect[who].got);
+                Ok(())
+            }
+            13 => {
+                // Inject garbage.
+                let s = stream_of(c.byte().unwrap_or(0));
+                let junk = c.bytes(64);
+                mutated |= !junk.is_empty();
+                let _ = feed(&mut sides[other], s, &junk, &mut expect[who].got);
+                Ok(())
+            }
+            _ => Ok(()),
+        };
+        if res.is_err() {
+            assert!(mutated, "an honest session failed");
+            return SessionReport { mutated, ..SessionReport::default() };
+        }
+    }
+    if !mutated && deliver_all(&mut sides, &mut expect).is_ok() {
+        for e in &expect {
+            assert!(per_stream(&e.got) == per_stream(&e.sent), "messages lost, duplicated or reordered");
+        }
+    } else {
+        assert!(mutated || deliver_all(&mut sides, &mut expect).is_ok(), "an honest session failed");
+    }
+    SessionReport {
+        delivered: expect.iter().map(|e| e.got.len()).sum(),
+        epochs: [sides[0].rekey_epoch(), sides[1].rekey_epoch()],
+        mutated,
+        closed: sides.iter().all(Session::is_closed),
+    }
+}
+
+fn feed(s: &mut Session, stream: Stream, bytes: &[u8], got: &mut Vec<Event>) -> Result<(), ()> {
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    let events = s.feed(stream, bytes).map_err(|_| ())?;
+    got.extend(events.iter().filter_map(record));
+    // Closing is answered, as an application would.
+    if events.iter().any(|e| matches!(e, Event::PeerClosing { .. })) {
+        let _ = s.close(0);
+    }
+    Ok(())
+}
+
+fn deliver_all(sides: &mut [Session; 2], expect: &mut [Expect; 2]) -> Result<(), ()> {
+    for _ in 0..16 {
+        let mut moved = false;
+        for who in 0..2 {
+            for s in [Stream::Control, Stream::Bulk] {
+                let out = sides[who].take_output(s);
+                if !out.is_empty() {
+                    moved = true;
+                    feed(&mut sides[1 - who], s, &out, &mut expect[who].got)?;
+                }
+            }
+        }
+        if !moved {
+            return Ok(());
+        }
+    }
+    Ok(())
+}

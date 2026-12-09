@@ -164,6 +164,11 @@ impl Invitation {
         Self { invitation_id, ps }
     }
 
+    /// A second handle to the same invitation (the inviter hands one to each attempt).
+    pub(crate) fn duplicate(&self) -> Self {
+        Self { invitation_id: self.invitation_id, ps: Zeroizing::new(*self.ps) }
+    }
+
     /// The invitation ID (sent in `ClientHello.pairing_ref`).
     #[must_use]
     pub fn id(&self) -> &[u8; 16] {

@@ -1,0 +1,17 @@
+[package]
+name = "qs-fuzz"
+description = "QuantumShield fuzz targets, shared by the stable mutation runner (tests/) and cargo-fuzz (fuzz/)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+qs-crypto.workspace = true
+qs-wire.workspace = true
+qs-proto.workspace = true
+qs-identity.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

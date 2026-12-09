@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,6 +15,12 @@ aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc
 zeroize = { version = "1.8", features = ["zeroize_derive"] }
 qs-crypto = { path = "crates/qs-crypto" }
 qs-wire = { path = "crates/qs-wire" }
+qs-proto = { path = "crates/qs-proto" }
+qs-identity = { path = "crates/qs-identity" }
+# Password hashing for the passphrase fallback (Gate 0 D1). Salts come from the aws-lc RNG.
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+# Passphrase strength gate (QS-DOC-03 §13.3: zxcvbn score >= 3).
+zxcvbn = { version = "3.1", default-features = false }
 
 # Test-only: independent vectors and an independent implementation for differential tests.
 wycheproof = { version = "=0.7.0", default-features = false, features = ["aead", "hkdf", "mac", "mldsa_sign", "mldsa_verify", "mlkem", "xdh"] }
@@ -40,6 +47,12 @@ print_stdout = "deny"
 print_stderr = "deny"
 disallowed_types = "deny"
 disallowed_methods = "deny"
+
+# Argon2id at the real floor (64 MiB) is too slow unoptimised; tests use the real parameters.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.release]
 debug = false

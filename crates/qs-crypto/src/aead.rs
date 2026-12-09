@@ -8,6 +8,7 @@
 //! | [`SealingChain`] / [`OpeningChain`] | `iv XOR (0⁴ ‖ u64 seq)` | `seq` is owned and strictly increasing; hard cap 2³² |
 //! | [`ChunkKey`] | `u8 final ‖ 0³ ‖ u64 chunk_index` | one key per (transfer, entry, segment); each index sealed once |
 //! | [`OneShotKey`] | all-zero | the key is consumed by its single use |
+//! | [`StorageKey`] | 96 random bits, drawn inside `seal` | collision probability ≤ 2⁻³³ over the per-key cap of 2³⁰ seals (QS-DOC-03 §14) |
 
 use crate::{
     CryptoError,
@@ -220,6 +221,52 @@ impl OneShotKey {
     }
 }
 
+/// Maximum seals under one [`StorageKey`] (QS-DOC-03 §14: the key rotates before 2^30).
+pub const MAX_STORAGE_SEALS: u64 = 1 << 30;
+
+/// A key for data at rest (key files, database columns): every seal draws a fresh random 96-bit
+/// nonce inside this type and prepends it to the output. Callers track the number of seals across
+/// processes and rotate the key before [`MAX_STORAGE_SEALS`].
+pub struct StorageKey(LessSafeKey);
+
+impl StorageKey {
+    /// Wraps a 32-byte key (KWK, DSK-derived table key, …).
+    ///
+    /// # Errors
+    /// [`CryptoError::Internal`] on library failure.
+    pub fn new(key: &Zeroizing<[u8; KEY_LEN]>) -> Result<Self, CryptoError> {
+        Ok(Self(less_safe_key(key)?))
+    }
+
+    /// Returns `nonce ‖ ciphertext ‖ tag`.
+    ///
+    /// # Errors
+    /// [`CryptoError::Internal`] on RNG or library failure.
+    pub fn seal(&self, aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        let nonce: [u8; NONCE_LEN] = crate::rand::array()?;
+        let mut buf = Vec::with_capacity(NONCE_LEN + plaintext.len() + TAG_LEN);
+        buf.extend_from_slice(plaintext);
+        seal(&self.0, nonce, aad, &mut buf)?;
+        let mut out = Vec::with_capacity(NONCE_LEN + buf.len());
+        out.extend_from_slice(&nonce);
+        out.extend_from_slice(&buf);
+        Ok(out)
+    }
+
+    /// Opens `nonce ‖ ciphertext ‖ tag`. The plaintext is returned in zeroising storage.
+    ///
+    /// # Errors
+    /// [`CryptoError::VerificationFailed`] if it is too short or does not authenticate.
+    pub fn open(&self, aad: &[u8], sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+        let (nonce, ct) = sealed.split_at_checked(NONCE_LEN).ok_or(CryptoError::VerificationFailed)?;
+        let nonce: [u8; NONCE_LEN] = nonce.try_into().map_err(|_| CryptoError::VerificationFailed)?;
+        let mut buf = Zeroizing::new(ct.to_vec());
+        let n = open(&self.0, nonce, aad, &mut buf)?.len();
+        buf.truncate(n);
+        Ok(buf)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,6 +405,24 @@ mod tests {
         OneShotKey::new(&k).unwrap().seal(b"wrap", &mut b).unwrap();
         assert!(OneShotKey::new(&k).unwrap().open(b"other", &mut b.clone()).is_err());
         assert_eq!(OneShotKey::new(&k).unwrap().open(b"wrap", &mut b).unwrap(), &[0xEE; 32]);
+    }
+
+    #[test]
+    fn storage_key_roundtrip_fresh_nonces_and_tamper() {
+        let k = StorageKey::new(&Zeroizing::new([4u8; 32])).unwrap();
+        let a = k.seal(b"file", b"seed bytes").unwrap();
+        let b = k.seal(b"file", b"seed bytes").unwrap();
+        assert_ne!(a[..NONCE_LEN], b[..NONCE_LEN], "fresh random nonce per seal");
+        assert_eq!(a.len(), NONCE_LEN + 10 + TAG_LEN);
+        assert_eq!(&k.open(b"file", &a).unwrap()[..], b"seed bytes");
+        assert!(k.open(b"other", &a).is_err());
+        for i in 0..a.len() {
+            let mut t = a.clone();
+            t[i] ^= 1;
+            assert!(k.open(b"file", &t).is_err());
+        }
+        assert!(k.open(b"file", &a[..NONCE_LEN + TAG_LEN - 1]).is_err());
+        assert!(StorageKey::new(&Zeroizing::new([5u8; 32])).unwrap().open(b"file", &a).is_err());
     }
 
     proptest! {
