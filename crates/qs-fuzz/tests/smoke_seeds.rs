@@ -29,3 +29,12 @@ fn honest_script_is_not_vacuous() {
     let corrupt = &seeds::session()[2];
     assert!(qs_fuzz::session_report(corrupt).mutated);
 }
+
+/// Inputs that once failed an oracle (kept forever).
+#[test]
+fn regressions() {
+    // libFuzzer, 2026-12-10: honest rekeys with a stalled bulk stream overflowed the pending-epoch
+    // queue (QS-DOC-03 §9 fix: start only when settled, defer answers until settled).
+    let r = qs_fuzz::session_report(include_bytes!("regressions/session-rekey-queue-overflow.bin"));
+    assert!(!r.mutated && r.closed, "{r:?}");
+}

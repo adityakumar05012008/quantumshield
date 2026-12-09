@@ -19,4 +19,13 @@ fn main() {
         }
         println!("{name}: {} seeds -> {}", inputs.len(), dir.display());
     }
+    // Inputs that once failed an oracle (`tests/regressions/<target>-<what>.bin`) seed their target too.
+    let reg = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/regressions");
+    for entry in std::fs::read_dir(&reg).unwrap() {
+        let path = entry.unwrap().path();
+        let file = path.file_name().unwrap().to_string_lossy().into_owned();
+        let target = file.split('-').next().unwrap();
+        std::fs::copy(&path, out.join(target).join(format!("regression-{file}"))).unwrap();
+        println!("{target}: + {file}");
+    }
 }

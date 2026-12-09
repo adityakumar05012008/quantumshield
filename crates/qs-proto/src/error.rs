@@ -80,6 +80,9 @@ pub enum Reason {
     BadKeyUpdate,
     /// A rekey message was malformed or out of sequence.
     BadRekey,
+    /// Not an error in the session: a rekey cannot start yet because the previous one has not
+    /// settled on every stream (QS-DOC-03 §9). Retry later; the session stays usable.
+    RekeyNotReady,
     /// Data arrived on a chain after its `close` record.
     AfterClose,
     /// The operation is not allowed in a pairing session.

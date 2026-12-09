@@ -5,9 +5,7 @@ name: ci
 on:
   push:
   pull_request:
-  workflow_dispatch:
-  schedule:
-    - cron: "17 3 * * 1" # weekly: long fuzzing
+  workflow_dispatch: # also starts the 1-hour libFuzzer job (manual only: private repo, Actions minutes)
 
 permissions:
   contents: read
@@ -56,7 +54,7 @@ jobs:
 
   fuzz:
     name: libFuzzer, 1 h per target
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

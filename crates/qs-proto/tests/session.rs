@@ -179,6 +179,76 @@ fn bulk_marker_overtaking_control_waits_for_rekey() {
     assert!(events.contains(&Event::Chunk(b"under epoch 1".to_vec())), "released once the rekey completes");
 }
 
+/// Found by the session fuzzer (libFuzzer, 2026-12-10): with the bulk stream stalled, three
+/// completed rekeys overflowed a receiving chain's queue of pending epochs and killed an honest
+/// session (`BadRekey`). QS-DOC-03 §9 now has each side start a rekey only when settled and
+/// defer answering a peer's RekeyInit until settled.
+#[test]
+fn rekeys_while_a_bulk_stream_is_stalled_wait_instead_of_failing() {
+    let (mut i, mut r) = std_pair();
+    // Chunks keep flowing on bulk, but neither side's bulk bytes are delivered for a while.
+    let (mut i_bulk, mut r_bulk) = (Vec::new(), Vec::new());
+    let ctl_only = |i: &mut qs_proto::Session, r: &mut qs_proto::Session| loop {
+        let (a, b) = (i.take_output(Stream::Control), r.take_output(Stream::Control));
+        if a.is_empty() && b.is_empty() {
+            break;
+        }
+        r.feed(Stream::Control, &a).unwrap();
+        i.feed(Stream::Control, &b).unwrap();
+    };
+    i.start_rekey().unwrap();
+    ctl_only(&mut i, &mut r);
+    assert_eq!((i.rekey_epoch(), r.rekey_epoch()), (1, 1));
+    i.send_chunk(b"epoch 1 data", false).unwrap();
+    i_bulk.extend(i.take_output(Stream::Bulk));
+    r_bulk.extend(r.take_output(Stream::Bulk));
+
+    // Neither side may start another rekey: its bulk chain lacks the peer's epoch-1 marker.
+    for s in [&mut i, &mut r] {
+        assert_eq!(s.start_rekey().unwrap_err().reason, Reason::RekeyNotReady);
+    }
+    i.send_control(0x0100, b"still usable").unwrap();
+    ctl_only(&mut i, &mut r);
+
+    // Once bulk catches up, rekeys proceed again, as often as wanted.
+    let ev = r.feed(Stream::Bulk, &i_bulk).unwrap();
+    assert!(ev.contains(&Event::Chunk(b"epoch 1 data".to_vec())));
+    i.feed(Stream::Bulk, &r_bulk).unwrap();
+    for n in 2..=5 {
+        let starter = if n % 2 == 0 { &mut r } else { &mut i };
+        starter.start_rekey().unwrap();
+        pump(&mut i, &mut r).unwrap();
+        assert_eq!((i.rekey_epoch(), r.rekey_epoch()), (n, n));
+    }
+}
+
+#[test]
+fn rekey_init_waits_for_the_slow_stream_on_the_answering_side() {
+    let (mut i, mut r) = std_pair();
+    i.start_rekey().unwrap();
+    pump(&mut i, &mut r).unwrap(); // epoch 1, fully settled
+    // R starts epoch 2; I answers, but I's bulk-stream marker for epoch 2 is held back.
+    r.start_rekey().unwrap();
+    i.feed(Stream::Control, &r.take_output(Stream::Control)).unwrap(); // I answers, adopts 2
+    let held_i_bulk = i.take_output(Stream::Bulk);
+    r.feed(Stream::Control, &i.take_output(Stream::Control)).unwrap(); // R adopts 2
+    i.feed(Stream::Control, &r.take_output(Stream::Control)).unwrap(); // R's markers reach I
+    i.feed(Stream::Bulk, &r.take_output(Stream::Bulk)).unwrap();
+    assert_eq!((i.rekey_epoch(), r.rekey_epoch()), (2, 2));
+    // I is settled (it has R's markers); R is not (it lacks I's bulk marker). I starts epoch 3.
+    i.start_rekey().unwrap();
+    let ev = r.feed(Stream::Control, &i.take_output(Stream::Control)).unwrap();
+    assert!(ev.is_empty(), "R defers its answer");
+    assert!(r.take_output(Stream::Control).is_empty(), "no RekeyResp yet");
+    // The held marker arrives: R answers at once.
+    let ev = r.feed(Stream::Bulk, &held_i_bulk).unwrap();
+    assert!(ev.contains(&Event::RekeyComplete { epoch: 3 }));
+    pump(&mut i, &mut r).unwrap();
+    assert_eq!((i.rekey_epoch(), r.rekey_epoch()), (3, 3));
+    i.send_chunk(b"after", true).unwrap();
+    assert!(pump(&mut i, &mut r).unwrap().1.contains(&Event::Chunk(b"after".to_vec())));
+}
+
 #[test]
 fn orderly_close() {
     let (mut i, mut r) = std_pair();

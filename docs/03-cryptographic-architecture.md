@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Document | QS-DOC-03 |
-| Status | **Draft v0.1, for review. Not yet formally analysed.** |
+| Status | **Draft v0.1, for review.** A symbolic Tamarin model of the handshake (session mode, invitation pairing) has been run (§18); not externally reviewed. |
 | Date | 2026-12-10 |
 | Stage | 2 (Architecture) |
 | Depends on | QS-DOC-01 Research Report, QS-DOC-02 Threat Model |
@@ -589,7 +589,14 @@ EMS'     = HKDF-Expand-Label(RS, "exp master", RTH, 48)
 
 `RekeyInit` and `RekeyResp` are carried as control messages (§8.2). `RTH` covers their encoded structures, without the `uint16` control type. Exact sizes per suite are checked, as in ClientHello and ServerHello.
 
-The rekey responder sends `RekeyResp` under the old key, then derives the new secrets. The rekey initiator derives them on receiving `RekeyResp`. Each side then sends `KeyUpdate{kind=1, rekey_epoch=n+1}` as the last record under the old key on each of its two sending chains, and switches to the new secrets. The receiver switches each receiving chain when that chain's marker arrives. QUIC does not order streams relative to each other, so a bulk-stream marker can arrive before the `RekeyResp` that produces its secrets. That receiving chain then stops reading and keeps its input buffered until the rekey completes. The old key is never used after its marker. At most two pending epochs may queue per chain, beyond that `QS_POLICY`. Old `RC_n` and chain secrets are zeroised.
+The rekey responder sends `RekeyResp` under the old key, then derives the new secrets. The rekey initiator derives them on receiving `RekeyResp`. Each side then sends `KeyUpdate{kind=1, rekey_epoch=n+1}` as the last record under the old key on each of its two sending chains, and switches to the new secrets. The receiver switches each receiving chain when that chain's marker arrives. QUIC does not order streams relative to each other, so a bulk-stream marker can arrive before the `RekeyResp` that produces its secrets. That receiving chain then stops reading and keeps its input buffered until the rekey completes. The old key is never used after its marker. Old `RC_n` and chain secrets are zeroised.
+
+**Settling.** A side is *settled* when each of its open receiving chains has received the peer's marker for the current epoch. Two local rules keep a slow stream from killing the session:
+
+* A side **starts** a rekey only when settled. Otherwise the API reports "not ready" (not an error), and the timer retries later.
+* A side that **receives** `RekeyInit` while not settled **defers** its `RekeyResp` until the missing marker arrives. The marker is already in flight: the peer sent it before its `RekeyInit` on the same connection.
+
+With both rules, honest peers never hold more than one pending epoch per chain. A peer that makes a chain queue more than two, or sends a second `RekeyInit` while one is deferred, gets `QS_POLICY`. While a stream is stalled, the rekey waits. Traffic on the other stream continues under the current epoch, with KeyUpdate ratchets. (Found by the Stage 3 session fuzzer. Without these rules, three rekeys during a stalled bulk stream overflowed the queue.)
 
 **Honest limits:** rekey messages are authenticated by the session itself. An attacker who has stolen session state **and actively stays in the path** can run the rekey in place of the peer and keep access. Healing from that, or from identity-key theft, needs revocation and a fresh handshake. This is inherent to every ratchet.
 
@@ -917,7 +924,7 @@ Tauri updater: Ed25519 (minisign) signature per artifact
 | Deniability | **Not provided** | Signed transcripts and manifests |
 | Anonymity | **Not provided** | |
 | "Quantum-proof", "unbreakable" | **Never claimed** | |
-| Formal post-quantum security proof of the composed protocol | **Not claimed** | A first Tamarin model (`formal/qsh.spthy`, session and invitation pairing) is drafted but **not yet run** (§18). External review before release. |
+| Formal post-quantum security proof of the composed protocol | **Not claimed** | A symbolic Tamarin model (`formal/qsh.spthy`) verifies injective agreement and hybrid key secrecy for session mode and invitation pairing (§18). Symbolic means idealised primitives: it is not a computational proof. External review before release. |
 
 **Note 1 (hybrid vs PQ-only).** The Standard (hybrid) profile stays confidential if *either* ML-KEM or X25519 holds (X25519 only until a CRQC exists). The PQ-only profile relies on ML-KEM alone. Its benefit is compliance with environments that disallow classical algorithms (NIST IR 8547 after 2035), not more strength. The policy order in §2.2 reflects administrative strictness.
 
@@ -937,6 +944,8 @@ Tauri updater: Ed25519 (minisign) signature per artifact
 1. **Tamarin** model of QSH in `session` and both pairing modes, with KEM and signature as abstract primitives and dynamic compromise of identity keys, ephemerals and session state. Properties: secrecy of chain keys; injective agreement on (identities, suite, mode, transcript); forward secrecy; KCI; UKS; suite agreement (no downgrade); PCS across the rekey with a passive adversary; invitation single-use.
 2. **ProVerif or Tamarin** model of signaling envelope replay protection and of group commit/epoch distribution (membership agreement, removal secrecy).
 3. A written reduction sketch for the hybrid IKM (concatenation into `HKDF-Extract`, transcript-bound), referencing the TLS hybrid-design analysis. **External cryptographer review** of 1–3.
+
+**Status after Stage 3** (`formal/README.md` has every lemma and its result). Item 1 is partly done. For `session` mode and `pairing_invite`, Tamarin 1.12.0 verifies: injective agreement in both directions on channel binding, ClientHello (with suite and mode) and ServerHello, and for the responder also the application key; secrecy of the session key if *either* ML-KEM or X25519 holds (the other may be fully broken), with forward secrecy and KCI resistance for identity keys; the joiner's agreement with the device that the QR code names; the inviter's agreement with the device that scanned the invitation, unless the invitation secret leaked; and pairing-key secrecy. The initiator's agreement is on the transcript only, because R's signature cannot name an initiator whose identity it has not yet seen (identity hiding, §7.4). Still to model: manual pairing, KeyUpdate and rekey (PCS), identity hiding (needs a diff model), multi-suite negotiation, session-state compromise.
 
 **Open questions to resolve at the review gate:**
 

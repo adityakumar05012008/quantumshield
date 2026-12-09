@@ -20,7 +20,7 @@ use qs_identity::{
 };
 use qs_proto::{
     Event, IdentityDocument, IdentityFields, Initiator, InitiatorConfig, InvitationPayload, Limits, LocalIdentity,
-    Platform, Responder, ResponderConfig, Session, Stream, Suite, Target, TrustedPeer,
+    Platform, ProtocolError, Responder, ResponderConfig, Session, Stream, Suite, Target, TrustedPeer,
     messages::{
         ClientHello, IdentityVerify, KeyUpdate, RekeyShare, ServerHello, frame_handshake, handshake_frame_len,
         parse_handshake,
@@ -335,7 +335,7 @@ pub fn session_report(data: &[u8]) -> SessionReport {
         }
         let who = usize::from(op >> 7); // 0 = a, 1 = b
         let other = 1 - who;
-        let res: Result<(), ()> = match op & 0x0F {
+        let res: Result<(), ProtocolError> = match op & 0x0F {
             0 => {
                 let ty = 0x0100 + u16::from(c.byte().unwrap_or(0));
                 let body = c.bytes(64);
@@ -417,8 +417,8 @@ pub fn session_report(data: &[u8]) -> SessionReport {
             }
             _ => Ok(()),
         };
-        if res.is_err() {
-            assert!(mutated, "an honest session failed");
+        if let Err(e) = res {
+            assert!(mutated, "an honest session failed at step {steps} (op {op:#04x}): {e:?}");
             return SessionReport { mutated, ..SessionReport::default() };
         }
     }
@@ -427,7 +427,8 @@ pub fn session_report(data: &[u8]) -> SessionReport {
             assert!(per_stream(&e.got) == per_stream(&e.sent), "messages lost, duplicated or reordered");
         }
     } else {
-        assert!(mutated || deliver_all(&mut sides, &mut expect).is_ok(), "an honest session failed");
+        let last = deliver_all(&mut sides, &mut expect);
+        assert!(mutated || last.is_ok(), "an honest session failed in the final delivery: {last:?}");
     }
     SessionReport {
         delivered: expect.iter().map(|e| e.got.len()).sum(),
@@ -437,11 +438,11 @@ pub fn session_report(data: &[u8]) -> SessionReport {
     }
 }
 
-fn feed(s: &mut Session, stream: Stream, bytes: &[u8], got: &mut Vec<Event>) -> Result<(), ()> {
+fn feed(s: &mut Session, stream: Stream, bytes: &[u8], got: &mut Vec<Event>) -> Result<(), ProtocolError> {
     if bytes.is_empty() {
         return Ok(());
     }
-    let events = s.feed(stream, bytes).map_err(|_| ())?;
+    let events = s.feed(stream, bytes)?;
     got.extend(events.iter().filter_map(record));
     // Closing is answered, as an application would.
     if events.iter().any(|e| matches!(e, Event::PeerClosing { .. })) {
@@ -450,7 +451,7 @@ fn feed(s: &mut Session, stream: Stream, bytes: &[u8], got: &mut Vec<Event>) -> 
     Ok(())
 }
 
-fn deliver_all(sides: &mut [Session; 2], expect: &mut [Expect; 2]) -> Result<(), ()> {
+fn deliver_all(sides: &mut [Session; 2], expect: &mut [Expect; 2]) -> Result<(), ProtocolError> {
     for _ in 0..16 {
         let mut moved = false;
         for who in 0..2 {

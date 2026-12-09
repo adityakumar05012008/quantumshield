@@ -54,7 +54,9 @@ impl Stream {
 
 const CTL: usize = 0;
 const BULK: usize = 1;
-/// Rekey epochs a receiving chain may lag behind before the peer is considered abusive.
+/// Rekey epochs a receiving chain may lag behind before the peer is considered abusive. Peers
+/// that follow §9 (start only when settled, defer answering until settled) never queue more
+/// than one; this is the hard bound against one that does not.
 const MAX_PENDING_EPOCHS: usize = 2;
 
 /// Something the peer sent.
@@ -122,6 +124,9 @@ pub struct Session {
     tx: [TxChain; 2],
     rx: [RxChain; 2],
     rekey: Rekey,
+    /// A peer `RekeyInit` received while a receiving chain still waited for the peer's marker
+    /// of the current epoch; answered once every chain has it (QS-DOC-03 §9).
+    deferred_init: Option<Vec<u8>>,
     limits: Limits,
     failed: bool,
     closed: bool,
@@ -173,6 +178,7 @@ impl Session {
             tx: [tx_chain(tx_ctl)?, tx_chain(tx_bulk)?],
             rx: [rx_chain(rx_ctl)?, rx_chain(rx_bulk)?],
             rekey: Rekey::Idle,
+            deferred_init: None,
             limits,
             failed: false,
             closed: false,
@@ -239,7 +245,8 @@ impl Session {
     }
 
     fn fail<T>(&mut self, e: ProtocolError) -> Result<T, ProtocolError> {
-        if !matches!(e.reason, Reason::Usage | Reason::PairingSession) || e.code != crate::error::ErrorCode::Internal {
+        let harmless = matches!(e.reason, Reason::Usage | Reason::PairingSession | Reason::RekeyNotReady);
+        if !harmless || e.code != crate::error::ErrorCode::Internal {
             self.failed = true;
             self.zeroise();
         }
@@ -256,6 +263,7 @@ impl Session {
             r.input.clear();
         }
         self.rekey = Rekey::Idle;
+        self.deferred_init = None;
         self.ems = Secret48::zero();
         self.rc = Secret48::zero();
     }
@@ -343,8 +351,10 @@ impl Session {
     /// Starts a PQ rekey (QS-DOC-03 §9): sends `RekeyInit` with a fresh ephemeral key share.
     ///
     /// # Errors
-    /// [`Reason::Usage`] if a rekey is already in progress or the session is closing;
-    /// [`Reason::PairingSession`] in a pairing session.
+    /// [`Reason::RekeyNotReady`] (not fatal, retry later) while the previous rekey has not
+    /// settled on every stream or a peer rekey is waiting for an answer; [`Reason::Usage`] if a
+    /// rekey is already in progress or the session is closing; [`Reason::PairingSession`] in a
+    /// pairing session.
     pub fn start_rekey(&mut self) -> Result<(), ProtocolError> {
         self.guard()?;
         if self.mode != HandshakeMode::Session {
@@ -352,6 +362,9 @@ impl Session {
         }
         if !matches!(self.rekey, Rekey::Idle) || self.tx[CTL].writer.is_none() {
             return Err(ProtocolError::internal(Reason::Usage));
+        }
+        if !self.rx_settled() || self.deferred_init.is_some() {
+            return Err(ProtocolError::internal(Reason::RekeyNotReady));
         }
         let r = (|| {
             let epoch = self.epoch.checked_add(1).ok_or(ProtocolError::internal(Reason::Usage))?;
@@ -385,6 +398,7 @@ impl Session {
         if self.tx[CTL].writer.is_none() {
             return Ok(());
         }
+        self.deferred_init = None; // closing: no new keys
         self.send_control_raw(control_type::CLOSE, &reason.to_be_bytes())?;
         for chain in &mut self.tx {
             if let Some(mut w) = chain.writer.take() {
@@ -464,7 +478,10 @@ impl Session {
                 events.push(if ty == ContentType::Chunk { Event::Chunk(content) } else { Event::LeafHashes(content) });
                 Ok(())
             }
-            (_, ContentType::KeyUpdate) => self.on_key_update(s, &content),
+            (_, ContentType::KeyUpdate) => {
+                self.on_key_update(s, &content)?;
+                self.answer_deferred_rekey(events)
+            }
             (_, ContentType::Close) => {
                 if !content.is_empty() {
                     return Err(ProtocolError::record(Reason::Decode));
@@ -476,6 +493,7 @@ impl Session {
                 if !rx.input.is_empty() {
                     return Err(ProtocolError::record(Reason::AfterClose));
                 }
+                self.answer_deferred_rekey(events)?;
                 self.maybe_closed(events)
             }
             _ => Err(ProtocolError::record(Reason::BadContentType)),
@@ -542,6 +560,7 @@ impl Session {
         let kex_alg = self.suite.kex();
         if Some(init.rekey_epoch) != self.epoch.checked_add(1)
             || !check_key_share(self.suite, &init.mlkem, kex_alg.mlkem_ek_len(), &init.x25519_pk)
+            || self.deferred_init.is_some()
         {
             return Err(bad());
         }
@@ -558,6 +577,36 @@ impl Session {
             Rekey::Sent { .. } => return Err(bad()),
             Rekey::Idle => {}
         }
+        if !self.rx_settled() {
+            // A receiving chain still waits for the peer's marker of the current epoch (its
+            // stream is slower than control). Answer once it arrives, so no chain ever queues
+            // more than one epoch (QS-DOC-03 §9).
+            self.deferred_init = Some(body.to_vec());
+            return Ok(());
+        }
+        self.answer_rekey(body, events)
+    }
+
+    /// Whether every open receiving chain has the peer's marker for the current epoch.
+    fn rx_settled(&self) -> bool {
+        self.rx.iter().all(|r| r.closed || (r.pending.is_empty() && r.awaiting.is_none()))
+    }
+
+    fn answer_deferred_rekey(&mut self, events: &mut Vec<Event>) -> Result<(), ProtocolError> {
+        if self.deferred_init.is_none() || !self.rx_settled() {
+            return Ok(());
+        }
+        match self.deferred_init.take() {
+            Some(body) if self.tx[CTL].writer.is_some() => self.answer_rekey(&body, events),
+            _ => Ok(()),
+        }
+    }
+
+    /// Answers a validated `RekeyInit` and adopts the new epoch.
+    fn answer_rekey(&mut self, body: &[u8], events: &mut Vec<Event>) -> Result<(), ProtocolError> {
+        let bad = || ProtocolError::policy(Reason::BadRekey);
+        let init = RekeyShare::from_bytes(body).map_err(|_| bad())?;
+        let kex_alg = self.suite.kex();
         let x = (!init.x25519_pk.is_empty()).then_some(&init.x25519_pk[..]);
         let (resp, ss) = respond(kex_alg, &init.mlkem, x).map_err(|_| bad())?;
         let share = RekeyShare {

@@ -1,10 +1,12 @@
 /*
  * QSH v1: symbolic model (Tamarin) of the QuantumShield handshake, QS-DOC-03 §4–§5.
  *
- * STATUS: DRAFT. NOT YET RUN. Tamarin is not installed on the development machine; this file
- * has not been parsed, well-formedness-checked or proven. Expect fixes (and probably a sources
- * lemma for the pattern-matched encryptions) on the first run. Nothing here is a claim that
- * the lemmas hold.
+ * STATUS: run with Tamarin 1.12.0 / Maude 3.5.1 on 2026-12-10. Results, per lemma, are in
+ * formal/README.md, with the fixes the first run needed. "Verified" means Tamarin found no
+ * counterexample in THIS symbolic model, for unboundedly many sessions; it is not a
+ * computational proof and covers only what is modelled (see Abstractions and Not modelled).
+ * Lemmas marked [reuse] are used as proven facts by the lemmas after them, so a [reuse]
+ * lemma that is not verified makes every later result that relies on it conditional.
  *
  * Abstractions
  *  - ML-DSA: Tamarin's `signing` builtin (perfect EUF-CMA signatures).
@@ -63,7 +65,7 @@ rule Reveal_ltk:
     [ !Ltk(A, ltk) ] --[ RevealLtk(A) ]-> [ Out(ltk) ]
 
 rule Reveal_DH_ephemeral:
-    [ !EphDH(E, e) ] --[ RevealDH(E) ]-> [ Out(e) ]
+    [ !EphDH(pubE, secE) ] --[ RevealDH(pubE) ]-> [ Out(secE) ]
 
 rule Reveal_KEM_ephemeral:
     [ !EphKem(EK, dk) ] --[ RevealKem(EK) ]-> [ Out(dk) ]
@@ -96,7 +98,7 @@ rule R_1_ServerHello:
         TH4  = h(<TH3, finR>)
     in
     [ In(CH), Fr(~y), Fr(~ss), Fr(~nr), !Ltk($R, ltkR), !Pk($R, pkR), !Pk($I, pkI) ]
-  --[ RRunning($R, $I, <$cb, CH, SH>) ]->
+  --[ RRunning($R, <$cb, CH, SH>) ]->     // R cannot name I yet: I's identity comes later, encrypted
     [ R_1($R, $I, pkI, $cb, SS, kI, TH4, CH, SH, X, Y, EK),
       Out(<SH, senc(<pkR, sigR, finR>, kR)>),
       !EphDH(Y, ~y) ]
@@ -153,7 +155,7 @@ rule R_2_Finished:
 
 rule Invite_create:
     [ Fr(~iid), Fr(~ps), !Pk($R, pkR) ]
-  --[ InviteCreated($R, $J, ~iid) ]->
+  --[ InviteCreated($R, $J, ~iid), InviteSecret(~iid, ~ps) ]->
     [ !Invite($R, ~iid, ~ps), InviteScanned($J, $R, h(<'device id', pkR>), ~iid, ~ps) ]
 
 rule Reveal_invitation:
@@ -218,6 +220,7 @@ rule J_3_Finished:
       Eq(verify(sigR, <'hs responder', TH2>, pkR), true),
       Eq(finR, mac(kdf(kR, 'finished'), TH3)),
       JPaired(J, R, pkR, iid, <cb, CH, SH>),
+      JProof(J, iid, TH6),
       JRunning(J, pkJ, iid, <cb, CH, SH, ak>),
       JKey(J, R, ak, iid) ]->
     [ Out(senc(<pkJ, sigJ, proof, finJ>, kI)) ]
@@ -232,6 +235,7 @@ rule V_2_Finished:
     [ V_1(R, iid, ps, cb, SS, kI, TH4, CH, SH), In(senc(<pkJ, sigJ, proof, finJ>, kI)) ]
   --[ Eq(verify(sigJ, <'hs initiator', TH5>, pkJ), true),
       Eq(proof, mac(kdf(kdf(iid, ps), 'pair proof'), TH6)),
+      VProofOk(R, iid, TH6),
       Eq(finJ, mac(kdf(kI, 'finished'), TH7)),
       InviteUsed(iid),
       VPaired(R, pkJ, iid, <cb, CH, SH, ak>) ]->
@@ -254,15 +258,20 @@ lemma executable_pairing:
      & not (Ex A #r. RevealLtk(A) @ #r)
      & not (Ex x #r. RevealInvite(x) @ #r)"
 
-// Initiator → responder: injective agreement on CB, ClientHello (incl. suite, mode) and ServerHello.
+// Initiator → responder: injective agreement on CB, ClientHello (incl. suite, mode) and
+// ServerHello. The responder's signature cannot name the initiator (identity hiding, §7.4), so
+// this does not say R expects I: R's view of I is confirmed only when R accepts I's flight
+// (next lemma), and I learns that R accepted from R's first application record.
+// A first version required RRunning(R, I, t) and was falsified by exactly that gap (12 steps).
 lemma session_initiator_agreement:
   "All I R t #i. ICommit(I, R, t) @ #i ==>
-       (Ex #j. RRunning(R, I, t) @ #j & #j < #i
+       (Ex #j. RRunning(R, t) @ #j & #j < #i
           & not (Ex I2 R2 #i2. ICommit(I2, R2, t) @ #i2 & not (#i2 = #i)))
      | (Ex #r. RevealLtk(R) @ #r & #r < #i)"
 
 // Responder → initiator: injective agreement including the application key.
-lemma session_responder_agreement:
+// [reuse]: the responder-view secrecy lemma below builds on it.
+lemma session_responder_agreement [reuse]:
   "All R I t #i. RCommit(R, I, t) @ #i ==>
        (Ex #j. IRunning(I, R, t) @ #j & #j < #i
           & not (Ex R2 I2 #i2. RCommit(R2, I2, t) @ #i2 & not (#i2 = #i)))
@@ -291,6 +300,25 @@ lemma session_key_secret_responder_view:
        & not (Ex #r. RevealLtk(I) @ #r & #r < #i)
        & not (Ex #r. RevealKem(EK) @ #r)
      ==> not (Ex #k. K(ak) @ #k)"
+
+// Helper: the invitation secret PS stays secret unless revealed.
+lemma invitation_secret [reuse]:
+  "All iid ps #i #k. InviteSecret(iid, ps) @ #i & K(ps) @ #k ==>
+       Ex #r. RevealInvite(iid) @ #r & #r < #k"
+
+// Helper: the adversary knows a PairProof MAC only if the joiner computed it, or PS leaked.
+lemma pair_proof_secret [reuse]:
+  "All iid ps th #i #k. InviteSecret(iid, ps) @ #i
+       & K(mac(kdf(kdf(iid, ps), 'pair proof'), th)) @ #k ==>
+       (Ex J #j. JProof(J, iid, th) @ #j & #j < #k)
+     | (Ex #r. RevealInvite(iid) @ #r & #r < #k)"
+
+// Helper: a PairProof that verifies at the inviter was computed by the joiner that scanned
+// the invitation, over the same transcript hash TH6, unless PS leaked first.
+lemma pair_proof_origin [reuse]:
+  "All R iid th #i. VProofOk(R, iid, th) @ #i ==>
+       (Ex J #j. JProof(J, iid, th) @ #j & #j < #i)
+     | (Ex #r. RevealInvite(iid) @ #r & #r < #i)"
 
 // Pairing, joiner's view: the device it pairs with holds the key committed to by the QR code
 // and ran this exact handshake (unless the inviter's identity key leaked first).

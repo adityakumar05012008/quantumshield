@@ -2,7 +2,7 @@
 
 A post-quantum, end-to-end encrypted, peer-to-peer file-sharing application for macOS, Windows and Linux.
 
-> **Status: Stage 3, cryptographic prototype (in progress).** Gate 0 decisions were approved on 2026-12-10. The crypto layer, wire codec, session protocol (QSH handshake, record layer, rekey), pairing and encrypted identity storage are implemented as sans-IO Rust crates. They have known-answer, differential, property, adversarial and fuzz tests. A developer CLI pairs two installations and exchanges messages over loopback TCP. The real network transport, file transfer, groups and the desktop app do not exist yet. Nothing here has been formally analysed or audited. The Tamarin model is a draft that has not been run.
+> **Status: Stage 3, cryptographic prototype (in progress).** Gate 0 decisions were approved on 2026-12-10. The crypto layer, wire codec, session protocol (QSH handshake, record layer, rekey), pairing and encrypted identity storage are implemented as sans-IO Rust crates. They have known-answer, differential, property, adversarial and fuzz tests. A developer CLI pairs two installations and exchanges messages over loopback TCP. The real network transport, file transfer, groups and the desktop app do not exist yet. Fuzzing found and fixed one protocol bug (a rekey liveness failure); the symbolic Tamarin model of the handshake verifies agreement and hybrid key secrecy for session mode and invitation pairing. None of this is an audit or a computational proof, and nothing has been externally reviewed.
 
 ## Design in one paragraph
 
@@ -20,7 +20,7 @@ Each device has an **ML-DSA-65** identity (FIPS 204). Devices are paired by QR c
 | ADR-0001 | [aws-lc-rs API verification](docs/adr/0001-aws-lc-rs-api-verification.md) | Accepted |
 | ADR-0002 | [Hand-written strict wire codec](docs/adr/0002-hand-written-wire-codec.md) | Accepted |
 | ADR-0003 | [OS keystore access for the KWK](docs/adr/0003-os-keystore-adapter.md) | Proposed |
-| Formal | [Tamarin model of QSH](formal/README.md) | Draft, not yet run |
+| Formal | [Tamarin model of QSH](formal/README.md) | Run with Tamarin 1.12.0: all lemmas verified (symbolic model) |
 | Test record | [Stage 3 cryptographic prototype](docs/test-reports/stage3-crypto-prototype.md) | 2026-12-10 |
 
 The remaining required documents (network protocol, file-transfer protocol, key management, API, installation, security testing report, known limitations) are scheduled in QS-DOC-04 §6.
