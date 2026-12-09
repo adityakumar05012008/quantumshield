@@ -327,7 +327,7 @@ sequenceDiagram
   Note over I,R: application secrets from TH(CB..Finished_I). Erase ephemerals.
 ```
 
-`{…}` = encrypted under handshake traffic keys (§8 record format, sequence numbers start at 0).
+`{…}` = encrypted under handshake traffic keys (§8 record format, sequence numbers start at 0). Each encrypted handshake message travels in its own record with content type `handshake(4)` and Padmé padding. ClientHello and ServerHello are sent as bare `Handshake` structures. After ServerHello, everything on stream 0 is a `QsRecord`.
 
 ### 7.2 Messages
 
@@ -371,7 +371,7 @@ struct { opaque proof[48]; } PairProof;
 1. `version == 0x0001`. Otherwise fail. There is no version fallback.
 2. `suite` is one this device has enabled. The per-peer pinned-suite check happens after I's identity is known (§7.4), because I's identity is hidden until then.
 3. Exact vector lengths for the suite. ML-KEM `ek` passes the FIPS 203 encapsulation-key check (QS-DOC-01 IR-1).
-4. `mode == session` requires that a valid authenticated `ConnectOffer` from a trusted peer preceded this QUIC connection (§6). Pairing modes require an active invitation or lookup code.
+4. `mode == session` requires that a valid authenticated `ConnectOffer` from a trusted peer preceded this QUIC connection (§6). That offer already names the expected peer, so R also checks `suite == pinned_suite` for that peer here, and checks that its own identity meets the suite's signature requirement. `pairing_ref` MUST be empty. Pairing modes require an active invitation or lookup code. `pairing_invite` requires `pairing_ref == invitation_id`. `pairing_manual` requires `pairing_ref` to be empty.
 
 ### 7.3 Key schedule
 
@@ -422,6 +422,8 @@ Finished_I       = HMAC(fk_I, TH(CB..IdentityVerify_I [..PairProof]))
 4. `Finished_R` matches (constant-time).
 5. (session) `suite == pinned_suite` for R.
 
+**Both sides** also reject a peer whose `device_id` equals their own (reflection), in every mode.
+
 **The responder accepts I only if** the symmetric checks hold, plus: (session) I is a trusted, non-revoked peer, **and is the same device whose authenticated `ConnectOffer` set up this QUIC connection** (matched by attempt ID and QUIC certificate fingerprint), whose pinned suite equals `suite`, and the signature algorithms meet the suite's requirement (`0x0103` requires ML-DSA-87 on both sides); (pairing_invite) `PairProof` is valid and the invitation is live. In pairing modes the signature requirement is enforced when the pinned suite is computed (§2.2), not during the pairing handshake.
 
 **Properties this structure provides** (to be confirmed by the formal model, §18): mutual authentication with key confirmation; agreement on (`version`, `suite`, `mode`, both identities, both ephemeral keys, CB); **identity hiding for I** against passive attackers (I's identity is sent encrypted after R authenticates); R's identity is exposed to active probing by anyone able to send a ClientHello, which already requires a valid authenticated signal (§6); KCI resistance (authentication uses signatures, not static key agreement); UKS resistance (identities are inside the signed transcript).
@@ -451,6 +453,8 @@ A pairing session carries only `PairingDecision` messages, then closes. No files
 | `0x0101` Standard | ≈ 1.26 KB | ≈ 6.6 KB | ≈ 5.4 KB | **≈ 13.3 KB** | 2 × ML-DSA-65 |
 | `0x0102` PQ-only | ≈ 1.23 KB | ≈ 6.6 KB | ≈ 5.4 KB | ≈ 13.2 KB | 2 × ML-DSA-65 |
 | `0x0103` High | ≈ 1.61 KB | ≈ 8.9 KB | ≈ 7.4 KB | ≈ 17.9 KB | 2 × ML-DSA-87 |
+
+Measured in the Stage 3 prototype, including Padmé padding of the encrypted handshake records: 13 414 B (Standard), 13 350 B (PQ-only), 18 566 B (High).
 
 CPU cost is well under 10 ms per handshake on desktop hardware. QUIC carries these as stream data, so MTU and fragmentation are not a concern (QS-DOC-01 IR-8).
 
@@ -482,7 +486,7 @@ struct {
 
 struct {
     opaque  content[...];
-    uint8   content_type;                 // non-zero: 1 control, 2 chunk, 3 leaf_hashes, 16 key_update, 17 close
+    uint8   content_type;                 // non-zero: 1 control, 2 chunk, 3 leaf_hashes, 4 handshake, 16 key_update, 17 close
     uint8   zeros[padding_length];        // Padmé padding (§8.5)
 } QsInnerPlaintext;                       // TLS 1.3 style: type = last non-zero byte
 
@@ -493,6 +497,8 @@ AAD   = record_version ‖ u32(length)
 * Sequence numbers are **implicit**, never sent. QUIC streams are reliable and ordered, so any drop, reorder, replay or injection shows up as an AEAD failure, which is **fatal** for the whole session (§7.6 handling, error `QS_BAD_RECORD`).
 * The AEAD key object owns its sequence counter. The record API takes no nonce argument, so nonce reuse cannot be expressed in code.
 * Records are checked against the maximum length before any allocation.
+* Content types are bound to streams: `control` only on stream 0, `chunk` and `leaf_hashes` only on stream 4, `handshake` only during the handshake, and `key_update` and `close` on either. Anything else is fatal (`QS_BAD_RECORD`).
+* **Control-record content** is `uint16 msg_type ‖ body`. Types below `0x0100` belong to QSH: `0x0001 RekeyInit`, `0x0002 RekeyResp` (§9) and `0x0003 Close { uint16 reason; }` (§8.4). Unknown reserved types are fatal. Types `0x0100` and above belong to the application. The Network Protocol specification defines them.
 
 ### 8.3 Usage limits and KeyUpdate
 
@@ -519,7 +525,7 @@ ratchet:  S' = HKDF-Expand-Label(S, "traffic upd", "", 48)
 
 ### 8.5 Length hiding
 
-The final chunk of each entry and all control messages are padded with **Padmé** (Nikitin et al., PETS 2019). That limits size leakage to O(log log n) bits with at most 12% overhead. Full chunks are uniform already. QS-DOC-02 §7 records the remaining leakage.
+The final chunk of each entry, all control messages, leaf hashes and encrypted handshake messages are padded with **Padmé** (Nikitin et al., PETS 2019). Padding is capped so the inner plaintext never exceeds `2^22 + 2^13 − 16` bytes. Without the cap, a near-maximum record could pad past the record limit. Padmé limits size leakage to O(log log n) bits with at most 12% overhead. Full chunks are uniform already. QS-DOC-02 §7 records the remaining leakage.
 
 ---
 
@@ -541,7 +547,9 @@ RC_{n+1} = HKDF-Expand-Label(RS, "rekey chain", RTH, 48)
 EMS'     = HKDF-Expand-Label(RS, "exp master", RTH, 48)
 ```
 
-After processing `RekeyResp`, each side sends `KeyUpdate{kind=1, rekey_epoch=n+1}` as the last record under the old key on each of its two sending chains, then switches to the new secrets. The receiver switches each receiving chain when that chain's marker arrives. Old `RC_n` and chain secrets are zeroised.
+`RekeyInit` and `RekeyResp` are carried as control messages (§8.2). `RTH` covers their encoded structures, without the `uint16` control type. Exact sizes per suite are checked, as in ClientHello and ServerHello.
+
+The rekey responder sends `RekeyResp` under the old key, then derives the new secrets. The rekey initiator derives them on receiving `RekeyResp`. Each side then sends `KeyUpdate{kind=1, rekey_epoch=n+1}` as the last record under the old key on each of its two sending chains, and switches to the new secrets. The receiver switches each receiving chain when that chain's marker arrives. QUIC does not order streams relative to each other, so a bulk-stream marker can arrive before the `RekeyResp` that produces its secrets. That receiving chain then stops reading and keeps its input buffered until the rekey completes. The old key is never used after its marker. At most two pending epochs may queue per chain, beyond that `QS_POLICY`. Old `RC_n` and chain secrets are zeroised.
 
 **Honest limits:** rekey messages are authenticated by the session itself. An attacker who has stolen session state **and actively stays in the path** can run the rekey in place of the peer and keep access. Healing from that, or from identity-key theft, needs revocation and a fresh handshake. This is inherent to every ratchet.
 

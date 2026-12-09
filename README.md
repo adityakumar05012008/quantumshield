@@ -2,7 +2,7 @@
 
 A post-quantum, end-to-end encrypted, peer-to-peer file-sharing application for macOS, Windows and Linux.
 
-> **Status: Gate 0, design review.** Stage 1 (research) and Stage 2 (architecture) are drafted. **No application code exists yet**, by design: implementation starts only after the threat model and cryptographic architecture have been reviewed and the decisions in the roadmap (§2) are signed off.
+> **Status: Stage 3, cryptographic prototype (in progress).** Gate 0 decisions were approved on 2026-12-10. The core cryptography, wire codec and session protocol (QSH handshake, record layer, rekey) are implemented as sans-IO Rust crates with known-answer, differential, property and adversarial tests. Networking, storage, file transfer, groups and the desktop app do not exist yet. Nothing here has been formally analysed or audited.
 
 ## Design in one paragraph
 
@@ -17,7 +17,29 @@ Each device has an **ML-DSA-65** identity (FIPS 204). Devices are paired by QR c
 | QS-DOC-03 | [Cryptographic Architecture & Protocol Design](docs/03-cryptographic-architecture.md) | Draft v0.1 (not yet formally analysed) |
 | QS-DOC-04 | [Development Roadmap](docs/04-development-roadmap.md) | Draft v0.1 |
 
+| ADR-0001 | [aws-lc-rs API verification](docs/adr/0001-aws-lc-rs-api-verification.md) | Accepted |
+| ADR-0002 | [Hand-written strict wire codec](docs/adr/0002-hand-written-wire-codec.md) | Accepted |
+| Test record | [Stage 3 cryptographic prototype](docs/test-reports/stage3-crypto-prototype.md) | 2026-12-10 |
+
 The remaining required documents (network protocol, file-transfer protocol, key management, API, installation, security testing report, known limitations) are scheduled in QS-DOC-04 §6.
+
+## Code
+
+| Crate | Purpose |
+|---|---|
+| [`crates/qs-crypto`](crates/qs-crypto) | Typed primitives over aws-lc-rs: no caller-supplied nonces, labelled KDF and signatures, startup self-tests |
+| [`crates/qs-wire`](crates/qs-wire) | Strict, dependency-free TLS-presentation-language codec |
+| [`crates/qs-proto`](crates/qs-proto) | Sans-IO QSH handshake, identity documents, record layer, KeyUpdate, PQ rekey, close |
+
+Build and test (the Rust toolchain is pinned in `rust-toolchain.toml`):
+
+```bash
+cargo test --workspace
+```
+
+```bash
+cargo clippy --workspace --all-targets && ./scripts/check-policy.sh
+```
 
 ## What QuantumShield does not claim
 

@@ -1,0 +1,15 @@
+# Tests may unwrap/expect/panic; library code may not (see [workspace.lints]).
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-print-in-tests = true
+
+# QuantumShield policy: no RSA anywhere (QS-DOC-04 §1 rule 5). Also enforced by scripts/check-policy.sh.
+disallowed-types = [
+  { path = "aws_lc_rs::rsa::KeyPair", reason = "QuantumShield forbids RSA" },
+  { path = "aws_lc_rs::rsa::PublicKey", reason = "QuantumShield forbids RSA" },
+  { path = "aws_lc_rs::rsa::PublicEncryptingKey", reason = "QuantumShield forbids RSA" },
+  { path = "aws_lc_rs::rsa::PrivateDecryptingKey", reason = "QuantumShield forbids RSA" },
+  { path = "aws_lc_rs::rsa::RsaParameters", reason = "QuantumShield forbids RSA" },
+  { path = "aws_lc_rs::rsa::PublicKeyComponents", reason = "QuantumShield forbids RSA" },
+]
