@@ -165,10 +165,11 @@ mockIPC(
         return null;
       case "me":
         return me;
+      // Copies, as real IPC returns fresh data each time.
       case "peers":
-        return peers;
+        return peers.map((p) => ({ ...p }));
       case "transfers":
-        return transfers;
+        return transfers.map((t) => ({ ...t }));
       case "clear_history": {
         const keep = transfers.filter((t) => t.state.kind !== "completed" && t.state.kind !== "failed");
         transfers.splice(0, transfers.length, ...keep);
@@ -216,9 +217,28 @@ mockIPC(
   { shouldMockEvents: true },
 );
 
-// For driving the preview from the console: qsMock.pairing(), qsMock.emit({...}).
+// For driving the preview from the console: qsMock.pairing(), qsMock.connect(1),
+// qsMock.complete(), qsMock.emit({...}).
 (window as unknown as { qsMock: object }).qsMock = {
   emit: (payload: unknown) => emit("qs://event", payload),
+  /** Device `i` connects (or, with `on = false`, disconnects). */
+  connect: (i = 1, on = true) => {
+    const p = peers[i];
+    if (p) {
+      p.connected = on;
+      p.online = p.online || on;
+    }
+    return emit("qs://event", { type: "peers_changed" });
+  },
+  /** The first running transfer completes. */
+  complete: () => {
+    const t = transfers.find((x) => x.state.kind === "running");
+    if (!t) return;
+    t.state = { kind: "completed" };
+    t.done_bytes = t.total_bytes;
+    t.updated_ms = Date.now();
+    return emit("qs://event", { type: "transfer", ...t });
+  },
   pairing: (manual = false) =>
     emit("qs://event", {
       type: "pairing_confirm",

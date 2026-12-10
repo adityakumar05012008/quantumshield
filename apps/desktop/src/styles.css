@@ -723,3 +723,110 @@ select.narrow {
   width: auto;
   min-width: 18rem;
 }
+
+/* Galaxy: the banner above Devices, Send and Transfers, and the unlock and setup screens. */
+.hero {
+  position: relative;
+  max-width: 880px;
+  height: 188px;
+  margin-bottom: 24px;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid rgba(170, 160, 255, 0.16);
+  --core-x: 70%;
+  --core-y: 52%;
+}
+.hero-galaxy {
+  position: absolute;
+  inset: 0;
+}
+.hero-text {
+  position: relative;
+  z-index: 1;
+  height: 100%;
+  max-width: 56%;
+  padding: 22px 28px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  color: #e9ebfb;
+  background: linear-gradient(90deg, rgba(6, 7, 15, 0.62) 0%, rgba(6, 7, 15, 0.35) 70%, rgba(6, 7, 15, 0) 100%);
+}
+.hero-text p,
+.hero-text h2 {
+  margin: 0;
+}
+.hero-text h2 {
+  font-size: 1.3rem;
+  font-weight: 600;
+  color: #f5f6ff;
+}
+.hero-kicker {
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #a7aee0;
+}
+.hero-sub {
+  color: #c7cbef;
+}
+.hero-status {
+  margin-top: 6px !important;
+  font-size: 0.8rem;
+  color: #9aa3d6;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.hero-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #6ee7b7;
+  box-shadow: 0 0 6px rgba(110, 231, 183, 0.7);
+  flex: none;
+}
+.hero-dot.warn {
+  background: #fbbf24;
+  box-shadow: 0 0 6px rgba(251, 191, 36, 0.7);
+}
+@media (max-height: 640px) {
+  .hero {
+    height: 132px;
+  }
+  .hero-status {
+    display: none;
+  }
+}
+
+.space-screen {
+  position: relative;
+  min-height: 100%;
+  overflow: hidden;
+  --core-x: 50%;
+  --core-y: 50%;
+}
+.space-galaxy {
+  position: absolute;
+  inset: 0;
+}
+.space-content {
+  position: relative;
+  z-index: 1;
+}
+.space-content > .welcome {
+  min-height: 100vh;
+}
+.space-screen .welcome-card {
+  background: rgba(255, 255, 255, 0.9);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  border-color: rgba(170, 160, 255, 0.25);
+  box-shadow: 0 20px 60px rgba(3, 4, 12, 0.55);
+}
+@media (prefers-color-scheme: dark) {
+  .space-screen .welcome-card {
+    background: rgba(18, 22, 38, 0.82);
+  }
+}

@@ -18,6 +18,7 @@ import { Devices } from "./views/Devices";
 import { Send } from "./views/Send";
 import { Transfers } from "./views/Transfers";
 import { Activity, ThisDevice } from "./views/Info";
+import { Hero, SpaceScreen } from "./views/Hero";
 import { Spinner } from "./ui";
 
 type Gate = { kind: "loading" } | { kind: "create" } | { kind: "unlock" } | { kind: "ready"; me: MeInfo };
@@ -51,9 +52,17 @@ export function App() {
         </div>
       );
     case "create":
-      return <CreateIdentity onDone={(me) => setGate({ kind: "ready", me })} />;
+      return (
+        <SpaceScreen>
+          <CreateIdentity onDone={(me) => setGate({ kind: "ready", me })} />
+        </SpaceScreen>
+      );
     case "unlock":
-      return <Unlock onDone={(me) => setGate({ kind: "ready", me })} />;
+      return (
+        <SpaceScreen>
+          <Unlock onDone={(me) => setGate({ kind: "ready", me })} />
+        </SpaceScreen>
+      );
     case "ready":
       return (
         <Main
@@ -104,6 +113,10 @@ function Main({
   const [target, setTarget] = useState("");
   const [toasts, setToasts] = useState<Toast[]>([]);
   const toastId = useRef(0);
+  // Transfers that completed while the window was open (each plays the galaxy's sparkle once).
+  const [completions, setCompletions] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+  const completed = useRef(new Set<string>());
 
   const notify = useCallback((text: string, bad = false) => {
     const id = ++toastId.current;
@@ -118,6 +131,7 @@ function Main({
       setPeers(p);
       setTransfers(t);
       setLog(l);
+      setLoaded(true);
     } catch (e) {
       notify(errorText(e), true);
     }
@@ -140,6 +154,10 @@ function Main({
             copy[i] = t;
             return copy;
           });
+          if (t.state.kind === "completed" && !completed.current.has(t.id)) {
+            completed.current.add(t.id);
+            setCompletions((c) => c + 1);
+          }
           if (t.direction === "receive" && t.state.kind === "awaiting_decision") {
             notify(`${t.peer_name} wants to send you ${t.files} file${t.files === 1 ? "" : "s"}.`);
           }
@@ -235,6 +253,9 @@ function Main({
         </div>
       </nav>
       <main className="content">
+        {(tab === "devices" || tab === "send" || tab === "transfers") && (
+          <Hero me={me} peers={peers} transfers={transfers} completions={completions} loaded={loaded} />
+        )}
         {tab === "devices" && (
           <Devices
             peers={peers}
