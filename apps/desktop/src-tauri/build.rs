@@ -12,6 +12,7 @@ fn main() {
         "transfers",
         "clear_history",
         "log",
+        "security_log",
         "invite",
         "cancel_invite",
         "open_manual_pairing",

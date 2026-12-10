@@ -11,11 +11,13 @@ pub mod error;
 pub mod files;
 pub mod install;
 pub mod kwk;
+pub mod seclog;
 pub mod trust;
 
 pub use error::IdentityError;
 pub use install::{Install, KwkSource, Unlock};
 pub use kwk::{KdfParams, MemorySecretStore, SecretStore, passphrase_is_strong};
+pub use seclog::{OpenedLog, SecurityEntry, SecurityLog};
 pub use trust::{MAX_LABEL, NewTrustRecord, PairingMethod, RevocationReason, Tombstone, TrustRecord, TrustStore};
 
 /// Lower-case hex (device IDs, account names). Not for secrets.

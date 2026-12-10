@@ -578,3 +578,45 @@ async fn confirm_manual(rx: &mut Receiver<CoreEvent>, who: &str) -> (u64, String
     })
     .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn security_events_are_kept_and_a_changed_log_is_reported() {
+    let d = Dir::new("seclog");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "Bob").await;
+    pair(&a, &b).await;
+    let peer = b.me().device_id;
+    a.revoke(&peer, qs_identity::RevocationReason::Removed).unwrap();
+    let info = a.security_log().await;
+    assert!(info.available && info.problem.is_none() && info.earlier_problem.is_none(), "{info:?}");
+    assert!(info.recorded >= 3, "invitation, pairing and revocation: {info:?}");
+    assert_eq!(info.kept, info.recorded);
+    a.shutdown().await;
+    drop(a);
+    b.shutdown().await;
+
+    // After a restart the earlier events are still listed, and the log still verifies.
+    let a = Core::unlock(cfg(&d.0, "a"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    let log = a.log();
+    let security: Vec<&str> = log.iter().filter(|e| e.level == "security").map(|e| e.message.as_str()).collect();
+    assert!(security.iter().any(|m| m.starts_with("Pairing: Paired with \"Bob\"")), "{security:?}");
+    assert!(security.iter().any(|m| m.starts_with("Revoked \"Bob\"")), "{security:?}");
+    let before = a.security_log().await;
+    assert_eq!((before.recorded, before.problem.as_deref()), (info.recorded, None));
+    a.shutdown().await;
+    drop(a);
+
+    // Cut the last entry while the app is closed: the next unlock says so.
+    let path = d.0.join("a").join("data").join("security.log");
+    let raw = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &raw[..raw.len() - 40]).unwrap();
+    let a = Core::unlock(cfg(&d.0, "a"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    let after = a.security_log().await;
+    let why = after.earlier_problem.expect("the change is reported");
+    assert!(why.contains("removed"), "{why}");
+    assert!(after.problem.is_none(), "the new log verifies");
+    assert!(after.recorded > info.recorded, "numbering continues");
+    assert!(a.log().iter().any(|e| e.level == "security" && e.message.contains("changed outside QuantumShield")));
+    assert!(path.with_extension("log.damaged").exists());
+    a.shutdown().await;
+}

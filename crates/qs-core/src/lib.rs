@@ -213,6 +213,21 @@ pub struct InviteInfo {
     pub expires_at: u64,
 }
 
+/// The security log on disk (QS-DOC-03 §14).
+#[derive(Debug, Clone, Serialize)]
+pub struct SecurityLogInfo {
+    /// Whether the log could be opened at all.
+    pub available: bool,
+    /// Entries recorded since the log began.
+    pub recorded: u64,
+    /// Entries still kept on disk (older files are dropped past about 2 MiB).
+    pub kept: u64,
+    /// What the check just now found wrong, if anything.
+    pub problem: Option<String>,
+    /// What was found wrong when the log was opened at unlock (a new log then started).
+    pub earlier_problem: Option<String>,
+}
+
 /// An open window for pairing by address (fingerprint comparison, no invitation).
 #[derive(Debug, Clone, Serialize)]
 pub struct ManualPairingInfo {

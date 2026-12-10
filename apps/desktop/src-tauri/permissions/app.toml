@@ -12,6 +12,7 @@ permissions = [
   "allow-transfers",
   "allow-clear-history",
   "allow-log",
+  "allow-security-log",
   "allow-invite",
   "allow-cancel-invite",
   "allow-open-manual-pairing",

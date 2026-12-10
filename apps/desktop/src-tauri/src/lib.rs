@@ -10,7 +10,8 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use qs_core::{
-    Config, Core, CoreEvent, InviteInfo, LogEntry, ManualPairingInfo, MeInfo, PeerInfo, TransferInfo, TransferState,
+    Config, Core, CoreEvent, InviteInfo, LogEntry, ManualPairingInfo, MeInfo, PeerInfo, SecurityLogInfo, TransferInfo,
+    TransferState,
 };
 use qs_identity::RevocationReason;
 use serde::Serialize;
@@ -222,6 +223,11 @@ async fn join(state: State<'_, AppState>, text: String) -> CmdResult<u64> {
 }
 
 #[tauri::command]
+async fn security_log(state: State<'_, AppState>) -> CmdResult<SecurityLogInfo> {
+    Ok(state.core().await?.security_log().await)
+}
+
+#[tauri::command]
 async fn open_manual_pairing(state: State<'_, AppState>) -> CmdResult<ManualPairingInfo> {
     state.core().await?.open_manual_pairing().map_err(|e| e.0)
 }
@@ -338,6 +344,7 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>, dirs: Option<Dirs>) -> Build
         transfers,
         clear_history,
         log,
+        security_log,
         invite,
         cancel_invite,
         open_manual_pairing,

@@ -42,7 +42,7 @@ This list is meant to be complete and plain. If something is not here and you th
 ## 3. Transfers
 
 * **Resuming after a restart has limits.** Unfinished transfers continue after either app restarts, until they expire (7 days after they were sent). They do not resume if the files being sent were moved, changed or deleted, or if the folder they were saving to is gone; the transfer list says why. An offer still waiting for your decision is not kept: the sender offers it again when the devices reconnect. Progress is saved every 10 seconds and on quit, so after a crash the last few seconds of data are sent again.
-* **The activity log is not kept.** It lives in memory and is empty after a restart. The transfer history is kept, encrypted, and holds the last 500 finished transfers (with up to 200 saved files listed per transfer).
+* **Most of the activity log is not kept.** Security events are kept in the security log on disk and listed again after a restart; other entries (connections, progress) live in memory and are gone after a restart. The transfer history is kept, encrypted, and holds the last 500 finished transfers (with up to 200 saved files listed per transfer).
 * **Clearing history does not scrub the disk.** **Clear history…** replaces the encrypted file. Old copies of encrypted blocks may remain on the disk until overwritten; they cannot be read without this device's keys.
 * **Large transfers.**
   - At most 100 000 entries per transfer.
@@ -60,6 +60,11 @@ This list is meant to be complete and plain. If something is not here and you th
 * **No backup or multi-device identity.** Each installation is its own device with its own keys.
 * **Revocation is local.** Revoking a device stops your device from talking to it. The revoked device is not told, and devices that are paired with it but not with you are not affected.
 * **Groups are not implemented** (QS-DOC-03 §12).
+* **The security log shows tampering; it cannot prevent it.**
+  - A changed, removed or reordered entry is detected, and so are entries cut from the end, up to the last few seconds before the app last saved the log.
+  - Not detected: restoring all the log files together to an earlier copy, or changes made by malware running as you while the app is unlocked.
+  - Failed passphrase attempts are not logged: the log can only be written once the keys are unlocked.
+  - At most 30 events a minute are recorded one by one; the rest are counted in one entry.
 
 ## 5. Privacy
 

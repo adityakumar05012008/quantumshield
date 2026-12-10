@@ -7,6 +7,8 @@
 //! <dir>/trust.db      TableFile: TrustDb under K_tbl("trust")
 //! <dir>/history.db    TableFile: transfer history (opaque to this crate) under K_tbl("history");
 //!                     absent until the first save
+//! <dir>/pending.db    TableFile: unfinished transfers under K_tbl("pending")
+//! <dir>/security.*    the security log (see crate::seclog)
 //!
 //! struct { uint16 sig_alg; opaque seed[32]; IdentityDocument doc; } IdentitySecret;
 //!
@@ -23,6 +25,7 @@ use crate::{
     IdentityError,
     files::{KwkHeader, Paths, WrappedFile, create_private_dir, read_bounded, wrapped_aad, write_private},
     kwk::{KWK_LEN, KdfParams, SALT_LEN, SecretStore, kwk_from_passphrase, passphrase_is_strong},
+    seclog::{LogKeys, OpenedLog, SecurityLog},
     trust::TrustStore,
 };
 use qs_crypto::{
@@ -77,9 +80,16 @@ pub struct Install {
     history_seals: u64,
     pending_key: StorageKey,
     pending_seals: u64,
+    log_keys: Option<LogKeys>,
 }
 
-fn table_key(dsk: &[u8], table: &str) -> Result<StorageKey, IdentityError> {
+fn log_keys(dsk: &[u8]) -> Result<LogKeys, IdentityError> {
+    let prk = Prk::extract(&[0u8; 48], dsk);
+    let mac = prk.expand_label_secret("log mac", b"")?;
+    Ok(LogKeys { prk, mac, head: table_key(dsk, "security log head")? })
+}
+
+pub(crate) fn table_key(dsk: &[u8], table: &str) -> Result<StorageKey, IdentityError> {
     let prk = Prk::extract(&[0u8; 48], dsk);
     Ok(StorageKey::new(&prk.expand_label_key::<32>("db table", table.as_bytes())?)?)
 }
@@ -148,7 +158,7 @@ fn table_aad(domain: &str, device_id: &DeviceId, seals: u64) -> Vec<u8> {
 }
 
 /// Reads and opens a `TableFile`: its seal count and plaintext.
-fn read_table(
+pub(crate) fn read_table(
     path: &Path,
     key: &StorageKey,
     domain: &str,
@@ -168,7 +178,7 @@ fn read_table(
 }
 
 /// Seals `pt` as the next `TableFile` after `seals` and writes it; returns the new seal count.
-fn write_table(
+pub(crate) fn write_table(
     path: &Path,
     key: &StorageKey,
     domain: &str,
@@ -250,6 +260,7 @@ impl Install {
             history_seals: 0,
             pending_key: table_key(dsk.as_ref(), "pending")?,
             pending_seals: 0,
+            log_keys: Some(log_keys(dsk.as_ref())?),
         };
         install.save_trust()?;
         write_private(&install.paths.header, &header_bytes)?;
@@ -302,6 +313,7 @@ impl Install {
         let trust_key = table_key(&dsk, "trust")?;
         let history_key = table_key(&dsk, "history")?;
         let pending_key = table_key(&dsk, "pending")?;
+        let log_keys = Some(log_keys(&dsk)?);
         drop(dsk);
 
         let (trust_seals, pt) = read_table(&paths.trust, &trust_key, TRUST_DOMAIN, &device_id)?;
@@ -316,6 +328,7 @@ impl Install {
             history_seals: 0,
             pending_key,
             pending_seals: 0,
+            log_keys,
         })
     }
 
@@ -382,6 +395,17 @@ impl Install {
         self.pending_seals =
             write_table(&self.paths.pending, &self.pending_key, PENDING_DOMAIN, &id, self.pending_seals, pt)?;
         Ok(())
+    }
+
+    /// Opens the security log and verifies it. Once per unlock: the log's keys move into the
+    /// returned [`SecurityLog`], so it can be used without this `Install`.
+    ///
+    /// # Errors
+    /// If it was already opened; file errors.
+    pub fn open_security_log(&mut self) -> Result<(SecurityLog, OpenedLog), IdentityError> {
+        let keys = self.log_keys.take().ok_or(IdentityError::Corrupt)?;
+        let dir = self.paths.trust.parent().ok_or(IdentityError::Corrupt)?.to_owned();
+        SecurityLog::open(&dir, *self.identity.doc().device_id(), keys)
     }
 
     /// This device's identity.

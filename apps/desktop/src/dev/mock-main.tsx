@@ -143,6 +143,8 @@ mockIPC(
       }
       case "log":
         return log;
+      case "security_log":
+        return { available: true, recorded: 41, kept: 41, problem: null, earlier_problem: null };
       case "invite":
         return { text: "QS1INV:AQEgaW52aXRlLWV4YW1wbGUtbm90LXJlYWwtZGF0YQ" + "x".repeat(120), expires_at: Math.floor(now / 1000) + 600 };
       case "join":

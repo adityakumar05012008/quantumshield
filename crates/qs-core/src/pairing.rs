@@ -27,7 +27,8 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn finished(inner: &Inner, pairing_id: u64, ok: bool, message: impl Into<String>) {
     let message = message.into();
-    inner.log(if ok { "info" } else { "warning" }, format!("Pairing: {message}"));
+    // Pairing outcomes belong in the security log (QS-DOC-03 §14).
+    inner.log("security", format!("Pairing: {message}"));
     inner.emit(CoreEvent::PairingFinished { pairing_id, ok, message });
 }
 
@@ -123,7 +124,7 @@ pub(crate) async fn accept_manual(inner: Arc<Inner>, conn: Connection, mut strea
         }
     };
     if !open {
-        inner.log("info", format!("Refused a pairing request from {from}: pairing by address is not open."));
+        inner.log("security", format!("Refused a pairing request from {from}: pairing by address is not open."));
         conn.close(close_code::NOT_ACCEPTING.into(), b"");
         return;
     }
@@ -183,7 +184,7 @@ pub(crate) async fn accept_invite(inner: Arc<Inner>, conn: Connection, mut strea
         }
     };
     let Some(invitation) = invitation else {
-        inner.log("info", format!("Refused a pairing request from {from}: no invitation is open."));
+        inner.log("security", format!("Refused a pairing request from {from}: no invitation is open."));
         conn.close(close_code::NOT_ACCEPTING.into(), b"");
         return;
     };

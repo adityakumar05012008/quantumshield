@@ -889,6 +889,10 @@ RevocationNotice { revoked_device_id[32]; revoked_pk_hash[48]; uint64 revoked_at
 
 * **Database:** SQLite. Columns containing names, paths, manifests, keys and fingerprints are encrypted with AES-256-GCM under `K_tbl = HKDF-Expand-Label(HKDF-Extract(0^48, DSK), "db table", table_name, 32)` (§2.3), using random 96-bit nonces and `AAD = table ‖ row_id ‖ column`. The number of encryptions per key is counted, and `DSK` rotates before 2^30. (SQLCipher is the alternative under review, §18 Q7.)
 * **Security log:** append-only. Each entry is chained with `tag_n = HMAC(K_log, tag_{n−1} ‖ entry_n)`, where `K_log = HKDF-Expand-Label(HKDF-Extract(0^48, DSK), "log mac", "", 48)`. That makes tampering *evident*, though it cannot stop a fully compromised endpoint. Logged: pairing, approval and rejection, revocation, rotation, policy changes, handshake and integrity failures (with reason codes), and group events.
+  - **As implemented.** `security.log` holds `magic ‖ file_id[16] ‖ u64 first_seq ‖ prev_tag[48] ‖ header_mac[48]`, then records `u32 len ‖ seal(entry ‖ tag_n)`, where `entry = u64 seq ‖ u64 time_ms ‖ u16 len ‖ message` and `tag_0 = 0^48`. Records are encrypted under `K_file = HKDF-Expand-Label(PRK_DSK, "log file", file_id, 32)` (AES-256-GCM, random nonce, `AAD = "qs1 security log" ‖ 0x00 ‖ file_id ‖ u64 seq`), so the log is unreadable without the DSK, like the tables. `header_mac = HMAC(K_log, "header" ‖ magic ‖ file_id ‖ first_seq ‖ prev_tag)` stops entries being cut from the start of a file. A file is rotated at 1 MiB: the new one continues the chain (`prev_tag`, `first_seq`) and one previous file is kept.
+  - After the file is synced (every 5 seconds while it changes, and on shutdown), the last `(seq, tag_n)` is written to `security.head`, a table file under `K_tbl("security log head")` with AAD domain `qs1 security log head`, so entries cut from the end before that point show. On unlock the whole log is verified; if anything fails, the files are renamed `*.damaged`, a new chain starts after every sequence number seen, and its first entry records what was found. The desktop app re-checks the log on request (Activity).
+  - At most 30 entries a minute are written; the rest are counted and recorded as one summary entry, so a flood of refused connections cannot fill the disk. Messages are cut at 2000 bytes.
+  - Not detected: a rollback of all the log files and the head together to an earlier state, changes made while the app is unlocked by malware running as the user, and entries removed from the end after the last sync. Events before unlock (failed passphrase attempts) are not logged: the log key needs the DSK.
 * **Stage 3 stand-in.** Until the SQLite store exists (Stage 5), the trust records and tombstones are one sealed file: `trust.db = struct { uint16 version = 1; uint64 seal_count; opaque sealed<28..2^32-1>; }`, sealed under `K_tbl("trust")` with `AAD = "qs1 trust store" ‖ 0x00 ‖ device_id ‖ version ‖ seal_count`. `seal_count` counts uses of the key for the 2^30 limit. It does **not** stop rollback: someone who can write the profile directory can restore an older `trust.db`, for example one from before a revocation (open item, §18 Q11).
   - The trust store's plaintext may end with the user's own names for paired devices: `struct { opaque device_id[32]; opaque label<1..64>; } labels<1..2^24-1>`, UTF-8, trimmed, without control characters, only for paired devices and each at most once. The list is left out when no device has a name, so stores without names keep their earlier encoding. Revoking a device drops its name.
   - The transfer history is a second file of the same layout, `history.db`, sealed under `K_tbl("history")` with AAD domain `qs1 history`. It holds the 500 most recent finished transfers: device, file names, sizes, note, outcome, and for received files their saved paths and SHA-384 hashes. It never holds file contents or keys. The two keys differ, so one file cannot be swapped for the other. The same rollback limit applies.
@@ -992,7 +996,7 @@ All HKDF labels are prefixed `"qs1 "` on the wire (§2.3). Adding a label requir
 | `chunk key` | PRK_T | Chunk AEAD keys |
 | `tk wrap` | GWK_e | Group-sealed TK |
 | `group wrap`, `group meta`, `epoch confirm` | ES_e | Group keys |
-| `db table`, `log mac` | DSK | Local storage |
+| `db table`, `log mac`, `log file` | DSK | Local storage, security log (§14) |
 | `kwk from passphrase`, `backup key` | Argon2id output | Password-derived keys |
 
 | Signature label | Signer | Signed object |
@@ -1014,5 +1018,6 @@ All HKDF labels are prefixed `"qs1 "` on the wire (§2.3). Adding a label requir
 | `qs1 trust store` | Stage 3 trust file AAD (§14) |
 | `qs1 history` | Transfer history file AAD (§14) |
 | `qs1 pending transfers` | Unfinished-transfers file AAD (§14) |
+| `qs1 security log`, `qs1 security log head` | Security log records and head (§14) |
 | `qs1 demo tcp transport` | Channel binding of the developer CLI's plain-TCP transport. Not used by the product. |
 | `EXPORTER-QuantumShield-v1` | QUIC/TLS exporter label (§3) |

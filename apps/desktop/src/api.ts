@@ -72,6 +72,18 @@ export interface LogEntry {
   message: string;
 }
 
+export interface SecurityLogInfo {
+  available: boolean;
+  /** Entries recorded since the log began. */
+  recorded: number;
+  /** Entries still kept on disk. */
+  kept: number;
+  /** What the check just now found wrong. */
+  problem: string | null;
+  /** What was found wrong when the log was opened at unlock. */
+  earlier_problem: string | null;
+}
+
 export interface InviteInfo {
   text: string;
   expires_at: number;
@@ -119,6 +131,7 @@ export const api = {
   transfers: () => invoke<TransferInfo[]>("transfers"),
   clearHistory: () => invoke<void>("clear_history"),
   log: () => invoke<LogEntry[]>("log"),
+  securityLog: () => invoke<SecurityLogInfo>("security_log"),
   invite: () => invoke<InviteInfo>("invite"),
   cancelInvite: () => invoke<void>("cancel_invite"),
   join: (text: string) => invoke<number>("join", { text }),

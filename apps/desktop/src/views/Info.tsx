@@ -1,6 +1,65 @@
-import { useState } from "react";
-import type { LogEntry, MeInfo } from "../api";
+import { useCallback, useEffect, useState } from "react";
+import { api, errorText, type LogEntry, type MeInfo, type SecurityLogInfo } from "../api";
 import { Fingerprint, formatTime } from "../ui";
+
+/** The tamper-evident log on disk: checked when Activity opens, and on request. */
+function SecurityLogStatus() {
+  const [info, setInfo] = useState<SecurityLogInfo | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [checkedAt, setCheckedAt] = useState(0);
+  const check = useCallback(async () => {
+    setBusy(true);
+    try {
+      setInfo(await api.securityLog());
+      setError("");
+      setCheckedAt(Date.now());
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+  useEffect(() => {
+    void check();
+  }, [check]);
+
+  const bad = !!info && (!info.available || !!info.problem);
+  return (
+    <div className={bad ? "card stack seclog bad" : "card stack seclog"}>
+      <div className="row">
+        <div className="grow">
+          <h3>Security log</h3>
+          {!info && !error && <p className="muted">Checking…</p>}
+          {info && !bad && (
+            <p>
+              Checked {formatTime(checkedAt)}: no changes found.{" "}
+              <span className="muted">
+                {info.kept} {info.kept === 1 ? "entry" : "entries"} kept
+                {info.recorded > info.kept ? ` (${info.recorded - info.kept} older ones were dropped to save space)` : ""}.
+              </span>
+            </p>
+          )}
+          {info?.problem && <p className="error">The log on disk was changed: {info.problem}.</p>}
+          {error && <p className="error">{error}</p>}
+          {info?.earlier_problem && (
+            <p className="error">
+              When this device was unlocked, the log had been changed outside QuantumShield: {info.earlier_problem}. The files
+              found were kept with the extension .damaged, and a new log started.
+            </p>
+          )}
+        </div>
+        <button onClick={() => void check()} disabled={busy}>
+          Check again
+        </button>
+      </div>
+      <p className="muted small">
+        Pairings, refusals, revocations and failed checks are kept on disk, encrypted and chained, so a changed or removed
+        entry shows. This makes tampering evident; it cannot stop malware running on this computer.
+      </p>
+    </div>
+  );
+}
 
 export function Activity({ log }: { log: LogEntry[] }) {
   const [onlySecurity, setOnlySecurity] = useState(false);
@@ -14,9 +73,10 @@ export function Activity({ log }: { log: LogEntry[] }) {
           Security events only
         </label>
       </div>
+      <SecurityLogStatus />
       <p className="muted small">
-        Connections, pairings, refusals and verification results since the app started. Kept in memory only; it never contains
-        keys or passphrases.
+        Connections, pairings, refusals and verification results. Security events include earlier sessions; the rest are since
+        the app started. It never contains keys or passphrases.
       </p>
       <div className="card log">
         {shown.length === 0 ? (

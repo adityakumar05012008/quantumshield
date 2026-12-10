@@ -60,6 +60,9 @@ fn commands_work_through_the_capability_and_refuse_other_windows() {
     assert_eq!(call(&main, "transfers", json!({})).unwrap(), json!([]));
     assert_eq!(call(&main, "clear_history", json!({})).unwrap(), json!(null));
     assert!(!call(&main, "log", json!({})).unwrap().as_array().unwrap().is_empty());
+    let seclog = call(&main, "security_log", json!({})).unwrap();
+    assert_eq!((seclog["available"].as_bool(), seclog["problem"].is_null()), (Some(true), true));
+    assert!(seclog["recorded"].as_u64().unwrap() >= 1, "creating the invitation was recorded: {seclog}");
     // camelCase arguments reach the handlers; unknown IDs are errors, not panics.
     assert!(call(&main, "decide_pairing", json!({ "pairingId": 12345, "approve": true })).is_err());
     assert!(call(&main, "set_peer_address", json!({ "peer": "abcd", "address": "nonsense" })).is_err());

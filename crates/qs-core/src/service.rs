@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use qs_crypto::sig::SigAlg;
-use qs_identity::{IdentityError, Install, KdfParams, KwkSource, RevocationReason, Unlock, hex};
+use qs_identity::{
+    IdentityError, Install, KdfParams, KwkSource, OpenedLog, RevocationReason, SecurityLog, Unlock, hex,
+};
 use qs_net::quic::{Node, Purpose, accept_streams, close_code};
 use qs_net::signal::{Counter, ReplayWindow};
 use qs_proto::identity::{DeviceId, fingerprint_display};
@@ -21,7 +23,7 @@ use zeroize::Zeroizing;
 use crate::addr::local_ipv4s;
 use crate::{
     Config, CoreError, CoreEvent, InviteInfo, LogEntry, ManualPairingInfo, MeInfo, PeerInfo, ReceivedFile,
-    TransferInfo, TransferState,
+    SecurityLogInfo, TransferInfo, TransferState,
 };
 use qs_net::invite::{InviteAddress, hex_decode};
 
@@ -138,6 +140,11 @@ pub(crate) struct Inner {
     pub identity: Arc<LocalIdentity>,
     pub me: DeviceId,
     pub install: Mutex<Install>,
+    /// The tamper-evident security log (None if it could not be opened).
+    pub seclog: Mutex<Option<SecurityLog>>,
+    /// What was wrong with the log when it was opened at unlock.
+    pub seclog_problem: Option<String>,
+    seclog_failed: AtomicBool,
     pub node: Node,
     pub events: broadcast::Sender<CoreEvent>,
     pub peers: Mutex<HashMap<DeviceId, PeerSlot>>,
@@ -163,6 +170,9 @@ impl Inner {
 
     pub(crate) fn log(&self, level: &'static str, message: impl Into<String>) {
         let entry = LogEntry { time_ms: qs_net::now_ms(), level, message: message.into() };
+        if level == "security" {
+            self.record(&entry);
+        }
         {
             let mut log = lock(&self.log);
             if log.len() >= MAX_LOG {
@@ -171,6 +181,31 @@ impl Inner {
             log.push_back(entry.clone());
         }
         self.emit(CoreEvent::Log(entry));
+    }
+
+    /// Appends a security event to the log on disk.
+    fn record(&self, entry: &LogEntry) {
+        let failed = lock(&self.seclog).as_mut().is_some_and(|l| l.append(entry.time_ms, &entry.message).is_err());
+        if failed && !self.seclog_failed.swap(true, Ordering::Relaxed) {
+            let warn = LogEntry {
+                time_ms: entry.time_ms,
+                level: "warning",
+                message:
+                    "Could not write to the security log on disk (is the disk full?). Events are still shown here."
+                        .to_owned(),
+            };
+            lock(&self.log).push_back(warn.clone());
+            self.emit(CoreEvent::Log(warn));
+        }
+    }
+
+    /// Syncs the security log and records its last entry (off the async runtime).
+    pub(crate) fn flush_seclog(&self, closing: bool) {
+        if let Some(l) = lock(&self.seclog).as_mut()
+            && (closing || l.needs_flush())
+        {
+            let _ = l.flush(qs_net::now_ms(), closing);
+        }
     }
 
     pub(crate) fn next_id(&self) -> u64 {
@@ -592,13 +627,25 @@ impl Core {
             }
         }
         let removed = remove_stale_quarantine(&cfg.download_dir, &keep);
+        let (seclog, opened, seclog_error) = match install.open_security_log() {
+            Ok((l, o)) => (Some(l), o, None),
+            Err(e) => (None, OpenedLog::default(), Some(e.to_string())),
+        };
         let (events, _) = broadcast::channel(4096);
         let (shutdown, _) = watch::channel(false);
+        // Earlier sessions' security events, so Activity shows them after a restart.
+        let earlier: VecDeque<LogEntry> = opened.entries[opened.entries.len().saturating_sub(MAX_LOG / 2)..]
+            .iter()
+            .map(|e| LogEntry { time_ms: e.time_ms, level: "security", message: e.message.clone() })
+            .collect();
         let inner = Arc::new(Inner {
             cfg,
             identity,
             me,
             install: Mutex::new(install),
+            seclog: Mutex::new(seclog),
+            seclog_problem: opened.problem.clone(),
+            seclog_failed: AtomicBool::new(false),
             node,
             events,
             peers: Mutex::new(peers),
@@ -606,7 +653,7 @@ impl Core {
             manual: Mutex::new(None),
             pairings: Mutex::new(HashMap::new()),
             transfers: Mutex::new(transfers),
-            log: Mutex::new(VecDeque::new()),
+            log: Mutex::new(earlier),
             counter: Counter::default(),
             replay: Mutex::new(HashMap::new()),
             shutdown,
@@ -617,6 +664,27 @@ impl Core {
         });
         let addr = inner.node.local_addr().map(|a| a.to_string()).unwrap_or_default();
         inner.log("info", format!("Started. Listening on UDP {addr} (QUIC, TLS 1.3 with X25519MLKEM768)."));
+        if let Some(why) = &opened.problem {
+            inner.log(
+                "security",
+                format!(
+                    "The security log was changed outside QuantumShield: {why}. The files found were kept with the \
+                     extension .damaged, and a new log starts here."
+                ),
+            );
+        }
+        if opened.repaired {
+            inner.log(
+                "info",
+                "An incomplete last entry of the security log was removed (the app stopped while writing it).",
+            );
+        }
+        if let Some(e) = seclog_error {
+            inner.log(
+                "warning",
+                format!("The security log could not be opened ({e}). Security events are shown but not kept."),
+            );
+        }
         if let Some(e) = history_problem {
             inner.log(
                 "warning",
@@ -776,7 +844,7 @@ impl Core {
         let text = payload.to_text().map_err(|_| CoreError::new("Could not encode the invitation."))?;
         let info = InviteInfo { text: text.to_string(), expires_at: u64::from(payload.expires_at) };
         *lock(&self.inner.invitation) = Some(InviteState { slot, busy: false });
-        self.inner.log("info", "Created an invitation (valid 10 minutes, single use).");
+        self.inner.log("security", "Created an invitation (valid 10 minutes, single use).");
         Ok(info)
     }
 
@@ -806,7 +874,7 @@ impl Core {
             .collect();
         let until = now_s() + MANUAL_WINDOW_S;
         *lock(&self.inner.manual) = Some(ManualState { until, busy: false, failures: 0 });
-        self.inner.log("info", "Opened pairing by address for 10 minutes (fingerprint comparison).");
+        self.inner.log("security", "Opened pairing by address for 10 minutes (fingerprint comparison).");
         Ok(ManualPairingInfo { addresses, expires_at: until })
     }
 
@@ -1215,7 +1283,36 @@ impl Core {
             }
         }
         self.inner.save_history();
+        let inner = self.inner.clone();
+        let _ = tokio::task::spawn_blocking(move || inner.flush_seclog(true)).await;
         self.inner.node.close();
+    }
+
+    /// Checks the security log on disk again: how many entries it keeps and whether it still
+    /// verifies, plus anything found when it was opened at unlock.
+    pub async fn security_log(&self) -> SecurityLogInfo {
+        let inner = self.inner.clone();
+        let earlier_problem = inner.seclog_problem.clone();
+        let failed = |why: &str| SecurityLogInfo {
+            available: false,
+            recorded: 0,
+            kept: 0,
+            problem: Some(why.to_owned()),
+            earlier_problem: None,
+        };
+        tokio::task::spawn_blocking(move || {
+            let guard = lock(&inner.seclog);
+            let Some(l) = guard.as_ref() else {
+                return failed("The security log could not be opened.");
+            };
+            let (kept, problem) = match l.verify() {
+                Ok(n) => (n, None),
+                Err(e) => (0, Some(e)),
+            };
+            SecurityLogInfo { available: true, recorded: l.recorded(), kept, problem, earlier_problem }
+        })
+        .await
+        .unwrap_or_else(|_| failed("The check could not run."))
     }
 }
 
@@ -1282,6 +1379,8 @@ async fn housekeeping(inner: Arc<Inner>) {
             let i = inner.clone();
             let _ = tokio::task::spawn_blocking(move || i.save_pending()).await;
         }
+        let i = inner.clone();
+        let _ = tokio::task::spawn_blocking(move || i.flush_seclog(false)).await;
         for id in retry {
             crate::session::ensure_session(inner.clone(), id);
         }

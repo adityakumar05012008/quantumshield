@@ -323,6 +323,18 @@ legend {
   border-radius: var(--radius);
   padding: 18px 20px;
 }
+.seclog {
+  margin-bottom: 12px;
+}
+.seclog h3 {
+  margin: 0 0 4px;
+}
+.seclog p {
+  margin: 0;
+}
+.seclog.bad {
+  border-color: var(--bad);
+}
 .list {
   display: flex;
   flex-direction: column;
