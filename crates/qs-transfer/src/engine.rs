@@ -28,7 +28,7 @@ use crate::path::local_path;
 use crate::scan::{Source, scan};
 use crate::{TransferError, now_ms};
 
-mod saved;
+pub(crate) mod saved;
 pub use saved::{RestoreReport, TransferSummary};
 
 /// Records for unknown transfers tolerated per session before it is closed (QS-DOC-06 §7).

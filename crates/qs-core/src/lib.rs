@@ -6,6 +6,8 @@
 //! it returns or emits contains key material.
 
 mod addr;
+#[doc(hidden)]
+pub mod fuzzing;
 mod history;
 mod pairing;
 mod pending;

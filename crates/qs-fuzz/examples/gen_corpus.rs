@@ -13,6 +13,7 @@ fn main() {
         ("session", seeds::session()),
         ("transfer", seeds::transfer()),
         ("network", seeds::network()),
+        ("storage", seeds::storage()),
     ] {
         let dir = out.join(name);
         std::fs::create_dir_all(&dir).unwrap();

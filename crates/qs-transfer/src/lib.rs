@@ -15,6 +15,8 @@
 pub mod chunk;
 pub mod engine;
 pub mod fsops;
+#[doc(hidden)]
+pub mod fuzzing;
 pub mod kinds;
 pub mod manifest;
 pub mod messages;

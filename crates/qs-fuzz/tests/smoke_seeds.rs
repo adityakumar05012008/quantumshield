@@ -23,6 +23,24 @@ fn every_seed_passes() {
     for s in seeds::network() {
         qs_fuzz::network(&s);
     }
+    for s in seeds::storage() {
+        qs_fuzz::storage(&s);
+    }
+}
+
+#[test]
+fn storage_seeds_are_genuine() {
+    let s = seeds::storage();
+    let (entries, problem) = qs_identity::fuzzing::security_log(&s[0][1..]);
+    assert_eq!((entries.len(), problem), (qs_fuzz::LOG_MESSAGES.len(), None), "the whole log verifies");
+    let (cut, problem) = qs_identity::fuzzing::security_log(&s[1][1..]);
+    assert!(cut.len() < entries.len() && problem.is_none(), "a torn last entry is dropped quietly");
+    for (i, &(t, n, p)) in qs_fuzz::TABLE_CONTENTS.iter().enumerate() {
+        assert_eq!(qs_identity::fuzzing::open(t, &s[3 + i][1..]), Some((n, p.to_vec())));
+    }
+    assert!(qs_core::fuzzing::pending(&s[7][1..]).is_some());
+    assert!(qs_core::fuzzing::history(&s[8][1..]).is_some());
+    assert_eq!(qs_transfer::fuzzing::saved_engine_state(&s[9][1..]), Some((1, 1, 1)), "saved state decodes in full");
 }
 
 #[test]
@@ -64,4 +82,9 @@ fn regressions() {
     // queue (QS-DOC-03 §9 fix: start only when settled, defer answers until settled).
     let r = qs_fuzz::session_report(include_bytes!("regressions/session-rekey-queue-overflow.bin"));
     assert!(!r.mutated && r.closed, "{r:?}");
+    // Stable runner, 2026-12-10: history.db records out of order decoded, then encoded in
+    // another order (fix: decoding refuses records out of order).
+    let input = include_bytes!("regressions/storage-history-order.bin");
+    assert!(qs_core::fuzzing::history(&input[1..]).is_none());
+    qs_fuzz::storage(input);
 }

@@ -43,7 +43,7 @@ use zeroize::Zeroizing;
 
 const MAGIC: &[u8; 8] = b"QSLOG\x00\x00\x01";
 const AAD_DOMAIN: &str = "qs1 security log";
-const HEAD_DOMAIN: &str = "qs1 security log head";
+pub(crate) const HEAD_DOMAIN: &str = "qs1 security log head";
 const HEADER_LEN: usize = 8 + 16 + 8 + MAC_LEN + MAC_LEN;
 /// A file is rotated when it would grow past this.
 const MAX_FILE: u64 = 1 << 20;
@@ -150,6 +150,15 @@ fn cut(message: &str) -> &str {
         end -= 1;
     }
     &message[..end]
+}
+
+/// Verifies one file's bytes (for the fuzz targets): the entries that verified, and the reason
+/// it failed, if it did.
+pub(crate) fn verify_file(keys: &LogKeys, bytes: &[u8]) -> (Vec<SecurityEntry>, Option<String>) {
+    match parse(keys, bytes) {
+        Ok(p) => (p.entries, None),
+        Err((why, entries)) => (entries, Some(why)),
+    }
 }
 
 /// Verifies one file. On a failure, returns the reason and what verified before it.

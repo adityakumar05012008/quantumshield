@@ -9,6 +9,8 @@
 
 pub mod error;
 pub mod files;
+#[doc(hidden)]
+pub mod fuzzing;
 pub mod install;
 pub mod kwk;
 pub mod seclog;

@@ -18,8 +18,9 @@
 //! Text = opaque<0..2^16-1>, UTF-8
 //! ```
 //!
-//! Decoding is strict: any trailing byte, bad UTF-8, out-of-range count or unknown code fails
-//! the whole history (the caller then starts a new one and says so).
+//! Decoding is strict: any trailing byte, bad UTF-8, out-of-range count, unknown code or record
+//! out of order (records are kept sorted by `(updated_ms, created_ms)`) fails the whole history
+//! (the caller then starts a new one and says so).
 
 use crate::{ReceivedFile, TransferInfo, TransferState};
 use qs_net::invite::hex_decode;
@@ -169,6 +170,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<TransferInfo>, WireError> {
         }
         let created_ms = r.u64()?;
         let updated_ms = r.u64()?;
+        // Encoding sorts by these; a history in another order was not written here.
+        if out.last().is_some_and(|p: &TransferInfo| (p.updated_ms, p.created_ms) > (updated_ms, created_ms)) {
+            return Err(WireError::InvalidValue);
+        }
         out.push(TransferInfo {
             id: qs_identity::hex(&id),
             peer: qs_identity::hex(&peer),
@@ -291,5 +296,18 @@ mod tests {
         let mut c = good;
         c[2..6].copy_from_slice(&u32::try_from(MAX_RECORDS + 1).unwrap().to_be_bytes());
         assert!(decode(&c).is_err());
+    }
+
+    /// Found by the `storage` fuzz target: records out of order decoded, then encoded
+    /// differently. Encoding always sorts, so a history out of order was not written here.
+    #[test]
+    fn records_out_of_order_are_refused() {
+        let (a, b) = (info(1, TransferState::Completed), info(2, TransferState::Completed));
+        let one = |t: &TransferInfo| encode(std::slice::from_ref(t)).unwrap()[6..].to_vec();
+        let swapped = [&[0, 1, 0, 0, 0, 2][..], &one(&b), &one(&a)].concat();
+        assert!(decode(&swapped).is_err());
+        let sorted = [&[0, 1, 0, 0, 0, 2][..], &one(&a), &one(&b)].concat();
+        assert_eq!(decode(&sorted).unwrap().len(), 2);
+        assert_eq!(encode(&decode(&sorted).unwrap()).unwrap(), sorted, "canonical");
     }
 }

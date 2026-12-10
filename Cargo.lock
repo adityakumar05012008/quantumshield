@@ -847,6 +847,7 @@ dependencies = [
 name = "qs-fuzz"
 version = "0.1.0"
 dependencies = [
+ "qs-core",
  "qs-crypto",
  "qs-identity",
  "qs-net",

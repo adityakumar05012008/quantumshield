@@ -106,6 +106,11 @@ fn network() {
 }
 
 #[test]
+fn storage() {
+    run("storage", qs_fuzz::storage, seeds::storage(), iters(20_000), 0x05_70AE);
+}
+
+#[test]
 fn honest_handshake_and_session_scripts_pass() {
     // Empty mutation script: the honest handshake must complete.
     qs_fuzz::handshake(&[]);

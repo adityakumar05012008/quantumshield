@@ -29,7 +29,9 @@
  *  - Reveal_KEM_ephemeral: ML-KEM decapsulation key recovered (models a break of ML-KEM).
  *  - Reveal_invitation: the invitation secret PS leaks (photographed QR code).
  *
- * Not modelled yet (QS-DOC-03 §18 plan): manual-fingerprint pairing, KeyUpdate and PQ rekey
+ * Pairing by address (fingerprints compared, §5.2) was added on 2026-12-10; see its section.
+ *
+ * Not modelled yet (QS-DOC-03 §18 plan): KeyUpdate and PQ rekey
  * (PCS), identity hiding (needs observational equivalence), suite downgrade across multiple
  * offered suites, session-state compromise, signaling envelopes, groups.
  */
@@ -241,6 +243,89 @@ rule V_2_Finished:
       VPaired(R, pkJ, iid, <cb, CH, SH, ak>) ]->
     [ ]
 
+/* ============ Pairing by address, fingerprints compared (§5.2) ============ */
+/* No invitation: the joiner dials an address that is not secret (left to the adversary), pins
+   nothing, and sends no PairProof. Each user compares the fingerprint their device shows for
+   the other with the fingerprint the other device shows for itself, and approves only if every
+   group matches (the app refuses to approve without that confirmation). The comparison is an
+   authentic channel from each screen, modelled by reading the peer's registered key (!Pk) in
+   the approving rule: the received key must be that key. The fingerprint is h(<'device id',
+   pk>) here; a symbolic model has no collisions, so the 40-digit length is not modelled. */
+
+rule JM_1_ClientHello:
+    let X  = 'g'^~x
+        EK = kpk(~dk)
+        CH = <'CH', 'pairing_manual', $suite, ~ni, X, EK>
+    in
+    [ Fr(~x), Fr(~dk), Fr(~ni) ]
+  -->
+    [ JM_1($J, $R, $cb, ~x, ~dk, CH), Out(CH), !EphDH(X, ~x), !EphKem(EK, ~dk) ]
+
+rule VM_1_ServerHello:   // the device whose pairing window is open
+    let CH   = <'CH', 'pairing_manual', suite, ni, X, EK>
+        Y    = 'g'^~y
+        SH   = <'SH', ~nr, Y, kenc(~ss, EK)>
+        SS   = kdf(X^~y, ~ss)
+        TH1  = h(<$cb, CH, SH>)
+        kI   = kdf(SS, <'i hs', TH1>)
+        kR   = kdf(SS, <'r hs', TH1>)
+        TH2  = h(<TH1, pkR>)
+        sigR = sign(<'hs responder', TH2>, ltkR)
+        TH3  = h(<TH2, sigR>)
+        finR = mac(kdf(kR, 'finished'), TH3)
+        TH4  = h(<TH3, finR>)
+    in
+    [ In(CH), Fr(~y), Fr(~ss), Fr(~nr), !Ltk($R, ltkR), !Pk($R, pkR) ]
+  --[ VMRunning($R, <$cb, CH, SH>) ]->
+    [ VM_1($R, $cb, SS, kI, TH4, CH, SH),
+      Out(<SH, senc(<pkR, sigR, finR>, kR)>),
+      !EphDH(Y, ~y) ]
+
+rule JM_2_ServerHello:
+    let SH  = <'SH', nr, Y, kenc(ss, kpk(~dk))>
+        SS  = kdf(Y^~x, ss)
+        TH1 = h(<cb, CH, SH>)
+        kI  = kdf(SS, <'i hs', TH1>)
+        kR  = kdf(SS, <'r hs', TH1>)
+    in
+    [ JM_1(J, R, cb, ~x, ~dk, CH), In(SH) ]
+  -->
+    [ JM_2(J, R, cb, SS, kI, kR, TH1, CH, SH) ]
+
+// The joiner's user compares: the key received must be the one R's own screen shows.
+rule JM_3_Finished:
+    let TH2   = h(<TH1, pkR>)
+        TH3   = h(<TH2, sigR>)
+        TH4   = h(<TH3, finR>)
+        TH5   = h(<TH4, pkJ>)
+        sigJ  = sign(<'hs initiator', TH5>, ltkJ)
+        TH6   = h(<TH5, sigJ>)
+        finJ  = mac(kdf(kI, 'finished'), TH6)
+        TH7   = h(<TH6, finJ>)
+        ak    = kdf(SS, <'app', TH7>)
+    in
+    [ JM_2(J, R, cb, SS, kI, kR, TH1, CH, SH),
+      In(senc(<pkR, sigR, finR>, kR)), !Pk(R, pkR), !Ltk(J, ltkJ), !Pk(J, pkJ) ]
+  --[ Eq(verify(sigR, <'hs responder', TH2>, pkR), true),
+      Eq(finR, mac(kdf(kR, 'finished'), TH3)),
+      JMPaired(J, R, pkR, <cb, CH, SH>),
+      JMRunning(J, pkJ, <cb, CH, SH, ak>),
+      JMKey(J, R, ak) ]->
+    [ Out(senc(<pkJ, sigJ, finJ>, kI)) ]
+
+// The inviter's user compares: the key received must be the one device J's screen shows.
+rule VM_2_Finished:
+    let TH5 = h(<TH4, pkJ>)
+        TH6 = h(<TH5, sigJ>)
+        TH7 = h(<TH6, finJ>)
+        ak  = kdf(SS, <'app', TH7>)
+    in
+    [ VM_1(R, cb, SS, kI, TH4, CH, SH), In(senc(<pkJ, sigJ, finJ>, kI)), !Pk($J, pkJ) ]
+  --[ Eq(verify(sigJ, <'hs initiator', TH5>, pkJ), true),
+      Eq(finJ, mac(kdf(kI, 'finished'), TH6)),
+      VMPaired(R, $J, pkJ, <cb, CH, SH, ak>) ]->
+    [ ]
+
 /* ================================ Lemmas ================================ */
 
 lemma executable_session:
@@ -338,6 +423,37 @@ lemma pairing_inviter_agreement:
 // Pairing key secrecy (K_sig_0 and the pairing session derive from it).
 lemma pairing_key_secret:
   "All J R ak iid #i. JKey(J, R, ak, iid) @ #i
+       & not (Ex #r. RevealLtk(R) @ #r & #r < #i)
+       & not (Ex E #r. RevealKem(E) @ #r)
+     ==> not (Ex #k. K(ak) @ #k)"
+
+/* ------------------ Pairing by address (fingerprints compared) ------------------ */
+
+lemma executable_pairing_manual:
+  exists-trace
+  "Ex J R pkR pkJ t t2 #i #j.
+       JMPaired(J, R, pkR, t) @ #i & VMPaired(R, J, pkJ, t2) @ #j
+     & not (Ex A #r. RevealLtk(A) @ #r)"
+
+// Joiner's view: the device it pairs with is the one whose screen its user compared, and that
+// device ran this exact handshake, unless its identity key leaked first.
+lemma pairing_manual_joiner_agreement:
+  "All J R pkR t #i. JMPaired(J, R, pkR, t) @ #i ==>
+       (Ex #j. VMRunning(R, t) @ #j & #j < #i)
+     | (Ex #r. RevealLtk(R) @ #r & #r < #i)"
+
+// Inviter's view: the key it is about to trust belongs to the device whose screen its user
+// compared, which ran this exact handshake, unless that device's identity key leaked first.
+// Unlike an invitation, nothing else protects this side: there is no PairProof.
+lemma pairing_manual_inviter_agreement:
+  "All R J pkJ t #i. VMPaired(R, J, pkJ, t) @ #i ==>
+       (Ex #j. JMRunning(J, pkJ, t) @ #j & #j < #i)
+     | (Ex #r. RevealLtk(J) @ #r & #r < #i)"
+
+// The pairing session key stays secret unless the inviter's identity key leaked first or an
+// ML-KEM key leaked (as for invitation pairing).
+lemma pairing_manual_key_secret:
+  "All J R ak #i. JMKey(J, R, ak) @ #i
        & not (Ex #r. RevealLtk(R) @ #r & #r < #i)
        & not (Ex E #r. RevealKem(E) @ #r)
      ==> not (Ex #k. K(ak) @ #k)"

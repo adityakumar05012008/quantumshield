@@ -170,6 +170,12 @@ enum Outcome {
     Dropped(TransferSummary, String),
 }
 
+/// Decodes saved state without touching any file (fuzz targets): how many sending, receiving
+/// and finished transfers it holds.
+pub(crate) fn decoded_counts(bytes: &[u8]) -> Option<(usize, usize, usize)> {
+    decode(bytes).ok().map(|s| (s.sends.len(), s.recvs.len(), s.finished.len()))
+}
+
 fn decode(bytes: &[u8]) -> Result<Saved, WireError> {
     let mut r = Reader::new(bytes);
     if r.u16()? != VERSION {

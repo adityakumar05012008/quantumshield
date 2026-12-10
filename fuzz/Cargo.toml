@@ -58,3 +58,10 @@ path = "fuzz_targets/network.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "storage"
+path = "fuzz_targets/storage.rs"
+test = false
+doc = false
+bench = false

@@ -260,3 +260,39 @@ pub fn network() -> Vec<Vec<u8>> {
         tagged(2, format!("quic://[fe80::1]:47801,169.254.10.2:5000/{fp}").into_bytes()),
     ]
 }
+
+/// Files on disk: genuine ones made with the fuzz key, plus cut and damaged copies.
+pub fn storage() -> Vec<Vec<u8>> {
+    use qs_identity::fuzzing as idf;
+    use qs_wire::{Prefix, Writer};
+    let with = |sel: u8, b: &[u8]| [vec![sel], b.to_vec()].concat();
+    let log = idf::security_log_file(&qs_fuzz::LOG_MESSAGES);
+    let mut out = vec![with(0, &log), with(0, &log[..log.len() - 5]), with(0, &log[..100])];
+    for (t, n, p) in qs_fuzz::TABLE_CONTENTS {
+        out.push(with(1, &idf::seal(t, n, p)));
+    }
+    out.push(with(2, &qs_core::fuzzing::pending_seed()));
+    out.push(with(3, &qs_core::fuzzing::history_seed()));
+    // Saved state of one engine: a transfer being sent, one being received, one finished.
+    let offer = transfer_manifest();
+    let mut w = Writer::new();
+    w.u16(1).u32(1);
+    w.vec(Prefix::U32, &offer).unwrap();
+    w.fixed(&[3; 32]).u32(1);
+    w.vec(Prefix::U16, b"/Users/me/photos/a.txt").unwrap();
+    w.vec(Prefix::U32, &[1, 2, 3]).unwrap();
+    w.u32(1);
+    w.vec(Prefix::U32, &offer).unwrap();
+    w.fixed(&[4; 32]);
+    w.vec(Prefix::U16, b"/Users/me/Downloads/QuantumShield").unwrap();
+    w.u32(2);
+    for (done, saved_as) in [(1u8, &b""[..]), (0, b"photos/a.txt")] {
+        w.u8(done);
+        w.vec(Prefix::U16, saved_as).unwrap();
+        w.vec(Prefix::U32, &[]).unwrap();
+        w.vec(Prefix::U32, &[]).unwrap();
+    }
+    w.u32(1).fixed(&[5; 32]).u8(0).u64(1_765_000_000_000);
+    out.push(with(4, &w.into_bytes()));
+    out
+}

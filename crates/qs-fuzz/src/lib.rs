@@ -11,6 +11,7 @@
 //! | [`session`] | operation script | honest operations only ⇒ `feed` never fails and messages arrive in order |
 //! | [`transfer`] | selector byte + encoding | transfer messages decode canonically; an accepted path never leaves the destination |
 //! | [`network`] | selector byte + input | signaling plaintexts decode canonically; an envelope that opens re-seals to the same plaintext; invitation addresses round-trip and are listenable |
+//! | [`storage`] | selector byte + file bytes | files on disk: a changed security log never verifies as anything but what was written; a sealed table opens only as the table and contents it was sealed with; `pending.db` and `history.db` plaintexts decode canonically; saved transfer state decodes without panicking or touching files |
 //!
 //! The same functions run under libFuzzer (`fuzz/`, nightly + cargo-fuzz) and under the stable
 //! mutation runner in `tests/`.
@@ -582,5 +583,79 @@ pub fn network(data: &[u8]) {
                 assert_eq!(InviteAddress::parse(&a.to_url()).as_ref(), Some(&a), "invite address does not round-trip");
             }
         }
+    }
+}
+
+// ----------------------------------------------------------------------------------------------
+// storage
+// ----------------------------------------------------------------------------------------------
+
+/// Number of inputs [`storage`] selects among.
+pub const STORAGE_SELECTOR_COUNT: u8 = 5;
+
+/// What every genuine security log made for fuzzing holds: entry `n` (from 1) is
+/// `LOG_MESSAGES[n - 1]`, recorded at `n * 1000` ms
+/// ([`qs_identity::fuzzing::security_log_file`]).
+pub const LOG_MESSAGES: [&str; 4] = [
+    "Paired with \"Travel laptop\" (fingerprints compared).",
+    "Refused a connection from 192.0.2.7: it is not from a paired device.",
+    "Invitation created; it expires in 10 minutes.",
+    "Locked automatically after 30 minutes without use.",
+];
+
+/// Every table file made for fuzzing: (table, seal count, plaintext)
+/// ([`qs_identity::fuzzing::seal`]).
+pub const TABLE_CONTENTS: [(usize, u64, &[u8]); 4] =
+    [(0, 1, b"trust store"), (1, 7, b"history"), (2, 2, b""), (3, 40, b"head: seq and tag")];
+
+/// `data[0] % STORAGE_SELECTOR_COUNT` picks what the rest is: a security log file, a sealed
+/// table file, `pending.db`'s plaintext, `history.db`'s plaintext, or one device's saved
+/// transfer state. Files on disk can be changed by anything running as the user; these checks
+/// say such changes are detected or refused, never misread.
+pub fn storage(data: &[u8]) {
+    let Some((&sel, input)) = data.split_first() else { return };
+    match sel % STORAGE_SELECTOR_COUNT {
+        0 => {
+            let (entries, problem) = qs_identity::fuzzing::security_log(input);
+            for e in &entries {
+                let genuine =
+                    usize::try_from(e.seq).ok().and_then(|s| s.checked_sub(1)).and_then(|i| LOG_MESSAGES.get(i));
+                assert!(
+                    genuine.is_some_and(|m| *m == e.message) && e.time_ms == e.seq.saturating_mul(1000),
+                    "a changed security log verified as something not written: {e:?}"
+                );
+            }
+            assert_eq!(
+                qs_identity::fuzzing::security_log(input),
+                (entries, problem),
+                "verification is not deterministic"
+            );
+        }
+        1 => {
+            let opened: Vec<_> = (0..qs_identity::fuzzing::TABLES.len())
+                .filter_map(|i| qs_identity::fuzzing::open(i, input).map(|o| (i, o)))
+                .collect();
+            assert!(opened.len() <= 1, "one file opened as two different tables");
+            for (i, (seals, pt)) in opened {
+                assert!(
+                    TABLE_CONTENTS.iter().any(|&(t, n, p)| t == i && n == seals && p == pt.as_slice()),
+                    "a changed table file opened: table {i}, seal {seals}"
+                );
+            }
+        }
+        2 if !input.is_empty() => {
+            if let Some(again) = qs_core::fuzzing::pending(input) {
+                assert_eq!(again, input, "pending.db plaintext not canonical");
+            }
+        }
+        3 if !input.is_empty() => {
+            if let Some(again) = qs_core::fuzzing::history(input) {
+                assert_eq!(again, input, "history.db plaintext not canonical");
+            }
+        }
+        4 => {
+            let _ = qs_transfer::fuzzing::saved_engine_state(input);
+        }
+        _ => {}
     }
 }

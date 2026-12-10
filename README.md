@@ -13,7 +13,7 @@ A post-quantum, end-to-end encrypted, peer-to-peer file-sharing application for 
 >
 > See [Known limitations](docs/known-limitations.md).
 >
-> **Assurance so far is internal only:** tests, fuzzing (which found and fixed one rekey bug), and a symbolic Tamarin model of the handshake. None of this is an audit or a computational proof.
+> **Assurance so far is internal only:** tests, fuzzing (which found two bugs, both fixed: one in rekeying, one in reading the transfer-history file), and a symbolic Tamarin model of the handshake. None of this is an audit or a computational proof.
 
 ## Design in one paragraph
 

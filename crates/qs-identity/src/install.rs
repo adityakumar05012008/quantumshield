@@ -40,9 +40,9 @@ use zeroize::Zeroizing;
 
 const IDENTITY_DOMAIN: &str = "qs1 identity file";
 const DSK_DOMAIN: &str = "qs1 dsk file";
-const TRUST_DOMAIN: &str = "qs1 trust store";
-const HISTORY_DOMAIN: &str = "qs1 history";
-const PENDING_DOMAIN: &str = "qs1 pending transfers";
+pub(crate) const TRUST_DOMAIN: &str = "qs1 trust store";
+pub(crate) const HISTORY_DOMAIN: &str = "qs1 history";
+pub(crate) const PENDING_DOMAIN: &str = "qs1 pending transfers";
 const TABLE_VERSION: u16 = 1;
 const DSK_LEN: usize = 32;
 /// OS keystore service name.
@@ -83,7 +83,7 @@ pub struct Install {
     log_keys: Option<LogKeys>,
 }
 
-fn log_keys(dsk: &[u8]) -> Result<LogKeys, IdentityError> {
+pub(crate) fn log_keys(dsk: &[u8]) -> Result<LogKeys, IdentityError> {
     let prk = Prk::extract(&[0u8; 48], dsk);
     let mac = prk.expand_label_secret("log mac", b"")?;
     Ok(LogKeys { prk, mac, head: table_key(dsk, "security log head")? })
@@ -164,8 +164,17 @@ pub(crate) fn read_table(
     domain: &str,
     device_id: &DeviceId,
 ) -> Result<(u64, Zeroizing<Vec<u8>>), IdentityError> {
-    let bytes = read_bounded(path)?;
-    let mut r = Reader::new(&bytes);
+    open_table(&read_bounded(path)?, key, domain, device_id)
+}
+
+/// Opens the bytes of a `TableFile`: its seal count and plaintext.
+pub(crate) fn open_table(
+    bytes: &[u8],
+    key: &StorageKey,
+    domain: &str,
+    device_id: &DeviceId,
+) -> Result<(u64, Zeroizing<Vec<u8>>), IdentityError> {
+    let mut r = Reader::new(bytes);
     if r.u16()? != TABLE_VERSION {
         return Err(IdentityError::Corrupt);
     }
@@ -187,11 +196,22 @@ pub(crate) fn write_table(
     pt: &[u8],
 ) -> Result<u64, IdentityError> {
     let seals = seals.checked_add(1).filter(|n| *n < MAX_STORAGE_SEALS).ok_or(IdentityError::KeyRotationRequired)?;
+    write_private(path, &seal_table(key, domain, device_id, seals, pt)?)?;
+    Ok(seals)
+}
+
+/// The bytes of a `TableFile` holding `pt` as seal number `seals`.
+pub(crate) fn seal_table(
+    key: &StorageKey,
+    domain: &str,
+    device_id: &DeviceId,
+    seals: u64,
+    pt: &[u8],
+) -> Result<Vec<u8>, IdentityError> {
     let sealed = key.seal(&table_aad(domain, device_id, seals), pt)?;
     let mut w = Writer::with_capacity(sealed.len() + 14);
     w.u16(TABLE_VERSION).u64(seals).vec(Prefix::U32, &sealed).map_err(|_: WireError| IdentityError::Corrupt)?;
-    write_private(path, &w.into_bytes())?;
-    Ok(seals)
+    Ok(w.into_bytes())
 }
 
 fn hex_account() -> Result<String, IdentityError> {

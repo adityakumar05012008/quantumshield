@@ -14,7 +14,7 @@ This list is meant to be complete and plain. If something is not here and you th
   - All evidence so far is internal: known-answer, differential, property, adversarial and end-to-end tests, fuzzing, and a symbolic Tamarin model of the handshake.
   - Internal testing is not an audit.
 * **The formal model is symbolic.**
-  - Tamarin verifies agreement and hybrid key secrecy for QSH session mode and invitation pairing under perfect-cryptography assumptions.
+  - Tamarin verifies agreement and hybrid key secrecy for QSH session mode, invitation pairing and pairing by address, under perfect-cryptography assumptions.
   - It says nothing about implementation bugs, side channels or computational security.
   - Rekeying, transfers and the network layer are not modelled.
 * **Not "quantum-proof".** The design uses NIST's post-quantum standards (ML-KEM, ML-DSA) in hybrid with X25519, so an attacker must break both. That is the claim, and the only one.
@@ -38,7 +38,7 @@ This list is meant to be complete and plain. If something is not here and you th
 * **Firewalls.** The app listens on UDP port 47801 (QUIC) and 47802 (presence). A host firewall may need to allow them. On Windows, the system asks the first time.
 * **Pairing needs both devices at once.** An invitation is valid for 10 minutes, single use, and closes after 3 failed attempts.
 * **Pairing by address relies on you.** Without an invitation nothing secret is exchanged, so the fingerprint comparison is the only protection against another device on the network answering in place of yours. Pairing by address works on a local network only; the short lookup code of the design needs the rendezvous server, which is not built.
-* **The formal model covers invitation pairing only.** Pairing by address (`pairing_manual`) is tested but not modelled in Tamarin.
+* **The model of pairing by address assumes you compared.** Tamarin verifies pairing by address only on the assumption that both people really compared every group of the fingerprint. With that comparison left out, it finds an attack on both devices (`formal/README.md`).
 
 ## 3. Transfers
 
