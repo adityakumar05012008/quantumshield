@@ -9,5 +9,5 @@
 /* Deep space behind the galaxy, the same in light and dark appearance. */
 .space {
   background:
-    radial-gradient(ellipse 70% 90% at var(--core-x, 50%) var(--core-y, 50%), #1b1233 0%, #0d0f22 48%, #06070f 100%);
+    radial-gradient(ellipse 70% 90% at var(--core-x, 50%) var(--core-y, 50%), #15133a 0%, #0a0a1c 48%, #040409 100%);
 }

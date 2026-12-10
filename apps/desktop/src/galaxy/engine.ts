@@ -35,8 +35,8 @@ export interface GalaxyOptions {
   starDensity: number;
 }
 
-/** Violet, purple, electric blue and cyan, with pink in the core; kept soft rather than neon. */
-export const DEFAULT_PALETTE = ["#fff6fb", "#f4b8dd", "#d59cf0", "#a184f2", "#7b7ff0", "#5b97f2", "#57c9e6"];
+/** Core to rim: white, lavender, violet and indigo (the Midnight theme), with a cool blue edge; soft rather than neon. */
+export const DEFAULT_PALETTE = ["#f7f6ff", "#d9d4ff", "#b5abfa", "#9389f2", "#7770ea", "#6260e2", "#6f8df0"];
 
 export const DEFAULT_GALAXY: GalaxyOptions = {
   particleCount: 5000,
@@ -357,7 +357,7 @@ export class GalaxyEngine {
         h = gauss(rand) * 0.03;
         tone = 0.2 + r * 0.8;
       }
-      // A few pink star-forming knots along the arms.
+      // A few bright lavender star-forming knots along the arms.
       if (kind >= 0.12 && kind < 0.88 && rand() < 0.07) tone = 0.18 + rand() * 0.08;
       const bucket = Math.max(0, Math.min(BUCKETS - 1, Math.round(tone * (BUCKETS - 1))));
       const glow = rand() < (kind < 0.12 ? 0.06 : 0.045);
