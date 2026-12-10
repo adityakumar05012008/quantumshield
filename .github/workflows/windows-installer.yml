@@ -1,12 +1,14 @@
 # Builds the Windows installers of the desktop app and keeps them, with their SHA-256 sums, as a
 # download on the run's page for 14 days (Actions → "windows installer" → the run → Artifacts).
-# These are unsigned development builds, not a release: nothing is published. In a public
-# repository, anyone signed in to GitHub can download a run's artifacts.
+# In a public repository, anyone signed in to GitHub can download a run's artifacts.
+# Pushing a tag starting with "v" also publishes them as a GitHub pre-release (public, no sign-in
+# needed), marked as an unsigned, unaudited development build. Only that last job can write.
 # Actions are pinned to full commit SHAs, as in ci.yml (scripts/check-policy.sh enforces it).
 name: windows installer
 
 on:
   push:
+    tags: ["v*"] # path filters do not apply to tags: a tag always builds and publishes
     branches: [main, stage7]
     paths:
       - apps/desktop/**
@@ -69,3 +71,38 @@ jobs:
           path: apps/desktop/installers/
           retention-days: 14
           if-no-files-found: error
+
+  release:
+    name: publish the pre-release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: QuantumShield-windows-x64
+          path: installers
+      - name: Create the GitHub pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cat > notes.md <<'NOTES'
+          **Development build. Not audited, not signed.** Install it only if you trust this repository.
+
+          ## Install on Windows 10 or 11
+          1. Download the file ending in `_x64-setup.exe` below and open it.
+          2. Windows says "Windows protected your PC" because the installer is not signed. Choose **More info**, then **Run anyway**.
+          3. When Windows Firewall asks, allow QuantumShield on **Private networks**, so your other devices can reach this one.
+          4. Choose a passphrase, then pair your other device under **Devices → Add a device**.
+
+          The `.msi` is the same app as a Windows Installer package, for those who prefer it.
+
+          **Optional check:** in PowerShell, `Get-FileHash` on the installer must give the value listed for it in `SHA256SUMS.txt` (upper and lower case do not matter).
+
+          On Windows, closing the window quits the app: other devices can reach this one only while it is open. See `docs/known-limitations.md` and `SECURITY.md`.
+          NOTES
+          gh release create "$TAG" installers/* --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "QuantumShield $TAG (Windows, development build)" --notes-file notes.md
