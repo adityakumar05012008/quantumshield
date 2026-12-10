@@ -57,14 +57,15 @@ Every incoming connection is decided on before its TLS handshake starts, from it
 | Connections handled at once | 128 | Retry if the address is unproven, otherwise refuse |
 | At once from one IP address | 8 | Retry if unproven, otherwise refuse |
 | New connections per address | burst 20, then 60 a minute | Retry if unproven, otherwise refuse |
-| Unproven addresses while busy | above 16 active | Stateless Retry (RFC 9000 §8.1.2) |
+| Unproven addresses | always (from 0 active) | Stateless Retry (RFC 9000 §8.1.2) before any other decision |
 
 * A refusal is a QUIC `CONNECTION_REFUSED` sent without any handshake work. A Retry costs one small packet and no state.
-* Addresses are proven by Retry before they can be refused for rate, so a forged source address cannot use up a real device's allowance.
+* Every address is proven by Retry before it gets a slot or uses any of its allowance, so a forged source address cannot take a real device's slots or allowance. This costs a new connection one extra round trip. Until 2026-12-11 the Retry was asked only above 16 active connections, which let forged packets hold a device's 8 slots (QS-VR-024).
 * QUIC's anti-amplification limit (at most three times the bytes received before the address is validated, RFC 9000 §8) is enforced by quinn.
-* The rate table holds at most 4096 addresses.
+* The rate table holds at most 4096 addresses. When it is full it is swept for idle entries at most every 100 ms, so new addresses cannot make every decision a sweep (QS-VR-024).
 * Refusals are summed up in the security log at most once a minute, never one entry each.
 * Tested with a bounded local flood: 64 simultaneous connections from one address against limits of 4 per address. 4 were admitted and the rest were turned away within 25 ms. The device then paired and transferred normally (`a_connection_flood_from_one_address_is_capped_and_the_device_keeps_working`).
+* Load tests run in every CI run (`crates/qs-core/tests/load.rs`): a flood of discovery beacons, a sustained connection flood, and connections from many addresses at once, against a real device on loopback. Results: [load test record](test-reports/load-tests.md).
 * **Not covered:** an attacker who saturates your network link, or many real addresses each staying under the per-address limit, can still make connections fail. A peer-to-peer app cannot prevent that by itself.
 
 **Channel binding.** `CB = TLS-Exporter("EXPORTER-QuantumShield-v1", "", 48)` is QSH transcript element 0 on both sides (DOC-03 §3). An attacker who terminates QUIC towards each side has two different TLS sessions and therefore two different `CB` values, so the QSH transcripts differ and the handshake fails.

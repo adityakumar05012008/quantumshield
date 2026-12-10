@@ -59,6 +59,13 @@ jobs:
         run: cargo test --release -p qs-fuzz --test stable_runner
         env:
           QS_FUZZ_ITERS: "20000"
+      # Floods against a real device on loopback (QS-VR-001, QS-VR-024), with its CPU time and
+      # memory in the log. The many-sender test needs loopback addresses beyond 127.0.0.1, which
+      # the macOS runner does not have, so it runs on Linux and Windows only.
+      - name: Load tests (20-second floods)
+        run: cargo test --release -p qs-core --test load -- --ignored --nocapture --test-threads=1
+        env:
+          QS_LOAD_SECS: "20"
 
   desktop:
     name: desktop app (macOS)

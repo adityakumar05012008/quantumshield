@@ -125,7 +125,7 @@ None of the CI changes has run on GitHub yet, because nothing was pushed. That c
 
 - **Linux and Windows.** No local runs. CI passed there later (§9).
 - **Long fuzzing.** None of at least 24 hours.
-- **Load beyond the bounded flood.** No sustained or multi-sender load, network throughput or recovery test.
+- **Load beyond the bounded flood.** No sustained or multi-sender load, network throughput or recovery test. Sustained and multi-sender floods on loopback were added on 2026-12-11 ([load tests](load-tests.md)); network throughput and recovery are still not tested.
 - **The real keychain.** The OS keychain is not used (QS-VR-008), and tests do not touch it.
 - **Signed or reproducible builds.** None exist (QS-VR-012).
 - **External review.** None of any kind (QS-VR-011).
