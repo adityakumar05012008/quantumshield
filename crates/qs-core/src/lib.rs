@@ -43,8 +43,11 @@ pub struct Config {
     pub advertise: Vec<IpAddr>,
     /// Argon2id at the floor parameters (64 MiB) instead of the default, for small machines.
     pub low_memory_kdf: bool,
-    /// Limits on incoming connections (QS-DOC-05 §3.5).
+    /// Limits on incoming connections (QS-DOC-05 §2.1).
     pub admission: qs_net::admission::Limits,
+    /// Free space to leave on the disk a transfer is saved to. Accepting needs the rest of the
+    /// transfer plus this much; a transfer still running stops when less than half is left.
+    pub keep_free_bytes: u64,
 }
 
 impl Config {
@@ -61,6 +64,7 @@ impl Config {
             advertise: Vec::new(),
             low_memory_kdf: false,
             admission: qs_net::admission::Limits::default(),
+            keep_free_bytes: 256 << 20,
         }
     }
 }

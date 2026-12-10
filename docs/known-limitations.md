@@ -48,7 +48,7 @@ This list is meant to be complete and plain. If something is not here and you th
 * **Large transfers.**
   - At most 100 000 entries per transfer.
   - Hashing happens before sending, so a very large selection takes a while to prepare.
-  - The receiver does not check free disk space before accepting. A full disk stops the transfer with an error, and the partial data is removed.
+  - Free space is checked when you accept and every 5 seconds while receiving. The check counts only this transfer: several large transfers accepted together can each pass alone and still not all fit. The one that runs out stops cleanly and its partial data is removed.
 * **Symbolic links and special files are skipped**, and the sender is told which ones.
 * **File metadata.** Received files get their names and contents only. The sender's modification time is carried in the signed manifest but not applied. Permissions, owners, extended attributes and resource forks are not carried. On macOS, received files get the "downloaded from the internet" quarantine marking.
 

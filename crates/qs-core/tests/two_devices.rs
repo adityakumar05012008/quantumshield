@@ -682,3 +682,29 @@ where
     }
     out
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn accepting_needs_room_on_the_disk() {
+    let d = Dir::new("space");
+    let a = device(&d.0, "a", "Alice").await;
+    let mut c = cfg(&d.0, "b");
+    // More than any disk has: accepting must be refused, whatever the free space.
+    c.keep_free_bytes = u64::MAX / 2;
+    let b = Core::create(c, "Bob", Zeroizing::new(PASS.to_owned()), false).await.unwrap();
+    pair(&a, &b).await;
+    let f = d.0.join("needs-room.txt");
+    std::fs::write(&f, b"x").unwrap();
+    let mut eb = b.subscribe();
+    let id = a.send(&b.me().device_id, vec![f], String::new()).await.unwrap();
+    wait_for(&mut eb, "offer", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::AwaitingDecision => Some(()),
+        _ => None,
+    })
+    .await;
+    let err = b.accept(&id, None).unwrap_err().to_string();
+    assert!(err.contains("Not enough free space"), "{err}");
+    assert!(b.transfers().iter().any(|t| t.id == id && t.state == TransferState::AwaitingDecision), "still open");
+    b.decline(&id).unwrap();
+    a.shutdown().await;
+    b.shutdown().await;
+}

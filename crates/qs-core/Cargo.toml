@@ -18,6 +18,8 @@ tokio.workspace = true
 quinn.workspace = true
 serde = { version = "1", features = ["derive"] }
 if-addrs = "0.13"
+# Free space on the destination volume (safe wrapper over statvfs / GetDiskFreeSpaceExW).
+fs4 = { version = "1", default-features = false, features = ["sync"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

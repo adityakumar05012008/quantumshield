@@ -113,7 +113,9 @@ The receiver checks, in this order, and declines with `bad_offer` (or the more s
 5. `created_at ≤ now + 5 min` and `now < expires_at ≤ created_at + 30 days`.
 6. `chunk_size` is allowed (§2). For each entry: `entry_index` equals its position; type 1 or 2; a directory has `size == 0`, `chunk_count == 0` and all-zero hashes; a file has `chunk_count == max(1, ⌈size / chunk_size⌉)`.
 7. Every `rel_path` passes path validation (DOC-03 §11.6 step 2, §5 below). No path is a prefix-directory clash with a file (`a` as a file and `a/b` both present).
-8. Limits: at most 100 000 entries, total size at most the receiver's limit (default 1 TiB) and its free space plus a margin.
+8. Limits: at most 100 000 entries, total size at most the receiver's limit (default 1 TiB).
+
+Free space is checked when the user accepts, because that is when the destination folder is chosen. Accepting needs the rest of the transfer plus a reserve (default 256 MiB, `Config::keep_free_bytes`) free on that volume, or the app says how much is missing and the offer stays open. While the transfer runs, the free space is checked every 5 seconds: below half the reserve, the receiver stops it with `too_large` and removes the partial files, so other programs filling the disk cannot make QuantumShield fill it completely. A write that fails because the disk is full also ends the transfer with `too_large` ("the disk is full"). If the free space cannot be read (an unusual file system), accepting proceeds and only the last of these applies.
 
 Only then does the user see the offer: sender's name and fingerprint, file names, sizes, total, and the note.
 

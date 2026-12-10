@@ -494,6 +494,14 @@ impl Engine {
         self.abort(transfer_id, Reason::Cancelled, "cancelled on this device", true);
     }
 
+    /// Stops a transfer being received because its disk is (nearly) full. The sender is told
+    /// `too large`; the partial files are removed.
+    pub fn stop_for_space(&mut self, transfer_id: &[u8; 32], detail: &str) {
+        if self.receiving.contains_key(transfer_id) {
+            self.abort(transfer_id, Reason::TooLarge, detail, true);
+        }
+    }
+
     fn abort(&mut self, id: &[u8; 32], reason: Reason, detail: &str, tell_peer: bool) {
         let mut found = None;
         if let Some(s) = self.sending.remove(id) {
@@ -805,6 +813,9 @@ impl Engine {
                 if r.failures >= MAX_CHUNK_FAILURES {
                     self.abort(&id, Reason::Integrity, why, true);
                 }
+            }
+            Err(ChunkFailure::Io(TransferError::Io(_, e))) if e.kind() == std::io::ErrorKind::StorageFull => {
+                self.abort(&id, Reason::TooLarge, "the disk is full", true);
             }
             Err(ChunkFailure::Io(e)) => self.abort(&id, Reason::Internal, &e.to_string(), true),
         }

@@ -444,6 +444,61 @@ pub(crate) fn human_bytes(n: u64) -> String {
     if u == 0 { format!("{n} B") } else { format!("{v:.1} {}", UNITS[u]) }
 }
 
+/// Sizes for messages: "512 KB", "3.4 GB".
+fn size_text(n: u64) -> String {
+    const UNITS: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];
+    let mut v = n as f64;
+    let mut u = 0;
+    while v >= 1000.0 && u + 1 < UNITS.len() {
+        v /= 1000.0;
+        u += 1;
+    }
+    if u == 0 { format!("{n} bytes") } else { format!("{v:.1} {}", UNITS[u]) }
+}
+
+/// Whether `free` bytes are enough to receive `needed` more while keeping `keep` free.
+pub(crate) fn space_problem(free: u64, needed: u64, keep: u64) -> Option<String> {
+    (free < needed.saturating_add(keep)).then(|| {
+        format!(
+            "the transfer needs {} more, and {} is free (QuantumShield leaves {} free for the system).",
+            size_text(needed),
+            size_text(free),
+            size_text(keep)
+        )
+    })
+}
+
+/// Whether a transfer being received should stop because the disk is nearly full.
+pub(crate) fn space_low(free: u64, keep: u64) -> bool {
+    free < keep / 2
+}
+
+/// Stops transfers being received onto a disk that is nearly full (other programs may have
+/// filled it since the transfer was accepted).
+fn guard_free_space(inner: &Arc<Inner>) {
+    let running: Vec<([u8; 32], String, String)> = lock(&inner.transfers)
+        .iter()
+        .filter(|(_, (t, _))| t.direction == "receive" && t.state == TransferState::Running)
+        .filter_map(|(id, (t, _))| Some((*id, t.peer.clone(), t.dest.clone()?)))
+        .collect();
+    let keep = inner.cfg.keep_free_bytes;
+    let mut checked: HashMap<String, bool> = HashMap::new();
+    for (id, peer, dest) in running {
+        let low = *checked
+            .entry(dest.clone())
+            .or_insert_with(|| fs4::available_space(&dest).is_ok_and(|free| space_low(free, keep)));
+        if !low {
+            continue;
+        }
+        let Some(peer) = hex_decode(&peer).and_then(|v| <DeviceId>::try_from(v).ok()) else { continue };
+        let Some(shared) = lock(&inner.peers).get(&peer).map(|s| s.shared.clone()) else { continue };
+        let detail = format!("stopped: less than {} free on the disk", size_text(keep / 2));
+        lock(&shared.engine).stop_for_space(&id, &detail);
+        inner.log("warning", format!("A transfer into {dest} was {detail}."));
+        inner.after_engine_call(&peer);
+    }
+}
+
 pub(crate) fn platform_name(p: Platform) -> &'static str {
     match p {
         Platform::MacOs => "macOS",
@@ -1089,6 +1144,14 @@ impl Core {
         let (tid, peer) = self.transfer(transfer_id)?;
         let dest = dest.unwrap_or_else(|| self.inner.cfg.download_dir.clone());
         std::fs::create_dir_all(&dest).map_err(|e| CoreError::new(format!("Cannot use {}: {e}", dest.display())))?;
+        let remaining =
+            lock(&self.inner.transfers).get(&tid).map_or(0, |(t, _)| t.total_bytes.saturating_sub(t.done_bytes));
+        // If the free space cannot be read, accept: a full disk still stops the transfer cleanly.
+        if let Ok(free) = fs4::available_space(&dest)
+            && let Some(problem) = space_problem(free, remaining, self.inner.cfg.keep_free_bytes)
+        {
+            return Err(CoreError::new(format!("Not enough free space in {}: {problem}", dest.display())));
+        }
         let shared = self.engine(&peer)?;
         lock(&shared.engine).accept(&tid, &dest).map_err(|e| CoreError::new(e.to_string()))?;
         let d = dest.display().to_string();
@@ -1417,6 +1480,7 @@ async fn housekeeping(inner: Arc<Inner>) {
         }
         let i = inner.clone();
         let _ = tokio::task::spawn_blocking(move || i.flush_seclog(false)).await;
+        guard_free_space(&inner);
         for id in retry {
             crate::session::ensure_session(inner.clone(), id);
         }
@@ -1489,4 +1553,22 @@ fn remove_stale_quarantine(download: &Path, keep: &std::collections::HashSet<Str
     }
     let _ = std::fs::remove_dir(&q);
     n
+}
+
+#[cfg(test)]
+mod space_tests {
+    use super::*;
+
+    #[test]
+    fn space_rules() {
+        let mib = 1 << 20;
+        assert!(space_problem(1000 * mib, 500 * mib, 256 * mib).is_none());
+        let p = space_problem(600 * mib, 500 * mib, 256 * mib).unwrap();
+        assert!(p.contains("524.3 MB more") && p.contains("629.1 MB is free"), "{p}");
+        assert!(space_problem(u64::MAX - 1, u64::MAX, 1).is_some(), "saturates instead of overflowing");
+        assert!(!space_low(200 * mib, 256 * mib));
+        assert!(space_low(100 * mib, 256 * mib));
+        assert_eq!(size_text(999), "999 bytes");
+        assert_eq!(size_text(1_500_000), "1.5 MB");
+    }
 }
