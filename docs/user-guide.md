@@ -38,7 +38,11 @@ The result is in `apps/desktop/src-tauri/target/release/bundle/`:
 - Linux: `.deb`, `.rpm` and `.AppImage`.
 
 **macOS: opening an unsigned app.**
-1. An app you built yourself opens normally. A copy that was downloaded or sent to you is refused the first time ("cannot be verified"). Open it only if you trust whoever built it: then go to System Settings → Privacy & Security, and choose **Open Anyway** next to the QuantumShield message.
+1. An app you built yourself opens normally. A copy that was downloaded or sent to you is refused the first time ("not opened" or "cannot be verified"): it is signed ad hoc, not with an Apple Developer ID, so Apple has not checked it. Open it only if you trust whoever built it:
+   - Check that the dmg is the one they built. Ask them for its SHA-256, run `shasum -a 256 QuantumShield_0.1.0_universal.dmg` in Terminal, and compare the two.
+   - Drag QuantumShield into Applications and open it once. macOS refuses; choose **Done**.
+   - Go to System Settings → Privacy & Security. Under Security, choose **Open Anyway** next to the QuantumShield message, and enter your Mac's password. The button stays there for about an hour after the refusal.
+   - From then on it opens normally, until you install a new copy.
 2. When QuantumShield first looks for your devices, macOS asks to let it **find devices on your local network**. Choose **Allow**: without it, QuantumShield cannot reach your other computers.
 
 ### 1.3 Build the command-line client

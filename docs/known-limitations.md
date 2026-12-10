@@ -19,7 +19,7 @@ This list is meant to be complete and plain. If something is not here and you th
   - Rekeying, transfers and the network layer are not modelled.
 * **Not "quantum-proof".** The design uses NIST's post-quantum standards (ML-KEM, ML-DSA) in hybrid with X25519, so an attacker must break both. That is the claim, and the only one.
 * **Unsigned builds.**
-  - Release binaries are not code-signed or notarized (QS-DOC-04 Stage 9 needs Apple and Windows signing certificates).
+  - Release binaries are not signed with a developer certificate or notarized (QS-DOC-04 Stage 9 needs Apple and Windows signing certificates). macOS builds are signed ad hoc, which keeps the bundle intact and lets **Open Anyway** work, but proves nothing about who built it.
   - macOS Gatekeeper and Windows SmartScreen will warn. Verify what you run, for example by building from source.
 
 ## 2. Connectivity
