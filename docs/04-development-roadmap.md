@@ -127,7 +127,7 @@ quantumshield/
 | | |
 |---|---|
 | Tasks | Tauri 2 shell. Strict CSP, no remote content, per-window capabilities, minimal IPC surface (display data only). Screens: **Dashboard** (identity, connected devices, status, active transfers, activity), **Devices** (add/pair via QR or link or manual, verify fingerprint, rename, revoke, info), **Share** (drag-and-drop, browse files/folders, choose devices or groups, progress, pause/resume/cancel, incoming-transfer approval), **Security** (profile, identity and fingerprint, session info, security log, backup/recovery, key rotation), **History** (completed/failed, timestamps, file info, SHA-384, sender verification). Onboarding flow. QR rendering and **QR scanning in Rust** (camera capture + decoder in the core, so the invitation is not decoded in JS). Accessibility (keyboard, screen readers, contrast). Plain-language copy reviewed against DOC-02 §9. |
-| Tests | Component tests (Vitest + Testing Library). End-to-end (Tauri WebDriver) for pairing, send, receive, revoke and resume. IPC audit (no command returns secrets, with canary tests). UX review of pairing and approval dialogs (no default-approve). |
+| Tests | Component tests (Vitest + Testing Library). End-to-end (Tauri WebDriver) for pairing, send, receive, revoke and resume. IPC audit (no command returns secrets, with canary tests; done in Stage 7, see DOC-03 §14). UX review of pairing and approval dialogs (no default-approve). |
 | Exit criteria | A non-technical user can complete the 10-step flow in the brief (§7 below) unaided, in usability tests with at least 3 people. |
 | Size | L (6–8 engineer-weeks) |
 

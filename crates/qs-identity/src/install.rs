@@ -649,4 +649,49 @@ mod tests {
         }
         assert_eq!(std::fs::metadata(&d.0).unwrap().permissions().mode() & 0o777, 0o700);
     }
+
+    /// Canary check: after creating, using and reopening an installation, no file in it holds
+    /// the passphrase, the key-wrapping key, the identity seed or the DSK in the clear, and a
+    /// wrong passphrase is not echoed in the error.
+    #[test]
+    fn no_secret_is_stored_in_the_clear() {
+        let d = TempDir::new("canary");
+        let mut i = Install::create(&d.0, pass_source(), SigAlg::MlDsa65, fields("Mac")).unwrap();
+        i.save_history(b"history entry").unwrap();
+        drop(i);
+        let paths = Paths::new(&d.0);
+        let header_bytes = std::fs::read(&paths.header).unwrap();
+        let KwkHeader::Passphrase { salt, params } = KwkHeader::from_bytes(&header_bytes).unwrap() else {
+            panic!("passphrase header expected")
+        };
+        let kwk_bytes = kwk_from_passphrase(PASS.as_bytes(), &salt, params).unwrap();
+        let kwk = StorageKey::new(&kwk_bytes).unwrap();
+        let (_, secret) =
+            unwrap(&kwk, IDENTITY_DOMAIN, &header_bytes, &std::fs::read(&paths.identity).unwrap()).unwrap();
+        let seed = secret[2..2 + 32].to_vec();
+        let (_, dsk) = unwrap(&kwk, DSK_DOMAIN, &header_bytes, &std::fs::read(&paths.dsk).unwrap()).unwrap();
+        let wrong = "canary QSCANARYwrongpass velvet 9911";
+        let err = Install::unlock(&d.0, Unlock::Passphrase(wrong)).err().unwrap().to_string();
+        assert!(!err.contains("QSCANARY"), "{err}");
+
+        let canaries: [(&str, &[u8]); 5] = [
+            ("passphrase", PASS.as_bytes()),
+            ("wrong passphrase", wrong.as_bytes()),
+            ("KWK", kwk_bytes.as_ref()),
+            ("identity seed", &seed),
+            ("DSK", &dsk),
+        ];
+        let mut files = 0;
+        for entry in std::fs::read_dir(&d.0).unwrap() {
+            let path = entry.unwrap().path();
+            let bytes = std::fs::read(&path).unwrap();
+            files += 1;
+            for (what, c) in canaries {
+                assert!(!bytes.windows(c.len()).any(|w| w == c), "{what} found in {}", path.display());
+            }
+        }
+        assert!(files >= 5, "identity, dsk, header, trust and history were scanned");
+        // The scan itself works: the decrypted seed does contain what was looked for.
+        assert!(secret.windows(seed.len()).any(|w| w == seed.as_slice()));
+    }
 }

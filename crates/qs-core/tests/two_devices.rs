@@ -58,7 +58,8 @@ async fn wait_for<T>(rx: &mut Receiver<CoreEvent>, what: &str, mut f: impl FnMut
 }
 
 /// Pairs `a` (inviter) and `b` (joiner); both users approve after comparing fingerprints.
-async fn pair(a: &Core, b: &Core) {
+/// Returns the invitation text that was used.
+async fn pair(a: &Core, b: &Core) -> String {
     let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
     let inv = a.invite().unwrap();
     assert!(inv.text.starts_with("QS1INV:"));
@@ -91,6 +92,7 @@ async fn pair(a: &Core, b: &Core) {
         .await;
         assert!(ok, "pairing failed on {who}");
     }
+    inv.text
 }
 
 fn pattern(n: usize, seed: u8) -> Vec<u8> {
@@ -707,4 +709,106 @@ async fn accepting_needs_room_on_the_disk() {
     b.decline(&id).unwrap();
     a.shutdown().await;
     b.shutdown().await;
+}
+
+/// Every event still buffered in `rx`, formatted. Panics if any were dropped.
+fn drain(rx: &mut Receiver<CoreEvent>) -> String {
+    use tokio::sync::broadcast::error::TryRecvError;
+    let mut out = String::new();
+    loop {
+        match rx.try_recv() {
+            Ok(e) => out.push_str(&format!("{e:?}\n")),
+            Err(TryRecvError::Lagged(n)) => panic!("{n} events were dropped; the scan would be incomplete"),
+            Err(_) => return out,
+        }
+    }
+}
+
+/// Every file under `dir` whose bytes contain `needle`.
+fn files_containing(dir: &Path, needle: &[u8]) -> Vec<PathBuf> {
+    let mut hits = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if std::fs::read(&p).unwrap().windows(needle.len()).any(|w| w == needle) {
+                hits.push(p);
+            }
+        }
+    }
+    hits
+}
+
+/// Canary test (QS-DOC-03 §14). Passphrases, the invitation, a file's contents and its folder
+/// are planted in a full pair-and-send run between two devices. None of them may appear in any
+/// event, in the activity log or in anything the app gives its window, nor in the clear in
+/// either device's data folder. The activity log also names no file and no full path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn planted_secrets_never_reach_logs_events_or_the_data_folders() {
+    const PASS_A: &str = "harbor QSCANARYpassA lantern epoch 2611";
+    const PASS_B: &str = "cobalt QSCANARYpassB quorum tundra 4407";
+    const WRONG: &str = "velvet QSCANARYwrong gazebo plinth 5150";
+    const CONTENT: &str = "QSCANARYcontent-1f6e, the file's own bytes";
+    const SRC_DIR: &str = "QSCANARYsrcdir";
+    const DEST_DIR: &str = "QSCANARYdestdir";
+    const NAME: &str = "QSCANARYname-report.txt";
+    let d = Dir::new("canary");
+    let mut cb = cfg(&d.0, "b");
+    cb.download_dir = d.0.join("b").join(DEST_DIR);
+    let a = Core::create(cfg(&d.0, "a"), "Alice", Zeroizing::new(PASS_A.to_owned()), false).await.unwrap();
+    let b = Core::create(cb, "Bob", Zeroizing::new(PASS_B.to_owned()), false).await.unwrap();
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+    let invitation = pair(&a, &b).await;
+    let src = d.0.join(SRC_DIR);
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join(NAME), CONTENT).unwrap();
+    let done = transfer(&a, &b, vec![src.join(NAME)]).await;
+    assert!(done.dest.as_deref().is_some_and(|p| p.contains(DEST_DIR)), "the window is told where files went");
+
+    let events = drain(&mut ea) + &drain(&mut eb);
+    let logs = format!("{:?}\n{:?}", a.log(), b.log());
+    let window = format!(
+        "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
+        a.me(),
+        b.me(),
+        a.peers(),
+        b.peers(),
+        a.transfers(),
+        b.transfers(),
+        a.security_log().await,
+        b.security_log().await
+    );
+    assert!(events.contains("Completed") && logs.contains("Secure session"), "the scans see real output");
+    let payload = invitation.trim_start_matches("QS1INV:");
+    let secrets =
+        [("passphrase A", PASS_A), ("passphrase B", PASS_B), ("file contents", CONTENT), ("invitation", payload)];
+    for (what, c) in secrets.iter().chain(&[("source folder", SRC_DIR)]) {
+        for (place, text) in [("events", &events), ("activity log", &logs), ("window data", &window)] {
+            assert!(!text.contains(c), "{what} found in {place}");
+        }
+    }
+    for (what, c) in [("destination folder", DEST_DIR), ("file name", NAME)] {
+        assert!(!logs.contains(c), "{what} found in the activity log");
+    }
+
+    a.shutdown().await;
+    b.shutdown().await;
+    let err = Core::unlock(cfg(&d.0, "a"), Zeroizing::new(WRONG.to_owned())).await.err().unwrap().to_string();
+    assert!(!err.contains("QSCANARY"), "a wrong passphrase is not echoed: {err}");
+    for who in ["a", "b"] {
+        let data = d.0.join(who).join("data");
+        for (what, c) in secrets.iter().chain(&[
+            ("wrong passphrase", WRONG),
+            ("source folder", SRC_DIR),
+            ("destination folder", DEST_DIR),
+            ("file name", NAME),
+        ]) {
+            let hits = files_containing(&data, c.as_bytes());
+            assert!(hits.is_empty(), "{what} stored in the clear in {hits:?}");
+        }
+    }
+    // The scan works: the delivered file does contain the contents.
+    assert_eq!(files_containing(&d.0.join("b").join(DEST_DIR), CONTENT.as_bytes()).len(), 1);
 }

@@ -22,8 +22,18 @@ fn call(w: &WebviewWindow<MockRuntime>, cmd: &str, args: Value) -> Result<Value,
         headers: Default::default(),
         invoke_key: INVOKE_KEY.to_string(),
     };
-    get_ipc_response(w, req).map(|b| b.deserialize::<Value>().unwrap())
+    let r = get_ipc_response(w, req).map(|b| b.deserialize::<Value>().unwrap());
+    // Canary (QS-DOC-03 §14): no reply or error carries a passphrase back to the window.
+    let text = match &r {
+        Ok(v) | Err(v) => v.to_string(),
+    };
+    for secret in [PASS, WRONG] {
+        assert!(!text.contains(secret), "{cmd} returned a passphrase: {text}");
+    }
+    r
 }
+
+const WRONG: &str = "not the passphrase at all";
 
 #[test]
 fn commands_work_through_the_capability_and_refuse_other_windows() {
@@ -75,7 +85,7 @@ fn commands_work_through_the_capability_and_refuse_other_windows() {
     call(&main, "lock", json!({})).unwrap();
     let s = call(&main, "status", json!({})).unwrap();
     assert_eq!((s["exists"].as_bool(), s["unlocked"].as_bool()), (Some(true), Some(false)));
-    let wrong = call(&main, "unlock", json!({ "passphrase": "not the passphrase at all" }));
+    let wrong = call(&main, "unlock", json!({ "passphrase": WRONG }));
     assert!(wrong.unwrap_err().as_str().unwrap().contains("Wrong passphrase"));
     // The auto-lock setting can only be changed while unlocked.
     assert!(call(&main, "set_auto_lock", json!({ "minutes": 5 })).is_err());

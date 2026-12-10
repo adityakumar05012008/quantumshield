@@ -494,7 +494,9 @@ fn guard_free_space(inner: &Arc<Inner>) {
         let Some(shared) = lock(&inner.peers).get(&peer).map(|s| s.shared.clone()) else { continue };
         let detail = format!("stopped: less than {} free on the disk", size_text(keep / 2));
         lock(&shared.engine).stop_for_space(&id, &detail);
-        inner.log("warning", format!("A transfer into {dest} was {detail}."));
+        // The log names no full paths (DOC-03 §14); the transfer list shows the folder.
+        let folder = Path::new(&dest).file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        inner.log("warning", format!("A transfer into the folder \"{folder}\" was {detail}."));
         inner.after_engine_call(&peer);
     }
 }
@@ -1113,7 +1115,8 @@ impl Core {
             ids.push(hex(&id));
         }
         for s in skipped_all {
-            self.inner.log("warning", format!("Skipped {} (links and special files are not sent).", s.display()));
+            let name = s.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            self.inner.log("warning", format!("Skipped \"{name}\" (links and special files are not sent)."));
         }
         Ok(ids)
     }
