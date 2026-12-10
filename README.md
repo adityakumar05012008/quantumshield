@@ -4,7 +4,7 @@ A post-quantum, end-to-end encrypted, peer-to-peer file-sharing application for 
 
 > **Status: development version 0.1. Not audited. Unsigned builds.**
 >
-> Two computers on the same network can pair with an invitation and send each other files and folders. Transport is QUIC with hybrid post-quantum TLS. QSH sessions use ML-KEM-768 + X25519 and ML-DSA identities. Every file is verified against a signed manifest. This works from the **desktop app** (Tauri; built and tested on macOS) and from the `qs` command-line client. See the [user guide](docs/user-guide.md).
+> Two computers on the same network can pair (with an invitation, or by address with fingerprint comparison) and send each other files and folders. Unfinished transfers resume after a restart, and security events go to an encrypted, hash-chained log. Transport is QUIC with hybrid post-quantum TLS. QSH sessions use ML-KEM-768 + X25519 and ML-DSA identities. Every file is verified against a signed manifest. This works from the **desktop app** (Tauri; built and tested on macOS) and from the `qs` command-line client. See the [user guide](docs/user-guide.md).
 >
 > **Not yet built:**
 > - the rendezvous server and relays, so connections over the internet without a VPN;
