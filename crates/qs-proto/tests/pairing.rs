@@ -6,8 +6,8 @@ mod common;
 use common::{device, handshake, initiator_cfg, responder_cfg, std_device};
 use qs_crypto::sig::SigAlg;
 use qs_proto::{
-    Decision, InvitationPayload, InvitationSlot, LocalIdentity, Pairing, PairingStatus, Reason, Session, Stream, Suite,
-    Target, messages::HandshakeMode, pairing::PAIRING_DECISION,
+    Decision, Event, Initiator, InvitationPayload, InvitationSlot, LocalIdentity, Pairing, PairingStatus, Reason,
+    Responder, Session, Status, Stream, Suite, Target, messages::HandshakeMode, pairing::PAIRING_DECISION,
 };
 use std::sync::Arc;
 
@@ -90,6 +90,66 @@ fn invite_both_approve_yields_matching_outcomes() {
     assert_eq!(oj.peer_mailboxes, vec![[2; 32]]);
     assert_eq!(oi.peer_mailboxes, vec![[1; 32]]);
     assert!(j.is_closed() && i.is_closed(), "the pairing session closes once decided");
+}
+
+/// The joiner may decide the moment its side of the handshake completes, so its decision can
+/// reach the inviter in the same read as its last handshake message (seen on Linux, where
+/// received packets are batched). The inviter's handshake returns it as an early event, and the
+/// pairing must take it like any later message.
+#[test]
+fn a_decision_that_arrives_with_the_last_handshake_message_counts() {
+    for approves in [true, false] {
+        let (inviter, joiner) = (std_device("Inviter"), std_device("Joiner"));
+        let slot = InvitationSlot::new(*inviter.doc().device_id(), NOW).unwrap();
+        let scanned = InvitationPayload::parse(&slot.payload("").to_text().unwrap(), NOW + 30).unwrap();
+        let target = Target::PairingInvite { inviter: scanned.inviter, invitation: scanned.invitation };
+        let mut r_cfg = responder_cfg(&inviter, None);
+        r_cfg.invitation = Some(slot.for_attempt(NOW + 31).unwrap());
+        let mut i = Initiator::start(initiator_cfg(&joiner, target)).unwrap();
+        let mut r = Responder::new(r_cfg);
+
+        // Run the handshake until the joiner completes; hold back its last message.
+        let last = loop {
+            let out = i.take_output();
+            if !out.is_empty() {
+                r.feed(&out).unwrap();
+            }
+            if i.feed(&r.take_output()).unwrap() == Status::Complete {
+                break i.take_output();
+            }
+        };
+        let (si, early) = i.finish().unwrap();
+        assert!(early.is_empty());
+        let mut j = Pairing::new(si, joiner.doc()).unwrap();
+        j.decide(if approves { approve(1) } else { reject() }).unwrap();
+
+        // One read at the inviter: the last handshake message and the decision together.
+        let together = [last, j.take_output(Stream::Control)].concat();
+        assert_eq!(r.feed(&together).unwrap(), Status::Complete);
+        let (sr, early) = r.finish().unwrap();
+        assert!(
+            early.iter().any(|e| matches!(e, Event::Control { msg_type: PAIRING_DECISION, .. })),
+            "the decision arrived with the handshake: {early:?}"
+        );
+        let mut p = Pairing::new(sr, inviter.doc()).unwrap();
+        let peer_said =
+            if approves { PairingStatus::AwaitingLocalDecision } else { PairingStatus::Rejected { by_peer: true } };
+        assert_eq!(p.feed_early(early).unwrap(), peer_said);
+
+        if approves {
+            assert_eq!(p.decide(approve(2)).unwrap(), PairingStatus::Approved);
+            assert_eq!(pump(&mut j, &mut p).unwrap(), (PairingStatus::Approved, PairingStatus::Approved));
+            assert_eq!(p.outcome().unwrap().peer_mailboxes, vec![[1; 32]]);
+        } else {
+            let (sj, sp) = pump(&mut j, &mut p).unwrap();
+            assert_eq!(
+                (sj, sp),
+                (PairingStatus::Rejected { by_peer: false }, PairingStatus::Rejected { by_peer: true })
+            );
+            assert!(p.outcome().is_none());
+        }
+        assert!(j.is_closed() && p.is_closed());
+    }
 }
 
 #[test]

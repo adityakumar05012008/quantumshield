@@ -395,7 +395,24 @@ impl Pairing {
     /// Any session error; [`Reason::UnexpectedMessage`] for a second decision or any other
     /// message; [`Reason::SuiteMismatch`] if the peer approved a different pinned suite.
     pub fn feed(&mut self, stream: Stream, bytes: &[u8]) -> Result<PairingStatus, ProtocolError> {
-        for event in self.session.feed(stream, bytes)? {
+        let events = self.session.feed(stream, bytes)?;
+        self.on_events(events)
+    }
+
+    /// Processes the early events the handshake returned with this session
+    /// ([`Initiator::finish`](crate::Initiator::finish), [`Responder::finish`](crate::Responder::finish)).
+    /// The peer may decide the moment its side of the handshake completes, so its decision can
+    /// arrive in the same read as its last handshake message. Early events get the same checks
+    /// as [`Pairing::feed`].
+    ///
+    /// # Errors
+    /// As [`Pairing::feed`].
+    pub fn feed_early(&mut self, events: Vec<Event>) -> Result<PairingStatus, ProtocolError> {
+        self.on_events(events)
+    }
+
+    fn on_events(&mut self, events: Vec<Event>) -> Result<PairingStatus, ProtocolError> {
+        for event in events {
             match event {
                 Event::Control { msg_type: PAIRING_DECISION, body } => {
                     let d = WireDecision::from_bytes(&body).map_err(|_| ProtocolError::policy(Reason::Decode))?;

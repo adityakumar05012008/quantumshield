@@ -183,10 +183,10 @@ async fn decide(
     pairing_id: u64,
     peer_cert: Option<[u8; 48]>,
 ) -> Result<bool, String> {
-    if early.iter().any(|e| matches!(e, Event::Control { .. })) {
-        return Err("unexpected early message".into());
-    }
     let mut p = Pairing::new(session, inner.identity.doc()).map_err(|e| e.to_string())?;
+    // The other device may decide as soon as its side of the handshake completes, so its
+    // decision can arrive in the same read as its last handshake message.
+    p.feed_early(early).map_err(|e| e.to_string())?;
     let peer = p.peer().clone();
     if inner.install_has(peer.device_id()) {
         return Err("this device is already paired with that one".into());

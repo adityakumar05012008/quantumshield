@@ -300,6 +300,7 @@ struct {
 
 * A device can approve only if the pinning rule yields a suite (otherwise the UI explains, e.g. "the other device must also use the High profile") and, in `pairing_manual`, only after the user ticked the comparison box.
 * Each side sends exactly one decision. A second decision, any other message type, or an approval naming a different `pinned_suite` is fatal (`QS_POLICY`).
+* The initiator's handshake completes first, so it may send its decision right after `Finished_I`, and the responder can read both in one piece. A decision that arrives with the last handshake flight is processed like any later one, with the same checks. (Until this was fixed, such a decision was refused, and pairing failed whenever the joiner decided immediately, as the CLI's `--yes` does.)
 * Trust is committed only when the local user approved **and** the peer's approval arrived. Either rejection ends the pairing with nothing stored. Once the outcome is final the device closes the pairing session.
 
 The pairing session is then closed. PS, `inv_prk` and all invitation state are erased.
