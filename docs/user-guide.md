@@ -45,6 +45,15 @@ The result is in `apps/desktop/src-tauri/target/release/bundle/`:
    - From then on it opens normally, until you install a new copy.
 2. When QuantumShield first looks for your devices, macOS asks to let it **find devices on your local network**. Choose **Allow**: without it, QuantumShield cannot reach your other computers.
 
+**Windows: a build from GitHub.** The `windows installer` workflow builds both Windows installers on GitHub after each change to the app, and keeps them for 14 days.
+1. On GitHub, open the repository's **Actions** tab, choose **windows installer**, then the newest run with a green tick.
+2. Under **Artifacts**, download **QuantumShield-windows-x64** and unzip it. It holds `QuantumShield_0.1.0_x64-setup.exe`, an `.msi`, and `SHA256SUMS.txt`.
+3. Check the installer: in PowerShell, `Get-FileHash .\QuantumShield_0.1.0_x64-setup.exe` must match its line in `SHA256SUMS.txt`, ignoring upper and lower case.
+4. Run the `.exe`. The installer is not signed, so Windows shows "Windows protected your PC": choose **More info → Run anyway**, only for a build you trust.
+5. When Windows Firewall asks, allow QuantumShield on **Private networks**, or your other devices cannot reach this one.
+
+On Windows, closing the window quits the app: other devices can reach this one only while it is open.
+
 ### 1.3 Build the command-line client
 
 ```bash
