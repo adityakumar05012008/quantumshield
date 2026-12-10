@@ -9,3 +9,5 @@ target/
 /.claude/
 /apps/desktop/dist/
 /apps/desktop/src-tauri/gen/
+# Bills of materials (generated in CI, see docs/dependency-audit.md)
+*.cdx.json

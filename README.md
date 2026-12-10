@@ -31,6 +31,7 @@ Each device has an **ML-DSA-65** identity (FIPS 204). Devices are paired by QR c
 | QS-DOC-06 | [File Transfer Protocol](docs/06-file-transfer-protocol.md) | Draft v0.1 |
 | | [Installation and user guide](docs/user-guide.md) | 2026-12-10 |
 | | [Known limitations](docs/known-limitations.md) | 2026-12-10 |
+| | [Dependency audit and bill of materials](docs/dependency-audit.md) | 2026-12-10 |
 
 | ADR-0001 | [aws-lc-rs API verification](docs/adr/0001-aws-lc-rs-api-verification.md) | Accepted |
 | ADR-0002 | [Hand-written strict wire codec](docs/adr/0002-hand-written-wire-codec.md) | Accepted |

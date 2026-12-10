@@ -1,11 +1,12 @@
-# QuantumShield CI. Before the repository is public, pin every third-party action to
-# a full commit SHA (supply-chain hardening, QS-DOC-02); tags are used here until then.
+# QuantumShield CI. Every third-party action is pinned to a full commit SHA, with its version
+# in a comment (supply-chain hardening, QS-DOC-02); Dependabot proposes updates
+# (.github/dependabot.yml).
 name: ci
 
 on:
   push:
   pull_request:
-  workflow_dispatch: # also starts the 1-hour libFuzzer job (manual only: private repo, Actions minutes)
+  workflow_dispatch: # also starts the 1-hour libFuzzer job (manual only: 7 targets × 1 hour)
 
 permissions:
   contents: read
@@ -23,11 +24,17 @@ jobs:
     name: policy, format, dependencies
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install # reads rust-toolchain.toml
       - run: sh scripts/check-policy.sh
       - run: cargo fmt --all --check
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+      # The desktop app has its own lockfile. Licences are not checked there yet: six crates
+      # (MPL-2.0, Zlib) wait for the owner's decision (docs/dependency-audit.md).
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: ./apps/desktop/src-tauri/Cargo.toml
+          command-arguments: advisories bans sources
 
   test:
     name: test (${{ matrix.os }})
@@ -39,12 +46,12 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install
       - name: NASM for aws-lc on Windows
         if: runner.os == 'Windows'
-        uses: ilammy/setup-nasm@v1
-      - uses: Swatinem/rust-cache@v2
+        uses: ilammy/setup-nasm@72793074d3c8cdda771dba85f6deafe00623038b # v1.5.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --workspace --all-targets
       - run: cargo test --workspace
       - name: Short fuzz (stable mutation runner)
@@ -60,14 +67,14 @@ jobs:
       run:
         working-directory: apps/desktop
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: apps/desktop/src-tauri
       - run: npm ci
@@ -78,6 +85,31 @@ jobs:
       - run: cargo test
         working-directory: apps/desktop/src-tauri
 
+  sbom:
+    name: bill of materials (CycloneDX)
+    needs: policy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: rustup toolchain install
+      - run: cargo install cargo-cyclonedx --locked --version 0.5.10
+        env:
+          RUSTFLAGS: "" # a third-party tool: its warnings are not ours to fail on
+      # One file per crate (<crate>.cdx.json): the workspace crates, then the desktop app.
+      - run: cargo cyclonedx --format json --spec-version 1.5 --no-build-deps
+      - run: cargo cyclonedx --format json --spec-version 1.5 --no-build-deps --manifest-path apps/desktop/src-tauri/Cargo.toml
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      # The web view's runtime packages, from the lockfile.
+      - run: npm sbom --sbom-format cyclonedx --omit dev --package-lock-only > desktop-web.cdx.json
+        working-directory: apps/desktop
+      - run: mkdir sbom && find . -name '*.cdx.json' -not -path './sbom/*' -not -path '*/target/*' -not -path '*/node_modules/*' -exec cp {} sbom/ \; && ls -l sbom
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sbom-cyclonedx
+          path: sbom/
+
   fuzz:
     name: libFuzzer, 1 h per target
     if: github.event_name == 'workflow_dispatch'
@@ -87,7 +119,7 @@ jobs:
       matrix:
         target: [decoders, invitation, handshake, session, transfer, network, storage]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install nightly --profile minimal
       - run: cargo +nightly install cargo-fuzz --locked
       - run: rustup toolchain install # stable, for the corpus generator
@@ -96,7 +128,7 @@ jobs:
         env:
           RUSTFLAGS: ""
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fuzz-artifacts-${{ matrix.target }}
           path: fuzz/artifacts/
