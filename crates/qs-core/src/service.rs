@@ -402,6 +402,10 @@ fn identity_error(e: &IdentityError) -> CoreError {
         }
         IdentityError::AlreadyInitialised => "This folder already holds a QuantumShield identity.".to_owned(),
         IdentityError::NotInitialised => "No QuantumShield identity here yet.".to_owned(),
+        IdentityError::InvalidLabel => format!(
+            "Use at most {} bytes for a device name (fewer characters for accented or non-Latin text), without control characters.",
+            qs_identity::MAX_LABEL
+        ),
         other => other.to_string(),
     })
 }
@@ -482,7 +486,11 @@ impl Core {
         let mut peers = HashMap::new();
         for r in install.trust().records() {
             if !install.trust().is_revoked(r.device_id(), r.peer().sig_pk()) {
-                peers.insert(*r.device_id(), PeerSlot::new(&cfg, me, r.peer().clone()));
+                let mut slot = PeerSlot::new(&cfg, me, r.peer().clone());
+                if let Some(l) = install.trust().label(r.device_id()) {
+                    l.clone_into(&mut slot.name);
+                }
+                peers.insert(*r.device_id(), slot);
             }
         }
         let (history, history_problem) = match install
@@ -601,9 +609,13 @@ impl Core {
             .iter()
             .filter_map(|r| {
                 let slot = peers.get(r.device_id())?;
+                let label = install.trust().label(r.device_id()).map(str::to_owned);
+                let own_name = r.peer().display_name().to_owned();
                 Some(PeerInfo {
                     device_id: hex(r.device_id()),
-                    name: r.peer().display_name().to_owned(),
+                    name: label.clone().unwrap_or_else(|| own_name.clone()),
+                    own_name,
+                    label,
                     platform: platform_name(r.peer().platform()).to_owned(),
                     fingerprint: r.fingerprint_display(),
                     suite: suite_name(r.pinned_suite()).to_owned(),
@@ -909,6 +921,38 @@ impl Core {
             self.inner
                 .update_transfer(&tid, true, |t| t.state = TransferState::Failed { reason: "device revoked".into() });
         }
+        self.inner.emit(CoreEvent::PeersChanged);
+        Ok(())
+    }
+
+    /// Gives a paired device a name of your own (stored in the encrypted trust store); blank text
+    /// goes back to the name the device gave itself. Transfers with it show the new name.
+    ///
+    /// # Errors
+    /// Unknown device, a name that is too long or holds control characters, or the trust store
+    /// cannot be saved.
+    pub fn rename_peer(&self, peer: &str, label: &str) -> Result<(), CoreError> {
+        let id = self.resolve(peer)?;
+        let shown = {
+            let mut install = lock(&self.inner.install);
+            install.trust_mut().set_label(&id, Some(label)).map_err(|e| identity_error(&e))?;
+            install.save_trust().map_err(|e| CoreError::new(e.to_string()))?;
+            let t = install.trust();
+            t.label(&id)
+                .map(str::to_owned)
+                .or_else(|| t.get(&id).map(|r| r.peer().display_name().to_owned()))
+                .unwrap_or_default()
+        };
+        if let Some(s) = lock(&self.inner.peers).get_mut(&id) {
+            s.name.clone_from(&shown);
+        }
+        let p = hex(&id);
+        for (t, _) in lock(&self.inner.transfers).values_mut() {
+            if t.peer == p {
+                t.peer_name.clone_from(&shown);
+            }
+        }
+        self.inner.save_history();
         self.inner.emit(CoreEvent::PeersChanged);
         Ok(())
     }

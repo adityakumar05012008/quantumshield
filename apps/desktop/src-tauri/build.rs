@@ -22,6 +22,7 @@ fn main() {
         "cancel",
         "revoke",
         "set_peer_address",
+        "rename_peer",
         "connect",
     ];
     tauri_build::try_build(

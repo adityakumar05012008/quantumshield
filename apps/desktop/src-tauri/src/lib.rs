@@ -245,6 +245,11 @@ async fn set_peer_address(state: State<'_, AppState>, peer: String, address: Str
 }
 
 #[tauri::command]
+async fn rename_peer(state: State<'_, AppState>, peer: String, name: String) -> CmdResult<()> {
+    state.core().await?.rename_peer(&peer, &name).map_err(|e| e.0)
+}
+
+#[tauri::command]
 async fn connect(state: State<'_, AppState>, peer: String) -> CmdResult<()> {
     state.core().await?.connect(&peer).map_err(|e| e.0)
 }
@@ -284,6 +289,7 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>, dirs: Option<Dirs>) -> Build
         cancel,
         revoke,
         set_peer_address,
+        rename_peer,
         connect,
     ])
 }

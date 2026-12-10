@@ -29,6 +29,8 @@ usage: qs <command> --dir DIR [options]
   init     --name NAME [--high] [--low-memory]       create an identity (passphrase-protected)
   show                                               this device's ID and fingerprint
   peers                                              paired devices and revocations
+  rename   PEER [NAME...]                            your own name for a paired device
+                                                     (no NAME: back to the name it gave itself)
   revoke   PEER [--reason lost|compromised|removed]  revoke a paired device (permanent)
 
   invite   [--yes]                                   show an invitation; pair with one device
@@ -199,11 +201,29 @@ fn cmd_peers(args: &Args) -> Result<(), String> {
         println!("no paired devices");
     }
     for r in trust.records() {
-        println!("{}  \"{}\"  paired {}", hex(r.device_id()), r.peer().display_name(), r.paired_at());
+        let own = r.peer().display_name();
+        match trust.label(r.device_id()) {
+            Some(l) => println!("{}  \"{l}\" (calls itself \"{own}\")  paired {}", hex(r.device_id()), r.paired_at()),
+            None => println!("{}  \"{own}\"  paired {}", hex(r.device_id()), r.paired_at()),
+        }
         println!("    fingerprint {}", r.fingerprint_display());
     }
     for t in trust.tombstones() {
         println!("revoked {}  {:?} at {}", hex(&t.device_id), t.reason, t.revoked_at);
+    }
+    Ok(())
+}
+
+fn cmd_rename(args: &Args) -> Result<(), String> {
+    let mut install = args.unlock_files()?;
+    let (prefix, name) = args.positional.split_first().ok_or_else(|| format!("rename needs a PEER\n\n{USAGE}"))?;
+    let name = name.join(" ");
+    let id = *install.trust().find_by_hex_prefix(prefix).map_err(|e| e.to_string())?.device_id();
+    install.trust_mut().set_label(&id, Some(&name)).map_err(|e| e.to_string())?;
+    install.save_trust().map_err(|e| e.to_string())?;
+    match install.trust().label(&id) {
+        Some(l) => println!("{} is now called \"{l}\" on this device", hex(&id)),
+        None => println!("{} uses the name it gave itself again", hex(&id)),
     }
     Ok(())
 }
@@ -454,6 +474,7 @@ commands:
   accept ID [DIR] | decline ID | cancel ID
   transfers                  all transfers
   address PEER IP:PORT       where to reach a device that LAN discovery cannot see
+  rename PEER [NAME...]      your own name for a device (no NAME: its own name again)
   revoke PEER                revoke a device (permanent)
   log                        activity and security log
   quit";
@@ -580,6 +601,7 @@ async fn run_command(core: &Core, w: &[&str]) -> Result<(), String> {
         ["address", peer, addr] => {
             core.set_peer_address(peer, addr.parse().map_err(|_| "need IP:PORT")?).map_err(e)?;
         }
+        ["rename", peer, name @ ..] => core.rename_peer(peer, &name.join(" ")).map_err(e)?,
         ["revoke", peer] => core.revoke(peer, RevocationReason::Removed).map_err(e)?,
         ["log"] => {
             for l in core.log() {
@@ -598,6 +620,7 @@ fn run() -> Result<(), String> {
         "init" => cmd_init(&args),
         "show" => cmd_show(&args),
         "peers" => cmd_peers(&args),
+        "rename" => cmd_rename(&args),
         "revoke" => cmd_revoke(&args),
         "invite" => runtime()?.block_on(cmd_invite(&args)),
         "join" => runtime()?.block_on(cmd_join(&args)),

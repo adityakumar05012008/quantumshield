@@ -105,8 +105,12 @@ pub struct MeInfo {
 pub struct PeerInfo {
     /// Device ID, hex.
     pub device_id: String,
-    /// Its display name (as it named itself).
+    /// The name to show: the user's label if set, otherwise the name it gave itself.
     pub name: String,
+    /// The name it gave itself.
+    pub own_name: String,
+    /// The user's label for it, if any.
+    pub label: Option<String>,
     /// Its platform.
     pub platform: String,
     /// Fingerprint, grouped.

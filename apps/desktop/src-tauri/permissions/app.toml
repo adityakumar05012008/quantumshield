@@ -22,5 +22,6 @@ permissions = [
   "allow-cancel",
   "allow-revoke",
   "allow-set-peer-address",
+  "allow-rename-peer",
   "allow-connect",
 ]

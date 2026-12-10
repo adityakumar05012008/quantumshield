@@ -295,6 +295,40 @@ async fn one_send_to_two_devices_makes_independent_transfers() {
     c.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_renamed_device_keeps_its_name_across_restarts() {
+    let d = Dir::new("rename");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "MacBook").await;
+    pair(&a, &b).await;
+    let bid = b.me().device_id;
+    assert!(a.rename_peer(&bid, &"x".repeat(65)).is_err());
+    assert!(a.rename_peer(&bid, "line\nbreak").is_err());
+    assert!(a.rename_peer("ffffffff", "Nobody").is_err());
+    a.rename_peer(&bid, "  Upstairs MacBook ").unwrap();
+    let p = &a.peers()[0];
+    assert_eq!((p.name.as_str(), p.own_name.as_str()), ("Upstairs MacBook", "MacBook"));
+    assert_eq!(p.label.as_deref(), Some("Upstairs MacBook"));
+
+    // Transfers and the log use the new name.
+    let f = d.0.join("hello.txt");
+    std::fs::write(&f, b"hi").unwrap();
+    let id = a.send(&bid, vec![f], String::new()).await.unwrap();
+    assert_eq!(a.transfers().iter().find(|t| t.id == id).unwrap().peer_name, "Upstairs MacBook");
+
+    a.shutdown().await;
+    drop(a);
+    let a = Core::unlock(cfg(&d.0, "a"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    assert_eq!(a.peers()[0].name, "Upstairs MacBook");
+    assert_eq!(a.transfers().iter().find(|t| t.id == id).unwrap().peer_name, "Upstairs MacBook");
+    // Blank text goes back to the device's own name.
+    a.rename_peer(&bid, "   ").unwrap();
+    assert_eq!(a.peers()[0].name, "MacBook");
+    assert_eq!(a.peers()[0].label, None);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
 fn qs_core_final(s: &TransferState) -> bool {
     matches!(s, TransferState::Completed | TransferState::Failed { .. })
 }

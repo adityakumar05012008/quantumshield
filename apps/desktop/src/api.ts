@@ -22,7 +22,10 @@ export interface MeInfo {
 
 export interface PeerInfo {
   device_id: string;
+  /** The label if set, otherwise the device's own name. */
   name: string;
+  own_name: string;
+  label: string | null;
   platform: string;
   fingerprint: string;
   suite: string;
@@ -115,6 +118,7 @@ export const api = {
   revoke: (peer: string, reason: "removed" | "lost" | "compromised") => invoke<void>("revoke", { peer, reason }),
   setPeerAddress: (peer: string, address: string) => invoke<void>("set_peer_address", { peer, address }),
   connect: (peer: string) => invoke<void>("connect", { peer }),
+  renamePeer: (peer: string, name: string) => invoke<void>("rename_peer", { peer, name }),
 };
 
 export function onCoreEvent(handler: (e: CoreEvent) => void): Promise<UnlistenFn> {

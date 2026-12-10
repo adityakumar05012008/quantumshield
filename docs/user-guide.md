@@ -87,7 +87,12 @@ The CLI equivalent: `qs invite` on A, `qs join --invite 'QS1INV:…'` on B. It s
   - A transfer that fails verification is stopped and its partial data removed.
 * **Interruptions.** If the connection drops, the transfer resumes when the devices reconnect, while both apps stay open. Closing either app abandons unfinished transfers; send them again.
 
-## 5. Remove a device
+## 5. Rename or remove a device
+
+**Devices → Rename…** gives a paired device a name of your own, for example to tell two "MacBook"s apart.
+- The name stays on this device, in its encrypted trust store. The other device is not told, and its fingerprint does not change.
+- The card still shows the name the device gave itself. Clear the field to go back to it.
+- From the command line: `qs rename PEER Upstairs MacBook`, or `qs rename PEER` to clear it.
 
 **Devices → Remove…** revokes a paired device: this device refuses it from then on, permanently.
 - Choose "lost or stolen" or "compromised" when that is the reason.

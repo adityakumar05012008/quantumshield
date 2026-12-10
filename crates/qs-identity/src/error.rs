@@ -30,6 +30,8 @@ pub enum IdentityError {
     AlreadyTrusted,
     /// No trust record for this device.
     UnknownPeer,
+    /// A device label is empty after trimming, too long, or holds control characters.
+    InvalidLabel,
     /// A storage key reached its use limit and must be rotated.
     KeyRotationRequired,
     /// A local cryptographic failure (RNG, library).
@@ -52,6 +54,7 @@ impl fmt::Display for IdentityError {
             Self::Revoked => f.write_str("this device was revoked; pair it again with a new identity"),
             Self::AlreadyTrusted => f.write_str("this device is already paired"),
             Self::UnknownPeer => f.write_str("no paired device matches"),
+            Self::InvalidLabel => f.write_str("a device name must be 1 to 64 bytes of text without control characters"),
             Self::KeyRotationRequired => f.write_str("storage key rotation required"),
             Self::Crypto => f.write_str("internal cryptographic error"),
         }

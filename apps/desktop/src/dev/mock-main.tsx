@@ -23,6 +23,8 @@ const peers: PeerInfo[] = [
   {
     device_id: "d6feb6b5a792228b538857c8a38e6d20edae1ceb0ee5bb77509242f9b49d4c3e",
     name: "Travel laptop",
+    own_name: "MacBook Air",
+    label: "Travel laptop",
     platform: "macOS",
     fingerprint: "90544 06742 17707 26170 35725 13633 58010 62135",
     suite: "Standard (X25519 + ML-KEM-768, ML-DSA)",
@@ -34,6 +36,8 @@ const peers: PeerInfo[] = [
   {
     device_id: "a1c4e9f0b7d2235e4a6f8c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f",
     name: "Office PC",
+    own_name: "Office PC",
+    label: null,
     platform: "Windows",
     fingerprint: "11873 50921 66402 98123 40567 23098 77654 30912",
     suite: "Standard (X25519 + ML-KEM-768, ML-DSA)",
@@ -154,6 +158,16 @@ mockIPC(
         return null;
       case "send":
         return ["ee55"];
+      case "rename_peer": {
+        const a = args as { peer: string; name: string };
+        const p = peers.find((x) => x.device_id === a.peer);
+        if (p) {
+          p.label = a.name.trim() || null;
+          p.name = p.label ?? p.own_name;
+        }
+        setTimeout(() => void emit("qs://event", { type: "peers_changed" }), 0);
+        return null;
+      }
       case "plugin:dialog|open":
         return ["/Users/me/Documents/report.pdf"];
       default:

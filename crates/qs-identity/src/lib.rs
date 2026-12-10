@@ -16,7 +16,7 @@ pub mod trust;
 pub use error::IdentityError;
 pub use install::{Install, KwkSource, Unlock};
 pub use kwk::{KdfParams, MemorySecretStore, SecretStore, passphrase_is_strong};
-pub use trust::{NewTrustRecord, PairingMethod, RevocationReason, Tombstone, TrustRecord, TrustStore};
+pub use trust::{MAX_LABEL, NewTrustRecord, PairingMethod, RevocationReason, Tombstone, TrustRecord, TrustStore};
 
 /// Lower-case hex (device IDs, account names). Not for secrets.
 #[must_use]

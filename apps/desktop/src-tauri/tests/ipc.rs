@@ -74,7 +74,7 @@ fn commands_work_through_the_capability_and_refuse_other_windows() {
 
     // The capability names the "main" window only: another window gets nothing.
     let other = WebviewWindowBuilder::new(&app, "other", Default::default()).build().unwrap();
-    for cmd in ["status", "me", "invite", "unlock", "clear_history"] {
+    for cmd in ["status", "me", "invite", "unlock", "clear_history", "rename_peer"] {
         let r = call(&other, cmd, json!({ "passphrase": PASS }));
         assert!(r.is_err(), "{cmd} must be refused for a window without the capability");
     }

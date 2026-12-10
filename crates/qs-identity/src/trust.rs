@@ -13,8 +13,15 @@
 //!     opaque k_sig_prev<0..32>;      // kept until the first message under k_sig arrives
 //! } TrustRecord;
 //! struct { opaque device_id[32]; opaque pk_hash[48]; uint64 revoked_at; uint8 reason; } Tombstone;
-//! struct { TrustRecord records<0..2^24-1>; Tombstone tombstones<0..2^24-1>; } TrustDb;
+//! struct { opaque device_id[32]; opaque label<1..64>; } Label;   // UTF-8, the user's name for a device
+//! struct {
+//!     TrustRecord records<0..2^24-1>;
+//!     Tombstone tombstones<0..2^24-1>;
+//!     Label labels<1..2^24-1>;          // present only when at least one label is set
+//! } TrustDb;
 //! ```
+//!
+//! Stores without labels encode exactly as before labels existed.
 
 use crate::IdentityError;
 use qs_crypto::hash::{Digest, sha384};
@@ -224,11 +231,19 @@ pub struct Tombstone {
     pub reason: RevocationReason,
 }
 
+/// Longest device label, in bytes.
+pub const MAX_LABEL: usize = 64;
+
+fn valid_label(s: &str) -> bool {
+    !s.is_empty() && s.len() <= MAX_LABEL && s == s.trim() && !s.chars().any(char::is_control)
+}
+
 /// All trust state of one installation.
 #[derive(Default)]
 pub struct TrustStore {
     records: Vec<TrustRecord>,
     tombstones: Vec<Tombstone>,
+    labels: Vec<(DeviceId, String)>,
 }
 
 impl TrustStore {
@@ -269,6 +284,32 @@ impl TrustStore {
             (Some(r), None) => Ok(r),
             _ => Err(IdentityError::UnknownPeer),
         }
+    }
+
+    /// The name the user gave a paired device, if any.
+    #[must_use]
+    pub fn label(&self, device_id: &DeviceId) -> Option<&str> {
+        self.labels.iter().find(|(id, _)| id == device_id).map(|(_, l)| l.as_str())
+    }
+
+    /// Names a paired device for this user (trimmed); `None` or blank text removes the name.
+    ///
+    /// # Errors
+    /// [`IdentityError::UnknownPeer`] if it is not paired; [`IdentityError::InvalidLabel`] if the
+    /// name is longer than [`MAX_LABEL`] bytes or holds control characters.
+    pub fn set_label(&mut self, device_id: &DeviceId, label: Option<&str>) -> Result<(), IdentityError> {
+        if self.get(device_id).is_none() {
+            return Err(IdentityError::UnknownPeer);
+        }
+        let label = label.map(str::trim).filter(|l| !l.is_empty());
+        if label.is_some_and(|l| !valid_label(l)) {
+            return Err(IdentityError::InvalidLabel);
+        }
+        self.labels.retain(|(id, _)| id != device_id);
+        if let Some(l) = label {
+            self.labels.push((*device_id, l.to_owned()));
+        }
+        Ok(())
     }
 
     /// Whether the device or its key is tombstoned.
@@ -315,6 +356,7 @@ impl TrustStore {
     ) -> Result<Tombstone, IdentityError> {
         let idx = self.records.iter().position(|r| r.device_id() == device_id).ok_or(IdentityError::UnknownPeer)?;
         let record = self.records.remove(idx);
+        self.labels.retain(|(id, _)| id != device_id);
         let t = Tombstone { device_id: *device_id, pk_hash: sha384(record.peer.sig_pk()), revoked_at: now, reason };
         drop(record);
         self.tombstones.push(t.clone());
@@ -339,6 +381,14 @@ impl TrustStore {
             }
             Ok(())
         })?;
+        if !self.labels.is_empty() {
+            w.nested(Prefix::U24, |list| {
+                for (id, l) in &self.labels {
+                    list.fixed(id).vec(Prefix::U8, l.as_bytes())?;
+                }
+                Ok(())
+            })?;
+        }
         Ok(Zeroizing::new(w.into_bytes()))
     }
 
@@ -365,6 +415,17 @@ impl TrustStore {
                 revoked_at: list.u64()?,
                 reason: RevocationReason::from_code(list.u8()?).ok_or(WireError::InvalidValue)?,
             });
+        }
+        if !r.is_empty() {
+            let mut list = r.nested(Prefix::U24, 1, 0xFF_FFFF)?;
+            while !list.is_empty() {
+                let id: DeviceId = list.fixed()?;
+                let l = std::str::from_utf8(list.vec(Prefix::U8, 1, MAX_LABEL)?).map_err(|_| IdentityError::Corrupt)?;
+                if !valid_label(l) || store.get(&id).is_none() || store.label(&id).is_some() {
+                    return Err(IdentityError::Corrupt);
+                }
+                store.labels.push((id, l.to_owned()));
+            }
         }
         r.finish()?;
         Ok(store)
@@ -488,6 +549,62 @@ pub(crate) mod tests {
         for n in 0..bytes.len() {
             assert!(TrustStore::decode(&bytes[..n]).is_err());
         }
+    }
+
+    #[test]
+    fn labels_roundtrip_and_stay_strict() {
+        let mut s = TrustStore::default();
+        s.add(record("MacBook")).unwrap();
+        s.add(record("MacBook")).unwrap();
+        let (a, b) = (*s.records()[0].device_id(), *s.records()[1].device_id());
+        let plain = s.encode().unwrap();
+
+        s.set_label(&a, Some("  Studio Mac  ")).unwrap();
+        assert_eq!(s.label(&a), Some("Studio Mac"));
+        assert_eq!(s.label(&b), None);
+        let bytes = s.encode().unwrap();
+        assert!(bytes.starts_with(&plain) && bytes.len() > plain.len());
+        let back = TrustStore::decode(&bytes).unwrap();
+        assert_eq!(back.label(&a), Some("Studio Mac"));
+        assert_eq!(back.encode().unwrap(), bytes, "canonical encoding");
+        // Stores written before labels existed still decode.
+        assert!(TrustStore::decode(&plain).unwrap().label(&a).is_none());
+        // Removing every label gives back the label-free encoding.
+        s.set_label(&a, Some("   ")).unwrap();
+        assert_eq!(s.encode().unwrap(), plain);
+        s.set_label(&a, Some("x")).unwrap();
+        s.set_label(&a, None).unwrap();
+        assert_eq!(s.encode().unwrap(), plain);
+
+        assert!(matches!(s.set_label(&a, Some(&"x".repeat(MAX_LABEL + 1))), Err(IdentityError::InvalidLabel)));
+        assert!(matches!(s.set_label(&a, Some("tab\there")), Err(IdentityError::InvalidLabel)));
+        assert!(matches!(s.set_label(&[1; 32], Some("ok")), Err(IdentityError::UnknownPeer)));
+        s.set_label(&a, Some(&"é".repeat(MAX_LABEL / 2))).unwrap();
+        s.set_label(&a, None).unwrap();
+
+        // Revoking a device forgets its label.
+        s.set_label(&b, Some("Old one")).unwrap();
+        s.revoke(&b, RevocationReason::Removed, 1).unwrap();
+        assert_eq!(s.label(&b), None);
+
+        // Hand-made label lists: only well-formed labels of paired devices, each once.
+        let with = |entries: &[(&[u8; 32], &str)]| {
+            let mut w = Writer::new();
+            w.nested(Prefix::U24, |l| {
+                for (id, t) in entries {
+                    l.fixed(*id).vec(Prefix::U8, t.as_bytes())?;
+                }
+                Ok(())
+            })
+            .unwrap();
+            [plain.as_slice(), &w.into_bytes()].concat()
+        };
+        assert!(TrustStore::decode(&with(&[(&a, "ok"), (&b, "fine")])).is_ok());
+        assert!(TrustStore::decode(&with(&[(&[1; 32], "ok")])).is_err(), "not paired");
+        assert!(TrustStore::decode(&with(&[(&a, "one"), (&a, "two")])).is_err(), "duplicate");
+        assert!(TrustStore::decode(&with(&[])).is_err(), "empty list");
+        assert!(TrustStore::decode(&with(&[(&a, " padded")])).is_err(), "not trimmed");
+        assert!(TrustStore::decode(&with(&[(&a, "bell\u{7}")])).is_err(), "control character");
     }
 
     #[test]

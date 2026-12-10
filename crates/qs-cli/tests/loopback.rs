@@ -186,6 +186,12 @@ fn pair_send_revoke_over_loopback() {
     assert_eq!(std::fs::read(dl.join("big.bin")).unwrap(), big);
     assert_eq!(std::fs::read(dl.join("docs/inner/n.txt")).unwrap(), b"nested");
 
+    // A local name for B shows in `peers`; no name goes back to B's own.
+    run_ok(&a.0, PASS_A, &["rename", &id_b[..12], "Bob's", "laptop"]);
+    assert!(run_ok(&a.0, PASS_A, &["peers"]).contains("\"Bob's laptop\" (calls itself"));
+    run_ok(&a.0, PASS_A, &["rename", &id_b[..12]]);
+    assert!(!run_ok(&a.0, PASS_A, &["peers"]).contains("calls itself"));
+
     // Revoke B on A: the tombstone is listed, and B's next connection is refused.
     run_ok(&a.0, PASS_A, &["revoke", &id_b[..12], "--reason", "lost"]);
     let peers = run_ok(&a.0, PASS_A, &["peers"]);

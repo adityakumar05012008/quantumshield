@@ -111,7 +111,9 @@ function Main({ initialMe, downloadDir, onLock }: { initialMe: MeInfo; downloadD
     const handle = (e: CoreEvent) => {
       switch (e.type) {
         case "peers_changed":
+          // Names in transfers follow a renamed device.
           api.peers().then(setPeers, () => {});
+          api.transfers().then(setTransfers, () => {});
           break;
         case "transfer": {
           const { type: _type, ...t } = e;

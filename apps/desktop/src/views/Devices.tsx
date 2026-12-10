@@ -15,6 +15,7 @@ export function Devices({
 }) {
   const [addressFor, setAddressFor] = useState<PeerInfo | null>(null);
   const [revokeFor, setRevokeFor] = useState<PeerInfo | null>(null);
+  const [renameFor, setRenameFor] = useState<PeerInfo | null>(null);
 
   return (
     <section>
@@ -40,6 +41,7 @@ export function Devices({
                 <div>
                   <h2>{p.name}</h2>
                   <p className="muted">
+                    {p.label && <>Calls itself “{p.own_name}” · </>}
                     {p.platform} · paired {formatDate(p.paired_at)} · {p.suite}
                   </p>
                 </div>
@@ -66,6 +68,7 @@ export function Devices({
                 >
                   Connect now
                 </button>
+                <button onClick={() => setRenameFor(p)}>Rename…</button>
                 <button onClick={() => setAddressFor(p)}>Set address…</button>
                 <span className="spacer" />
                 <button className="danger" onClick={() => setRevokeFor(p)}>
@@ -78,7 +81,51 @@ export function Devices({
       )}
       {addressFor && <SetAddress peer={addressFor} onClose={() => setAddressFor(null)} notify={notify} />}
       {revokeFor && <Revoke peer={revokeFor} onClose={() => setRevokeFor(null)} notify={notify} />}
+      {renameFor && <Rename peer={renameFor} onClose={() => setRenameFor(null)} notify={notify} />}
     </section>
+  );
+}
+
+function Rename({ peer, onClose, notify }: { peer: PeerInfo; onClose: () => void; notify: (m: string, bad?: boolean) => void }) {
+  const [name, setName] = useState(peer.label ?? "");
+  const [error, setError] = useState("");
+  async function save() {
+    try {
+      await api.renamePeer(peer.device_id, name);
+      notify(name.trim() ? `Renamed to ${name.trim()}.` : `Back to the name ${peer.own_name} gave itself.`);
+      onClose();
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }
+  return (
+    <Modal title={`Rename ${peer.name}`} onClose={onClose}>
+      <form
+        className="stack"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save();
+        }}
+      >
+        <p className="muted">
+          The name is only for you and stays on this device. It calls itself “{peer.own_name}”; its fingerprint does not
+          change.
+        </p>
+        <label>
+          Name
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder={peer.own_name} maxLength={64} autoFocus />
+        </label>
+        {error && <p className="error">{error}</p>}
+        <div className="row end">
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="primary" type="submit">
+            {name.trim() ? "Save" : "Use its own name"}
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 
