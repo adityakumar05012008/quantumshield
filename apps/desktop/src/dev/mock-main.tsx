@@ -9,6 +9,24 @@ const now = Date.now();
 const fp = "26958 36017 98958 58904 95092 85074 89111 15361";
 let unlocked = false;
 const exists = !location.search.includes("fresh");
+// `?android` shows the phone version of the interface.
+const platform = location.search.includes("android") ? "android" : "macos";
+// A stand-in pattern with the three corner squares of a real code; it decodes to nothing.
+const qrSize = 33;
+const qr = Array.from({ length: qrSize * qrSize }, (_, i) => {
+  const x = i % qrSize;
+  const y = Math.floor(i / qrSize);
+  const finder = (fx: number, fy: number) => {
+    const dx = x - fx;
+    const dy = y - fy;
+    if (dx < 0 || dy < 0 || dx > 6 || dy > 6) return null;
+    const ring = Math.max(Math.abs(dx - 3), Math.abs(dy - 3));
+    return ring === 2 ? 0 : 1;
+  };
+  const f = finder(0, 0) ?? finder(qrSize - 7, 0) ?? finder(0, qrSize - 7);
+  if (f !== null) return f;
+  return (x * 7 + y * 13 + ((x * y) % 5)) % 3 === 0 ? 1 : 0;
+});
 const me = {
   device_id: "6b35728084798a182f8da047ba700c0063966ba387ae259f92a3268e8dd7ed88",
   name: "Studio iMac",
@@ -144,7 +162,12 @@ mockIPC(
     const a = (args ?? {}) as Record<string, unknown>;
     switch (cmd) {
       case "status":
-        return { exists, unlocked, download_dir: "/Users/me/Downloads/QuantumShield" };
+        return {
+          exists,
+          unlocked,
+          platform,
+          download_dir: platform === "android" ? "/storage/emulated/0/Download/QuantumShield" : "/Users/me/Downloads/QuantumShield",
+        };
       case "passphrase_ok":
         return String(a.passphrase ?? "").length >= 16;
       case "create":
@@ -180,7 +203,12 @@ mockIPC(
       case "security_log":
         return { available: true, recorded: 41, kept: 41, problem: null, earlier_problem: null };
       case "invite":
-        return { text: "QS1INV:AQEgaW52aXRlLWV4YW1wbGUtbm90LXJlYWwtZGF0YQ" + "x".repeat(120), expires_at: Math.floor(now / 1000) + 600 };
+        return {
+          text: "QS1INV:AQEgaW52aXRlLWV4YW1wbGUtbm90LXJlYWwtZGF0YQ" + "x".repeat(120),
+          expires_at: Math.floor(now / 1000) + 600,
+          qr_size: qrSize,
+          qr,
+        };
       case "join":
       case "pair_with_address":
         return 7;
@@ -198,6 +226,8 @@ mockIPC(
         return null;
       case "send":
         return ["ee55"];
+      case "pick_files":
+        return ["/data/user/0/app.quantumshield.desktop/files/outgoing/1f0e/IMG_2041.jpg"];
       case "rename_peer": {
         const a = args as { peer: string; name: string };
         const p = peers.find((x) => x.device_id === a.peer);

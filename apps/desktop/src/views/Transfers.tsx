@@ -2,7 +2,8 @@ import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, errorText, type TransferInfo } from "../api";
-import { Modal, Progress, baseName, formatBytes, formatTime, formatWhen } from "../ui";
+import { isMobile, osName, shownFolder } from "../platform";
+import { Modal, Progress, baseName, formatBytes, formatWhen } from "../ui";
 
 function stateText(t: TransferInfo): string {
   switch (t.state.kind) {
@@ -121,6 +122,20 @@ function Names({ t }: { t: TransferInfo }) {
 }
 
 /** Apps, installers and scripts in an offer: they can run programs when opened. */
+/** What the operating system itself does before a received program runs. */
+function osCheck(): string {
+  switch (osName()) {
+    case "macOS":
+      return "Received files are never executable, and macOS asks before opening anything downloaded.";
+    case "Windows":
+      return "Received files are marked as downloaded, so Windows warns before running them.";
+    case "Android":
+      return "Android asks before installing an app, and only if you allow installs from this source.";
+    default:
+      return "Received files are never executable.";
+  }
+}
+
 function Runnable({ t }: { t: TransferInfo }) {
   const n = t.runnable_count;
   const more = n - t.runnable.length;
@@ -133,9 +148,8 @@ function Runnable({ t }: { t: TransferInfo }) {
         </strong>
       </p>
       <p>
-        {n === 1 ? "It" : "They"} can run programs on this computer when opened. Accept only if you expected{" "}
-        {n === 1 ? "it" : "them"} from {t.peer_name}. Received files are never executable, and macOS asks before opening
-        anything downloaded.
+        {n === 1 ? "It" : "They"} can run programs on this {isMobile() ? "phone" : "computer"} when opened. Accept only if
+        you expected {n === 1 ? "it" : "them"} from {t.peer_name}. {osCheck()}
       </p>
     </div>
   );
@@ -163,19 +177,21 @@ function Incoming({ t, notify }: { t: TransferInfo; notify: (m: string, bad?: bo
         <h3>
           {t.peer_name} wants to send {t.files} file{t.files === 1 ? "" : "s"} ({formatBytes(t.total_bytes)})
         </h3>
-        <span className="muted">{formatTime(t.created_ms)}</span>
+        <span className="muted">{formatWhen(t.created_ms)}</span>
       </div>
       <Names t={t} />
       {t.runnable_count > 0 && <Runnable t={t} />}
       {t.note && <p className="note">“{t.note}”</p>}
-      <p className="muted small">Offer expires at {formatTime(t.expires_at)}. Files are checked before they are saved.</p>
+      <p className="muted small">Offer expires {formatWhen(t.expires_at)}. Files are checked before they are saved.</p>
       <div className="row">
         <button className="primary" disabled={busy} onClick={() => run(() => api.accept(t.id, null))}>
           Accept
         </button>
-        <button disabled={busy} onClick={acceptTo}>
-          Accept to folder…
-        </button>
+        {!isMobile() && (
+          <button disabled={busy} onClick={acceptTo}>
+            Accept to folder…
+          </button>
+        )}
         <span className="spacer" />
         <button className="danger" disabled={busy} onClick={() => run(() => api.decline(t.id))}>
           Decline
@@ -204,16 +220,21 @@ function TransferCard({ t, notify }: { t: TransferInfo; notify: (m: string, bad?
       {t.direction === "receive" && t.received.length > 0 && (
         <details>
           <summary>
-            {t.files} file{t.files === 1 ? "" : "s"} saved{t.dest ? ` in ${t.dest}` : ""}. Each matched the SHA-384
+            {t.files} file{t.files === 1 ? "" : "s"} saved{t.dest ? ` in ${shownFolder(t.dest)}` : ""}. Each matched the SHA-384
             hash signed by {t.peer_name}
             {t.received.length < t.files ? ` (first ${t.received.length} listed)` : ""}.
           </summary>
           <ul className="received">
             {t.received.slice(0, 200).map((f) => (
               <li key={f.path}>
-                <button className="link" onClick={() => revealItemInDir(f.path).catch((e) => notify(errorText(e), true))}>
-                  {baseName(f.path)}
-                </button>
+                {isMobile() ? (
+                  // Phones: no folder to reveal; the files are in Downloads, in the Files app.
+                  <span>{baseName(f.path)}</span>
+                ) : (
+                  <button className="link" onClick={() => revealItemInDir(f.path).catch((e) => notify(errorText(e), true))}>
+                    {baseName(f.path)}
+                  </button>
+                )}
                 <span className="mono muted" title={`SHA-384 ${f.sha384}`}>
                   {f.sha384.slice(0, 16)}…
                 </span>

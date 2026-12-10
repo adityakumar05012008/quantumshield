@@ -7,6 +7,8 @@ export interface Status {
   exists: boolean;
   unlocked: boolean;
   download_dir: string;
+  /** "macos", "windows", "linux", "android" or "ios". */
+  platform: string;
 }
 
 export interface MeInfo {
@@ -91,6 +93,9 @@ export interface SecurityLogInfo {
 export interface InviteInfo {
   text: string;
   expires_at: number;
+  /** The invitation as a QR code: `qr_size` × `qr_size` modules, row by row, 1 for dark. */
+  qr_size: number;
+  qr: number[];
 }
 
 /** Pairing by address is open on this device (fingerprint comparison only). */
@@ -147,6 +152,8 @@ export const api = {
   pairWithAddress: (address: string) => invoke<number>("pair_with_address", { address }),
   decidePairing: (pairingId: number, approve: boolean) => invoke<void>("decide_pairing", { pairingId, approve }),
   send: (peers: string[], paths: string[], note: string) => invoke<string[]>("send", { peers, paths, note }),
+  /** Android: the system file picker; the chosen files are copied into the app's storage. */
+  pickFiles: () => invoke<string[]>("pick_files"),
   accept: (id: string, dest: string | null) => invoke<void>("accept", { id, dest }),
   decline: (id: string) => invoke<void>("decline", { id }),
   cancel: (id: string) => invoke<void>("cancel", { id }),

@@ -34,12 +34,24 @@ fn hex(b: &[u8]) -> String {
 pub fn create_private_dir(p: &Path) -> Result<(), TransferError> {
     fs::create_dir_all(p).map_err(TransferError::io("cannot create quarantine folder"))?;
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(p, fs::Permissions::from_mode(0o700))
-            .map_err(TransferError::io("cannot protect quarantine folder"))?;
-    }
+    set_mode(p, 0o700).map_err(TransferError::io("cannot protect quarantine folder"))?;
     Ok(())
+}
+
+/// Sets a file's or folder's Unix permissions.
+///
+/// Android's shared storage (the Download folder) has no Unix permissions: it refuses to change
+/// them, and Android itself decides which apps may open each file. There, a refusal is not an
+/// error. Other accounts on the phone have storage of their own, which is what owner-only
+/// permissions achieve on a computer (QS-DOC-06 §6).
+#[cfg(unix)]
+fn set_mode(p: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    match fs::set_permissions(p, fs::Permissions::from_mode(mode)) {
+        #[cfg(target_os = "android")]
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Ok(()),
+        r => r,
+    }
 }
 
 /// Opens (creating if needed) an owner-only quarantine file of `size` bytes.
@@ -143,11 +155,7 @@ fn numbered(target: &Path, n: u32) -> PathBuf {
 /// executable.
 fn finish_permissions(p: &Path) -> Result<(), TransferError> {
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(p, fs::Permissions::from_mode(0o644))
-            .map_err(TransferError::io("cannot set permissions"))?;
-    }
+    set_mode(p, 0o644).map_err(TransferError::io("cannot set permissions"))?;
     #[cfg(not(unix))]
     let _ = p;
     Ok(())

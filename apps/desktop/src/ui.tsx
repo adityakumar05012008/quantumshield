@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
+import { useBackClose } from "./back";
 
 export function formatBytes(n: number): string {
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -44,6 +45,8 @@ export function Fingerprint({ value, large }: { value: string; large?: boolean }
   );
 }
 
+const ignoreBack = () => {};
+
 export function Modal({
   title,
   children,
@@ -56,14 +59,21 @@ export function Modal({
   wide?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  // A dialog that needs an answer (no close button) ignores Back, so it cannot quit the app.
+  useBackClose(onClose ?? ignoreBack);
+  // Once, when it opens: focus the dialog, unless a field in it already took focus (autoFocus).
+  // Not again on later renders, which would pull focus out of the field being typed in.
   useEffect(() => {
+    const dialog = ref.current;
+    if (dialog && !dialog.contains(document.activeElement)) dialog.focus();
     const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && onClose) onClose();
+      if (e.key === "Escape") close.current?.();
     };
     window.addEventListener("keydown", key);
-    ref.current?.focus();
     return () => window.removeEventListener("keydown", key);
-  }, [onClose]);
+  }, []);
   return (
     <div className="backdrop">
       <div className={wide ? "modal wide" : "modal"} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={ref}>
@@ -112,5 +122,24 @@ export function Progress({ value, max }: { value: number; max: number }) {
     <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct)}>
       <div className="progress-fill" ref={ref} />
     </div>
+  );
+}
+
+/** A QR code from the Rust side's modules (row by row, 1 dark), with the 4-module quiet zone that
+ * scanners need. Drawn as one SVG path: no image, nothing for the content security policy. */
+export function QrCode({ size, modules, label }: { size: number; modules: number[]; label: string }) {
+  const quiet = 4;
+  let d = "";
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (modules[y * size + x]) d += `M${x + quiet} ${y + quiet}h1v1h-1z`;
+    }
+  }
+  const side = size + 2 * quiet;
+  return (
+    <svg className="qr" viewBox={`0 0 ${side} ${side}`} role="img" aria-label={label} shapeRendering="crispEdges">
+      <rect width={side} height={side} fill="#fff" />
+      <path d={d} fill="#000" />
+    </svg>
   );
 }

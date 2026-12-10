@@ -6,6 +6,8 @@
 //!   paths; the transfer engine reads those like any other file.
 //! - `multicast`: a Wi-Fi multicast lock. Without one, Android drops multicast packets and other
 //!   devices' announcements never arrive.
+//! - `scanFiles`: adds received files to Android's media index, so the file picker, the Files
+//!   app's Downloads view and gallery apps list them.
 
 use serde::{Deserialize, Serialize};
 use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
@@ -54,5 +56,20 @@ pub fn multicast<R: Runtime>(app: &AppHandle<R>, on: bool) {
         && let Err(e) = platform.0.run_mobile_plugin::<serde_json::Value>("multicast", MulticastArgs { on })
     {
         eprintln!("QuantumShield: multicast lock {}: {e}", if on { "not taken" } else { "not released" });
+    }
+}
+
+#[derive(Serialize)]
+struct ScanArgs {
+    paths: Vec<String>,
+}
+
+/// Adds received files to Android's media index. Best effort: the files are saved either way, and
+/// the Files app still finds them by browsing to Download/QuantumShield.
+pub fn media_scan<R: Runtime>(app: &AppHandle<R>, paths: Vec<String>) {
+    if let Some(platform) = app.try_state::<Platform<R>>()
+        && let Err(e) = platform.0.run_mobile_plugin::<serde_json::Value>("scanFiles", ScanArgs { paths })
+    {
+        eprintln!("QuantumShield: received files not added to the media index: {e}");
     }
 }

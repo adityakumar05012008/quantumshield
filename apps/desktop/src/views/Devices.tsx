@@ -29,7 +29,7 @@ export function Devices({
         <div className="empty card">
           <h2>No paired devices yet</h2>
           <p>
-            Pair your other computers to send files between them. Both devices need QuantumShield and the same network. Choose
+            Pair your other devices to send files between them. Both devices need QuantumShield and the same network. Choose
             <strong> Add a device</strong> on one of them.
           </p>
         </div>
@@ -135,7 +135,9 @@ function SetAddress({ peer, onClose, notify }: { peer: PeerInfo; onClose: () => 
   async function save() {
     try {
       await api.setPeerAddress(peer.device_id, addr);
-      notify(`Will reach ${peer.name} at ${addr.trim()}.`);
+      // "Save and connect": try now, not only when there is something to send.
+      await api.connect(peer.device_id).catch(() => {});
+      notify(`Connecting to ${peer.name} at ${addr.trim()}.`);
       onClose();
     } catch (e) {
       setError(errorText(e));
@@ -150,7 +152,16 @@ function SetAddress({ peer, onClose, notify }: { peer: PeerInfo; onClose: () => 
         </p>
         <label>
           IP address and port
-          <input value={addr} onChange={(e) => setAddr(e.target.value)} placeholder="192.168.1.20:47801" autoFocus />
+          <input
+            value={addr}
+            onChange={(e) => setAddr(e.target.value)}
+            placeholder="192.168.1.20:47801"
+            inputMode="url"
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            autoFocus
+          />
         </label>
         {error && <p className="error">{error}</p>}
         <div className="row end">

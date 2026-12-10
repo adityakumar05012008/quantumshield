@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
+import { Format, scan } from "@tauri-apps/plugin-barcode-scanner";
 import { api, errorText, type InviteInfo, type ManualPairingInfo, type MeInfo, type PairingRequest } from "../api";
-import { Fingerprint, Modal, Spinner } from "../ui";
+import { isMobile } from "../platform";
+import { Fingerprint, Modal, QrCode, Spinner } from "../ui";
 
 type Mode = "choose" | "invite" | "join" | "open-manual" | "join-manual";
 
@@ -51,13 +53,37 @@ export function AddDevice({
     setMode("choose");
   }
 
-  async function join() {
+  async function join(invitation = text) {
     setError("");
     try {
-      await api.join(text.trim());
+      await api.join(invitation.trim());
       setJoining(true);
     } catch (e) {
       setError(errorText(e));
+    }
+  }
+
+  /** Phones: read the other device's invitation with the camera, then connect at once. */
+  async function scanInvite() {
+    setError("");
+    try {
+      const r = await scan({ formats: [Format.QRCode], windowed: false });
+      const found = r.content.trim();
+      if (!found.startsWith("QS1INV:")) {
+        setError("That QR code is not a QuantumShield invitation.");
+        return;
+      }
+      setText(found);
+      await join(found);
+    } catch (e) {
+      const msg = errorText(e);
+      // Closing the camera is not an error worth showing.
+      if (/cancel/i.test(msg)) return;
+      setError(
+        /permission/i.test(msg)
+          ? "QuantumShield needs the camera to scan. Allow it in Settings, or paste the invitation instead."
+          : msg,
+      );
     }
   }
 
@@ -107,10 +133,16 @@ export function AddDevice({
         <div className="choices">
           <button className="choice" onClick={createInvite}>
             <strong>Invite from this device</strong>
-            <span>Create a one-time invitation, then enter it on the other device.</span>
+            <span>Show a one-time invitation as a QR code and as text, for the other device.</span>
           </button>
+          {isMobile() && (
+            <button className="choice" onClick={scanInvite}>
+              <strong>Scan an invitation</strong>
+              <span>The other device shows a QR code. Point the camera at it.</span>
+            </button>
+          )}
           <button className="choice" onClick={() => setMode("join")}>
-            <strong>Enter an invitation</strong>
+            <strong>{isMobile() ? "Paste an invitation" : "Enter an invitation"}</strong>
             <span>The other device already shows an invitation.</span>
           </button>
           <details className="other-ways">
@@ -179,6 +211,7 @@ export function AddDevice({
                   onChange={(e) => setAddress(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && address.trim() && void joinManual()}
                   placeholder="192.168.1.20"
+                  inputMode="url"
                   autoFocus
                   spellCheck={false}
                   autoCapitalize="off"
@@ -200,14 +233,23 @@ export function AddDevice({
       {mode === "invite" && invite && (
         <div className="stack">
           <p>
-            Give this text to your other device through something you trust, for example a message to yourself or typing it
-            in. It is <strong>secret</strong>, works once, and expires in{" "}
+            On a phone, choose <strong>Add a device → Scan an invitation</strong> and point it at this code. Otherwise,
+            give the text below to your other device through something you trust, for example a message to yourself. It is{" "}
+            <strong>secret</strong>, works once, and expires in{" "}
             <strong>
               {mm}:{ss}
             </strong>
-            .
+            . Do not show it where others can see or photograph it.
           </p>
-          <textarea className="invite-text" readOnly value={invite.text} rows={4} onFocus={(e) => e.currentTarget.select()} />
+          {invite.qr_size > 0 && (
+            <div className="qr-wrap">
+              <QrCode size={invite.qr_size} modules={invite.qr} label="Invitation QR code" />
+            </div>
+          )}
+          <details>
+            <summary>Show the invitation as text</summary>
+            <textarea className="invite-text" readOnly value={invite.text} rows={4} onFocus={(e) => e.currentTarget.select()} />
+          </details>
           <div className="row">
             <button className="primary" onClick={copy}>
               {copied ? "Copied" : "Copy invitation"}
@@ -231,10 +273,20 @@ export function AddDevice({
             <>
               <label>
                 Invitation from the other device
-                <textarea className="invite-text" value={text} onChange={(e) => setText(e.target.value)} rows={4} placeholder="QS1INV:…" autoFocus />
+                <textarea
+                  className="invite-text"
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  rows={4}
+                  placeholder="QS1INV:…"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  autoFocus
+                />
               </label>
               <div className="row">
-                <button className="primary" onClick={join} disabled={!text.trim().startsWith("QS1INV:")}>
+                <button className="primary" onClick={() => join()} disabled={!text.trim().startsWith("QS1INV:")}>
                   Connect
                 </button>
                 <button onClick={() => setMode("choose")}>Back</button>

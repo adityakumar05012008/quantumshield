@@ -136,6 +136,16 @@ fn forward_events<R: Runtime>(app: &AppHandle<R>, core: &Core) {
                         }
                         _ => {}
                     }
+                    #[cfg(target_os = "android")]
+                    if let CoreEvent::Transfer(t) = &ev
+                        && t.direction == "receive"
+                        && matches!(t.state, TransferState::Completed | TransferState::Failed { .. })
+                        && !t.received.is_empty()
+                    {
+                        let paths = t.received.iter().map(|f| f.path.clone()).collect();
+                        let app = app.clone();
+                        tauri::async_runtime::spawn_blocking(move || android::media_scan(&app, paths));
+                    }
                     if background::needs_decision(&ev).is_some_and(|key| decisions.insert(key)) {
                         background::show_main(&app, false);
                     }
@@ -403,6 +413,17 @@ fn dev_data_dir() -> Option<PathBuf> {
     if cfg!(debug_assertions) { std::env::var_os("QS_DATA_DIR").map(PathBuf::from) } else { None }
 }
 
+/// Where received files go by default: a QuantumShield folder in the user's Downloads. On Android
+/// that is the shared Download folder, which the Files app shows; Tauri's download folder there is
+/// the app's private one (`Android/data/…`), which people cannot browse to.
+fn received_files_dir<R: Runtime>(app: &AppHandle<R>, data_dir: &std::path::Path) -> PathBuf {
+    #[cfg(target_os = "android")]
+    if let Ok(shared) = app.path().home_dir() {
+        return shared.join("Download").join("QuantumShield");
+    }
+    app.path().download_dir().unwrap_or_else(|_| data_dir.join("Downloads")).join("QuantumShield")
+}
+
 /// The app without its window system: plugins, state and commands. `dirs` overrides the
 /// platform folders (tests).
 pub fn app_builder<R: Runtime>(builder: Builder<R>, dirs: Option<Dirs>) -> Builder<R> {
@@ -419,8 +440,7 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>, dirs: Option<Dirs>) -> Build
                 Some(data_dir) => Dirs { download_dir: data_dir.join("Downloads"), data_dir, low_memory_kdf: false },
                 None => {
                     let data_dir = app.path().app_data_dir()?;
-                    let download_dir =
-                        app.path().download_dir().unwrap_or_else(|_| data_dir.join("Downloads")).join("QuantumShield");
+                    let download_dir = received_files_dir(app.handle(), &data_dir);
                     Dirs { data_dir, download_dir, low_memory_kdf: false }
                 }
             };

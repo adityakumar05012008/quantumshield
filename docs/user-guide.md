@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Document | Installation guide and user guide (required documents, QS-DOC-04 §6) |
-| Date | 2026-12-10 |
-| Applies to | Version 0.1 (development): the desktop app and the `qs` command-line client |
+| Date | 2026-12-11 |
+| Applies to | Version 0.1 (development): the desktop app, the Android app (in development) and the `qs` command-line client |
 
 > **Before you rely on it.** QuantumShield 0.1 has not been audited, and its builds are not code-signed. Read [Known limitations](known-limitations.md) first. Most importantly, both devices must be on the same network (or reachable over a VPN); there is no internet relay yet.
 
@@ -56,7 +56,21 @@ The result is in `apps/desktop/src-tauri/target/release/bundle/`:
 
 On Windows, closing the window quits the app: other devices can reach this one only while it is open.
 
-### 1.3 Build the command-line client
+### 1.3 Build the Android app (development)
+
+The Android app is the same app as the desktop one, with a phone layout. It needs Android 11 or later. There is no store release.
+
+Prerequisites, in addition to 1.1: JDK 17, the Android SDK with build tools and NDK, and the Rust target (`rustup target add aarch64-linux-android`). Set `JAVA_HOME`, `ANDROID_HOME` and `NDK_HOME`. Then:
+
+```bash
+cd apps/desktop && npm ci && npx tauri android build --apk --target aarch64
+```
+
+The APK is under `apps/desktop/src-tauri/gen/android/app/build/outputs/apk/`. A release APK must be signed before Android installs it: put your own keystore's details in `src-tauri/gen/android/keystore.properties` (never commit it). A debug build (`--debug`) is signed with the SDK's debug key and is for testing only.
+
+**Installing on a phone.** Copy the APK to the phone and open it. Android asks you to allow installing apps from the app you opened it with (Files, a browser); allow it for that install only, then turn it off again. Google Play Protect may warn that it does not know the app. Install only an APK you built yourself or got from someone you trust.
+
+### 1.4 Build the command-line client
 
 ```bash
 cargo build --release --bin qs
@@ -85,9 +99,11 @@ Creating the keys takes a few seconds. After that, the app asks for the passphra
 
 Both devices need QuantumShield and must be on the same network.
 
-1. On device A: **Devices → Add a device → Invite from this device.** A one-time invitation appears (`QS1INV:…`). It is valid for 10 minutes.
-2. Get that text to device B in a way you trust: a note to yourself, a message to your own account, or typing it in. **Treat it as secret**: anyone who has it while it is valid can try to pair with A. You would still see their fingerprint and have to approve them.
-3. On device B: **Devices → Add a device → Enter an invitation**, paste the text, and choose **Connect**.
+1. On device A: **Devices → Add a device → Invite from this device.** A one-time invitation appears as a QR code, and as text (`QS1INV:…`) under **Show the invitation as text**. It is valid for 10 minutes.
+2. **If device B is a phone:** on the phone, choose **Devices → Add a device → Scan an invitation**, and point the camera at A's QR code. The first time, allow QuantumShield to use the camera. It connects as soon as it reads the code.
+3. **Otherwise:** get the text to device B in a way you trust: a note to yourself, a message to your own account, or typing it in. On device B, choose **Devices → Add a device → Enter an invitation** (**Paste an invitation** on a phone), paste the text, and choose **Connect**.
+
+   Either way, **treat the invitation as secret**: anyone who sees the code or the text while it is valid can try to pair with A. Do not show it where others can see or photograph it. They would still need your approval after comparing fingerprints.
 4. Both devices now show **Confirm the other device**, with both fingerprints. **Compare the fingerprints on the two screens**: side by side, or read them aloud. Each device must show the other's own fingerprint (under This device). If anything differs, choose **Decline**.
 5. Tick the box and choose **Pair** on both devices.
 
@@ -106,11 +122,11 @@ A's window closes after one device pairs, after 10 minutes, or after 3 attempts 
 
 ## 4. Send and receive files
 
-* **Send.** Choose **Send** or a device's **Send files**. Tick one or more devices, then add files and folders (or drop them on the window), add a note if you like, and choose **Send**.
+* **Send.** Choose **Send** or a device's **Send files**. Tick one or more devices, then add files and folders (or drop them on the window), add a note if you like, and choose **Send**. On a phone, **Add files…** opens Android's file picker; folders cannot be sent from a phone yet.
   - Sending to several devices hashes the files once, then gives each device a transfer of its own, signed for it alone. Each device accepts or declines on its own.
   - QuantumShield first hashes every file and signs a list of them.
   - If the other device is not reachable, the transfer waits until it is, as long as both apps stay open.
-* **Receive.** An incoming offer appears under **Transfers → Needs your decision**, with the sender, file names, size and note. Choose **Accept** (saves to `Downloads/QuantumShield`), **Accept to folder…**, or **Decline**. Nothing is saved without your approval.
+* **Receive.** An incoming offer appears under **Transfers → Needs your decision**, with the sender, file names, size and note. Choose **Accept** (saves to `Downloads/QuantumShield`; on Android, `Download/QuantumShield`, which the Files app shows), **Accept to folder…** (computers only), or **Decline**. Nothing is saved without your approval.
   - If the offer includes apps, installers, scripts or other files that can run programs when opened, it says so and names them. Accept only if you expected them from that device: a paired device can still send something harmful if it has been taken over. Received files are never made executable, and macOS asks before opening anything downloaded.
 * **Verification.**
   - Every chunk is authenticated as it arrives, and every file is checked against the sender's signed hash before it appears under its real name.
@@ -141,10 +157,10 @@ A's window closes after one device pairs, after 10 minutes, or after 3 attempts 
 
 ## 7. Where things are
 
-| | macOS | Windows | Linux |
-|---|---|---|---|
-| Identity, keys, paired devices | `~/Library/Application Support/app.quantumshield.desktop/` | `%APPDATA%\app.quantumshield.desktop\` | `~/.local/share/app.quantumshield.desktop/` |
-| Received files (default) | `~/Downloads/QuantumShield/` | `Downloads\QuantumShield\` | `~/Downloads/QuantumShield/` |
+| | macOS | Windows | Linux | Android |
+|---|---|---|---|---|
+| Identity, keys, paired devices | `~/Library/Application Support/app.quantumshield.desktop/` | `%APPDATA%\app.quantumshield.desktop\` | `~/.local/share/app.quantumshield.desktop/` | the app's private storage (other apps and the Files app cannot open it) |
+| Received files (default) | `~/Downloads/QuantumShield/` | `Downloads\QuantumShield\` | `~/Downloads/QuantumShield/` | `Download/QuantumShield` (Files app → Downloads) |
 
 * The key files are encrypted under your passphrase. The trust store (paired devices) is encrypted and authenticated with a storage key, which is itself kept encrypted under your passphrase.
 * The transfer history (`history.db`) is encrypted the same way. It holds the last 500 finished transfers: device names, file names, sizes, notes, where received files were saved and their SHA-384 hashes. **Transfers → Clear history…** empties it.
@@ -156,5 +172,6 @@ A's window closes after one device pairs, after 10 minutes, or after 3 attempts 
 ## 8. Good practice
 
 * Compare fingerprints every time you pair. It is the step that stops an attacker who can intercept the connection.
+* On a phone, **Back** closes what is open, then returns to Devices; Back on Devices closes the app, which locks it.
 * Keep the passphrase strong and unique. Lock the app (This device → Lock, or Lock in the menu-bar icon's menu) or quit it when you step away. On macOS, closing the window is not enough: the app keeps running with its keys unlocked until it locks itself (30 minutes without use by default). Locking stops the service, closes connections and releases the unlocked keys; the passphrase is needed again.
 * Keep your operating system updated. QuantumShield cannot protect files from malware on the computer itself.

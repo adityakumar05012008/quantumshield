@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, errorText, type LogEntry, type MeInfo, type SecurityLogInfo } from "../api";
 import { Fingerprint, formatTime } from "../ui";
+import { isMobile, osName, shownFolder } from "../platform";
 
 /** The tamper-evident log on disk: checked when Activity opens, and on request. */
 function SecurityLogStatus() {
@@ -55,7 +56,7 @@ function SecurityLogStatus() {
       </div>
       <p className="muted small">
         Pairings, refusals, revocations and failed checks are kept on disk, encrypted and chained, so a changed or removed
-        entry shows. This makes tampering evident; it cannot stop malware running on this computer.
+        entry shows. This makes tampering evident; it cannot stop malware running on this device.
       </p>
     </div>
   );
@@ -140,7 +141,7 @@ function AutoLockSetting() {
       )}
       {error && <p className="error">{error}</p>}
       <p className="hint">
-        Locking forgets the keys, so nobody using this computer can send, accept or pair in your name. While locked, your
+        Locking forgets the keys, so nobody using this device can send, accept or pair in your name. While locked, your
         devices cannot reach this one and offers cannot arrive. A transfer that is running holds it off; time asleep counts.
       </p>
     </div>
@@ -203,16 +204,26 @@ export function ThisDevice({ me, downloadDir, onLock }: { me: MeInfo; downloadDi
         </div>
         <div>
           <h3>Received files go to</h3>
-          <p className="mono">{downloadDir}</p>
+          <p className="mono">{shownFolder(downloadDir)}</p>
         </div>
-        <div>
-          <h3>When you close the window</h3>
-          <p>
-            QuantumShield keeps running {isMac ? "in the menu bar" : "in the system tray"}, so your devices can still reach
-            this one, until it locks itself (below). Offers and pairing requests bring the window back. To stop it, choose Quit from its{" "}
-            {isMac ? "menu-bar icon" : "tray icon"}, or Lock to close the connections and forget the keys.
-          </p>
-        </div>
+        {isMobile() ? (
+          <div>
+            <h3>When you leave the app</h3>
+            <p>
+              {osName()} may pause QuantumShield while it is in the background, so keep it open while you send or receive. Back on
+              the Devices screen closes it and locks it; so does Lock, above.
+            </p>
+          </div>
+        ) : (
+          <div>
+            <h3>When you close the window</h3>
+            <p>
+              QuantumShield keeps running {isMac ? "in the menu bar" : "in the system tray"}, so your devices can still reach
+              this one, until it locks itself (below). Offers and pairing requests bring the window back. To stop it, choose Quit from
+              its {isMac ? "menu-bar icon" : "tray icon"}, or Lock to close the connections and forget the keys.
+            </p>
+          </div>
+        )}
         <AutoLockSetting />
         <div>
           <h3>Device ID</h3>

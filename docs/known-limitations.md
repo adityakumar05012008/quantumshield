@@ -4,7 +4,7 @@
 |---|---|
 | Document | Known limitations (required document, QS-DOC-04 §6) |
 | Date | 2026-12-11 |
-| Applies to | Version 0.1 (development): `qs` CLI and the desktop app |
+| Applies to | Version 0.1 (development): `qs` CLI, the desktop app and the Android app (in development) |
 
 This list is meant to be complete and plain. If something is not here and you think it should be, it is a documentation bug.
 
@@ -95,4 +95,13 @@ This list is meant to be complete and plain. If something is not here and you th
   - Developed and tested on macOS (Apple silicon).
   - CI runs the whole test suite on Linux, macOS and Windows, and passed on commit `8f56851` (QS-VR-018).
   - Windows installers are built by CI and published as development pre-releases. The project has not tried the desktop app by hand on Windows or Linux.
-* **No mobile apps.**
+* **The Android app is new and lightly tested.**
+  - It has been tried only on the Android emulator (Android 16, arm64): creating an identity, pairing with a Mac by invitation, and sending and receiving files in both directions. It has not been tried on a real phone, on other Android versions, or over Wi-Fi discovery (the emulator's network cannot carry it).
+  - Scanning an invitation's QR code has not been tried with a real camera. The QR codes the app shows were checked with a separate decoder.
+  - Builds are for arm64 phones only (nearly all current phones). There is no store release, and no build signed with a release key: a build signed with a development key cannot be updated by one signed with another key.
+  - Android may pause the app in the background, and there is no background service: keep the app open while sending or receiving.
+  - Other devices list an Android phone as "Linux": the identity format has no code for Android yet, and adding one would stop the phone pairing with builds already installed.
+  - Received files go to the shared Download/QuantumShield folder. Android's shared storage has no Unix permissions, so the partial data of a transfer in progress (in the hidden `.qs-partial` folder) is protected by Android's own rules instead: other apps cannot open it unless you gave them "All files access", and such apps can read every received file anyway.
+  - Files you send are first copied into the app's private storage (Android gives apps links, not files). The copies are deleted 7 days later, when the app starts.
+* **An address set by hand is forgotten when the app restarts** (all platforms). Set it again, or rely on discovery where the network allows it.
+* **No iOS app.** The code has the hooks for it, but there is no iOS build.

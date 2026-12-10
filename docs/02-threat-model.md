@@ -4,7 +4,7 @@
 |---|---|
 | Document | QS-DOC-02 |
 | Status | **Draft v0.1, for review** |
-| Date | 2026-12-10 |
+| Date | 2026-12-11 |
 | Stage | 1–2 |
 | Depends on | QS-DOC-01 Research Report |
 | Feeds | QS-DOC-03 Cryptographic Architecture, Security Testing Report (Stage 8) |
@@ -243,6 +243,7 @@ Evidence names a test, a document or an entry in the [vulnerability register](vu
 | EP-7 | I | Physical access to an unlocked app (§7) | Locks itself after a time without use (30 min by default), and by hand | ✓ | QS-VR-003 |
 | EP-7 | D | Log flood fills the disk | 30 security events a minute, the rest summed up; about 2 MiB kept | ✓ | `floods_are_summed_up_and_files_rotate_without_breaking_the_chain` |
 | EP-8 | I | Received files on disk (T-13) | Plaintext by design; full-disk encryption is the protection | — | known limitations §3 |
+| EP-8 | I | Other apps on a phone read a transfer's partial data | Android: kept in a hidden folder inside Download/QuantumShield, where scoped storage keeps other apps out unless you gave them "All files access" (such apps can read every received file too). Android's shared storage has no Unix permissions. | ◐ | known limitations §7 |
 | EP-9 | T | Malicious dependency update (T-25) | Lockfiles; cargo-deny (advisories, bans, sources; licences for the workspace); npm audit; Dependabot weekly; actions pinned to commit SHAs; a CycloneDX bill of materials per CI run | ◐ | [dependency audit](dependency-audit.md) |
 | EP-9 | T | Unvetted crates | `cargo-vet` not set up | ✗ | QS-VR-010 |
 | EP-9 | T | A vulnerable pattern merged unnoticed | CodeQL (Rust, TypeScript, workflows) on each push to `main` and `stage7`, each pull request and weekly; clippy with `-D warnings`; fuzzing | ◐ | QS-VR-022 (CodeQL has not run yet) |

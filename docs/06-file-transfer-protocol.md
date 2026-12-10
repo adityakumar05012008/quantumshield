@@ -4,7 +4,7 @@
 |---|---|
 | Document | QS-DOC-06 (required document #6) |
 | Status | **Draft v0.1.** Implemented in `crates/qs-transfer` (Stage 5), except where §10 says otherwise. Not externally reviewed. |
-| Date | 2026-12-10 |
+| Date | 2026-12-11 |
 | Depends on | QS-DOC-03 §8 (record layer), §11 (file transfer cryptography), §13 (key storage) |
 | Protocol version | QS1 transfer `0x0001` |
 
@@ -119,7 +119,7 @@ Free space is checked when the user accepts, because that is when the destinatio
 
 Only then does the user see the offer: sender's name and fingerprint, file names, sizes, total, and the note.
 
-**Apps and scripts.** The receiver also lists the entries that can run code when opened, by name (`qs-transfer::kinds`): a runnable extension on the file or on any folder it is in (an `.app` bundle is listed once, not file by file), covering apps, installers, disk images, scripts, shortcuts, configuration profiles and Office documents with macros on macOS, Windows and Linux. A name containing characters that reorder how it is displayed (U+200E/F, U+061C, U+202A–U+202E, U+2066–U+2069) is listed too, whatever its extension, because they are used to disguise `.exe` as `.pdf`. Those characters are shown as U+FFFD in every name the user sees. The offer shows a warning naming them (at most 20, with the total). This warning is advice for the user, not a check: nothing is refused for its extension or contents. Since QS-VR-019, the path rules below also refuse those reordering characters outright, so an offer containing one is refused as malformed, and the sender's scan refuses to send such a name. Received files are never executable (mode `0644`) and are marked as downloaded (§6), so the operating system also asks before opening them.
+**Apps and scripts.** The receiver also lists the entries that can run code when opened, by name (`qs-transfer::kinds`): a runnable extension on the file or on any folder it is in (an `.app` bundle is listed once, not file by file), covering apps, installers, disk images, scripts, shortcuts, configuration profiles and Office documents with macros on macOS, Windows and Linux, and app packages for Android and iOS (`.apk` and its bundles, `.ipa`). A name containing characters that reorder how it is displayed (U+200E/F, U+061C, U+202A–U+202E, U+2066–U+2069) is listed too, whatever its extension, because they are used to disguise `.exe` as `.pdf`. Those characters are shown as U+FFFD in every name the user sees. The offer shows a warning naming them (at most 20, with the total). This warning is advice for the user, not a check: nothing is refused for its extension or contents. Since QS-VR-019, the path rules below also refuse those reordering characters outright, so an offer containing one is refused as malformed, and the sender's scan refuses to send such a name. Received files are never executable (mode `0644`) and are marked as downloaded (§6), so the operating system also asks before opening them.
 
 ## 5. Path validation
 
@@ -144,7 +144,7 @@ Both sides keep transfer state in the app data folder, sealed with the device st
 | Sender | Signed manifest, TK (sealed), source paths, per-entry "sent" status | Done, cancelled or `expires_at` |
 | Receiver | Signed manifest, TK (sealed), leaves, per-entry chunk bitmaps, the quarantine files, destination folder | Done (TK erased, record kept as history), cancelled or `expires_at` |
 
-**Quarantine.** Chunks are written at offset `chunk_index × chunk_size` into `<destination>/.qs-partial/<transfer_id hex>/<entry_index>` with owner-only permissions. Nothing is visible under its real name until the whole file verifies (DOC-03 §11.6 step 5). Then it is renamed into place atomically, under a free name (`name (1).ext` …) if the target exists, with no executable bits, and with the OS quarantine attribute (macOS `com.apple.quarantine`, Windows `Zone.Identifier`).
+**Quarantine.** Chunks are written at offset `chunk_index × chunk_size` into `<destination>/.qs-partial/<transfer_id hex>/<entry_index>` with owner-only permissions. (Android's shared storage, where the Android app saves by default, has no Unix permissions; there Android's scoped storage decides which apps may open files, and keeps other accounts' storage apart.) Nothing is visible under its real name until the whole file verifies (DOC-03 §11.6 step 5). Then it is renamed into place atomically, under a free name (`name (1).ext` …) if the target exists, with no executable bits, and with the OS quarantine attribute (macOS `com.apple.quarantine`, Windows `Zone.Identifier`).
 
 **Crash recovery.** On restart the receiver re-reads every chunk marked present, recomputes its leaf hash, and clears the bit on a mismatch, before trusting the bitmap (DOC-03 §11.7).
 

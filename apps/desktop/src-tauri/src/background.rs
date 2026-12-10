@@ -7,7 +7,9 @@
 //! aborts the app if missing, and a second launch there would start a second copy.
 
 use qs_core::{CoreEvent, TransferState};
-use tauri::{AppHandle, Manager, Runtime, UserAttentionType};
+use tauri::{AppHandle, Runtime};
+#[cfg(desktop)]
+use tauri::{Manager, UserAttentionType};
 
 #[cfg(target_os = "macos")]
 pub(crate) use tray::{install, keeps_running, refresh};
@@ -41,8 +43,12 @@ pub(crate) fn needs_decision(ev: &CoreEvent) -> Option<String> {
 }
 
 /// Brings the main window back. `focus`: also make it the active window (the user asked for it);
-/// otherwise only ask for attention (Dock bounce, taskbar flash).
+/// otherwise only ask for attention (Dock bounce, taskbar flash). On a phone the app has no window
+/// to raise: the decision waits on its screen.
 pub(crate) fn show_main<R: Runtime>(app: &AppHandle<R>, focus: bool) {
+    #[cfg(mobile)]
+    let _ = (app, focus);
+    #[cfg(desktop)]
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();

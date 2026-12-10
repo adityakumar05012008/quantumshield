@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { api, errorText, type PeerInfo } from "../api";
+import { isMobile } from "../platform";
 import { Spinner, StatusDot, baseName } from "../ui";
 
 export function Send({
@@ -43,8 +44,17 @@ export function Send({
   }, []);
 
   async function pick(directory: boolean) {
-    const r = await open({ multiple: true, directory });
-    if (r) add(Array.isArray(r) ? r : [r]);
+    setError("");
+    try {
+      // Phones hand out content links, not paths: the Rust side copies the chosen files first.
+      if (isMobile()) add(await api.pickFiles());
+      else {
+        const r = await open({ multiple: true, directory });
+        if (r) add(Array.isArray(r) ? r : [r]);
+      }
+    } catch (e) {
+      setError(errorText(e));
+    }
   }
 
   // Only devices that are still paired count.
@@ -112,7 +122,7 @@ export function Send({
         </fieldset>
         <div className={dragging ? "dropzone active" : "dropzone"}>
           {paths.length === 0 ? (
-            <p>Drop files or folders here, or add them below.</p>
+            <p>{isMobile() ? "Add the files to send below." : "Drop files or folders here, or add them below."}</p>
           ) : (
             <ul className="files">
               {paths.map((p) => (
@@ -128,7 +138,7 @@ export function Send({
         </div>
         <div className="row">
           <button onClick={() => pick(false)}>Add files…</button>
-          <button onClick={() => pick(true)}>Add a folder…</button>
+          {!isMobile() && <button onClick={() => pick(true)}>Add a folder…</button>}
           {paths.length > 0 && <button onClick={() => setPaths([])}>Clear</button>}
         </div>
         <label>

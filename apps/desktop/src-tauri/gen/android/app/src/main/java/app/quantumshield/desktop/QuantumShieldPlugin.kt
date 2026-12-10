@@ -3,6 +3,7 @@ package app.quantumshield.desktop
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.provider.OpenableColumns
@@ -25,6 +26,11 @@ class MulticastArgs {
   var on: Boolean = false
 }
 
+@InvokeArg
+class ScanArgs {
+  var paths: Array<String> = arrayOf()
+}
+
 /**
  * Android services the Rust side calls (src-tauri/src/android.rs); the web view never calls this
  * plugin directly.
@@ -35,6 +41,9 @@ class MulticastArgs {
  *   then removed when the app starts.
  * - multicast: a Wi-Fi multicast lock, held while the service runs, so other devices'
  *   announcements arrive.
+ * - scanFiles: adds received files to Android's media index. They are verified in a hidden
+ *   folder and then moved into Download/QuantumShield, and Android does not index moved files on
+ *   its own: without this, the file picker, Files' Downloads view and gallery apps do not list them.
  */
 @TauriPlugin
 class QuantumShieldPlugin(private val activity: Activity) : Plugin(activity) {
@@ -68,6 +77,15 @@ class QuantumShieldPlugin(private val activity: Activity) : Plugin(activity) {
     } catch (e: Exception) {
       invoke.reject("The Wi-Fi multicast lock failed: ${e.message}")
     }
+  }
+
+  @Command
+  fun scanFiles(invoke: Invoke) {
+    val args = invoke.parseArgs(ScanArgs::class.java)
+    if (args.paths.isNotEmpty()) {
+      MediaScannerConnection.scanFile(activity.applicationContext, args.paths, null, null)
+    }
+    invoke.resolve()
   }
 
   @Command

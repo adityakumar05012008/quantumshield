@@ -20,6 +20,8 @@ import { Transfers } from "./views/Transfers";
 import { Activity, ThisDevice } from "./views/Info";
 import { Hero, SpaceScreen } from "./views/Hero";
 import { Spinner } from "./ui";
+import { setPlatform } from "./platform";
+import { useBackButton } from "./back";
 
 type Gate = { kind: "loading" } | { kind: "create" } | { kind: "unlock" } | { kind: "ready"; me: MeInfo };
 
@@ -31,6 +33,7 @@ export function App() {
   const refreshGate = useCallback(async () => {
     try {
       const s = await api.status();
+      setPlatform(s.platform);
       setDownloadDir(s.download_dir);
       if (s.unlocked) setGate({ kind: "ready", me: await api.me() });
       else setGate({ kind: s.exists ? "unlock" : "create" });
@@ -221,6 +224,13 @@ function Main({
       for (const k of kinds) window.removeEventListener(k, used);
     };
   }, [notify, reloadAll]);
+
+  // Android's Back: dialogs close first (useBackClose), then other sections return to Devices.
+  useBackButton(() => {
+    if (tab === "devices") return false;
+    setTab("devices");
+    return true;
+  });
 
   const pending = transfers.filter((t) => t.state.kind === "awaiting_decision").length;
   const active = transfers.filter((t) => t.state.kind === "running").length;

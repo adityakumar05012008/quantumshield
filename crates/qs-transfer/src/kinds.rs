@@ -7,7 +7,7 @@
 //! downloaded (`fsops`), so the operating system asks before running them.
 
 /// Extensions (lower case, without the dot) of files that run code or install something when
-/// opened, on macOS, Windows or Linux.
+/// opened, on macOS, Windows, Linux, Android or iOS.
 const RUNNABLE: &[&str] = &[
     // macOS
     "app",
@@ -100,6 +100,12 @@ const RUNNABLE: &[&str] = &[
     "tcl",
     "jar",
     "jnlp",
+    // Android and iOS: app packages and the split-package bundles side-loading tools install
+    "apk",
+    "apks",
+    "apkm",
+    "xapk",
+    "ipa",
     // Office documents that carry macros
     "docm",
     "dotm",
@@ -171,6 +177,9 @@ mod tests {
             "image.dmg",
             "profile.mobileconfig",
             "deploy.ps1",
+            "Download/game.APK",
+            "bundle.xapk",
+            "App.ipa",
         ] {
             assert!(may_run_code(p), "{p}");
         }
