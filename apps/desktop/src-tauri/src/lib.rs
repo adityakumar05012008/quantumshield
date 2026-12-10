@@ -9,7 +9,9 @@ use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use qs_core::{Config, Core, CoreEvent, InviteInfo, LogEntry, MeInfo, PeerInfo, TransferInfo, TransferState};
+use qs_core::{
+    Config, Core, CoreEvent, InviteInfo, LogEntry, ManualPairingInfo, MeInfo, PeerInfo, TransferInfo, TransferState,
+};
 use qs_identity::RevocationReason;
 use serde::Serialize;
 use tauri::{AppHandle, Builder, Emitter, Manager, RunEvent, Runtime, State};
@@ -220,6 +222,22 @@ async fn join(state: State<'_, AppState>, text: String) -> CmdResult<u64> {
 }
 
 #[tauri::command]
+async fn open_manual_pairing(state: State<'_, AppState>) -> CmdResult<ManualPairingInfo> {
+    state.core().await?.open_manual_pairing().map_err(|e| e.0)
+}
+
+#[tauri::command]
+async fn cancel_manual_pairing(state: State<'_, AppState>) -> CmdResult<()> {
+    state.core().await?.cancel_manual_pairing();
+    Ok(())
+}
+
+#[tauri::command]
+async fn pair_with_address(state: State<'_, AppState>, address: String) -> CmdResult<u64> {
+    state.core().await?.pair_with_address(&address).await.map_err(|e| e.0)
+}
+
+#[tauri::command]
 async fn decide_pairing(state: State<'_, AppState>, pairing_id: u64, approve: bool) -> CmdResult<()> {
     state.core().await?.decide_pairing(pairing_id, approve).map_err(|e| e.0)
 }
@@ -322,6 +340,9 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>, dirs: Option<Dirs>) -> Build
         log,
         invite,
         cancel_invite,
+        open_manual_pairing,
+        cancel_manual_pairing,
+        pair_with_address,
         join,
         decide_pairing,
         send,

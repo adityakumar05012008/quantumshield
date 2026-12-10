@@ -67,7 +67,7 @@ The server waits at most 10 s for both preambles. The envelope is at most 1024 b
 | 0x00 | `NORMAL` | QSH closed in an orderly way first (DOC-03 §8.4). |
 | 0x51 | `UNKNOWN_PEER` | The session envelope did not open under any paired device's key. |
 | 0x52 | `DUPLICATE` | A session with this device is already up (§3.3). |
-| 0x53 | `NOT_ACCEPTING` | No live invitation, manual pairing not offered, or shutting down. |
+| 0x53 | `NOT_ACCEPTING` | No live invitation, pairing by address not open, or shutting down. |
 | 0x54 | `PROTOCOL` | Wrong preamble or stream layout. |
 | 0x55 | `QSH_FAILED` | QSH failed or a fatal record-layer error. The reason goes to the local security log, not on the wire. |
 
@@ -88,7 +88,9 @@ If two connections between the same pair complete QSH at the same time, both sid
 
 ### 3.4 Pairing purpose
 
-`pairing_invite` runs QSH in `pairing_invite` mode against the inviter's live invitation (DOC-03 §5.1: 10 minutes, single use, burned after 3 failures). At most one pairing attempt runs at a time. The decision exchange follows (DOC-03 §5.3). Each user sees the other device's name and fingerprint and must approve; nothing is stored unless both approve. A 5-minute limit applies to the decision. `pairing_manual` is refused with `NOT_ACCEPTING` in this version.
+`pairing_invite` runs QSH in `pairing_invite` mode against the inviter's live invitation (DOC-03 §5.1: 10 minutes, single use, burned after 3 failures). At most one pairing attempt runs at a time. The decision exchange follows (DOC-03 §5.3). Each user sees the other device's name and fingerprint and must approve; nothing is stored unless both approve. A 5-minute limit applies to the decision.
+
+`pairing_manual` (DOC-03 §5.2) runs QSH in `pairing_manual` mode, with no PairProof. The responder accepts it only while its user has opened pairing by address: 10 minutes, one attempt at a time, closed by a pairing or by 3 attempts that do not pair; otherwise it closes with `NOT_ACCEPTING`. The initiator connects to an address its user typed, without a certificate pin. The decision exchange is the same, and both devices mark the confirmation as manual: the user must confirm comparing every group of digits, and `fingerprints_compared` must be set for an approval to count. Trust records store `pairing_method = manual`.
 
 ### 3.5 Session lifecycle
 
@@ -173,5 +175,5 @@ The test record is `docs/test-reports/stage4-network.md`. Tests cover:
 | ICE (NAT traversal) and TURN relay | Not started (same dependency). Until then, devices must be on the same network or one must be reachable at a routable address (for example over a VPN). |
 | IPv6 | Not yet: the endpoint binds IPv4. |
 | L0 mutual authentication (client certificate fingerprints in ConnectOffer) | Not yet: the client is authenticated by the envelope and QSH, not at L0. |
-| Manual (fingerprint) pairing over the network | Refused (`NOT_ACCEPTING`); invitations only. |
+| Manual (fingerprint) pairing over the network | Implemented by address on a local network. The lookup code (DOC-03 §5.2) waits for the rendezvous server. |
 | Connection migration on network change | quinn supports it; not tested yet. |

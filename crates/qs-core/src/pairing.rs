@@ -1,5 +1,8 @@
-//! Pairing with an invitation over a direct QUIC connection (QS-DOC-03 §5.1, QS-DOC-05 §6).
+//! Pairing over a direct QUIC connection (QS-DOC-05 §6): with an invitation (QS-DOC-03 §5.1),
+//! or by address with fingerprint comparison only (§5.2; on a local network the address stands
+//! in for the lookup code until the rendezvous server exists).
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -61,9 +64,111 @@ pub(crate) async fn join(inner: Arc<Inner>, payload: InvitationPayload, addr: In
         let (session, early) = tokio::time::timeout(HANDSHAKE_TIMEOUT, drive_initiator(hs, &mut streams))
             .await
             .map_err(|_| "the handshake timed out".to_owned())??;
-        decide(&inner, &conn, streams, session, early, pairing_id, Some(addr.cert_fp)).await
+        decide(&inner, &conn, streams, session, early, pairing_id, Some(addr.cert_fp), PairingMethod::Invite).await
     }
     .await;
+    report(&inner, &conn, pairing_id, result);
+}
+
+/// Manual pairing, joiner side: connect to an address the user typed and run QSH in
+/// `pairing_manual` mode. Nothing about the other device is known in advance; the users'
+/// fingerprint comparison is the only check.
+pub(crate) async fn join_manual(inner: Arc<Inner>, addrs: Vec<SocketAddr>, pairing_id: u64) {
+    let mut conn = None;
+    for a in &addrs {
+        if let Ok(Ok(c)) = tokio::time::timeout(Duration::from_secs(4), inner.node.connect(*a, None)).await {
+            conn = Some(c);
+            break;
+        }
+    }
+    let Some(conn) = conn else {
+        finished(
+            &inner,
+            pairing_id,
+            false,
+            "Could not reach that address. Check it on the other device (This device → Reachable at), and that both are on the same network.",
+        );
+        return;
+    };
+    let result = async {
+        let cb = channel_binding(&conn).map_err(|e| e.to_string())?;
+        let mut streams = open_streams(&conn, &Purpose::PairingManual).await.map_err(|e| e.to_string())?;
+        let cfg = InitiatorConfig {
+            identity: inner.identity.clone(),
+            target: Target::PairingManual,
+            channel_binding: cb,
+            limits: Limits::default(),
+        };
+        let hs = Initiator::start(cfg).map_err(|e| e.to_string())?;
+        let (session, early) = tokio::time::timeout(HANDSHAKE_TIMEOUT, drive_initiator(hs, &mut streams))
+            .await
+            .map_err(|_| "the handshake timed out".to_owned())??;
+        decide(&inner, &conn, streams, session, early, pairing_id, None, PairingMethod::Manual).await
+    }
+    .await;
+    report(&inner, &conn, pairing_id, result);
+}
+
+/// Manual pairing, the side that opened its window: an incoming `pairing_manual` connection.
+pub(crate) async fn accept_manual(inner: Arc<Inner>, conn: Connection, mut streams: Streams) {
+    let from = conn.remote_address();
+    let open = {
+        let mut m = lock(&inner.manual);
+        match m.as_mut() {
+            Some(st) if !st.busy && now_s() < st.until => {
+                st.busy = true;
+                true
+            }
+            _ => false,
+        }
+    };
+    if !open {
+        inner.log("info", format!("Refused a pairing request from {from}: pairing by address is not open."));
+        conn.close(close_code::NOT_ACCEPTING.into(), b"");
+        return;
+    }
+    let pairing_id = inner.next_id();
+    let result = async {
+        let cb = channel_binding(&conn).map_err(|e| e.to_string())?;
+        let cfg = ResponderConfig {
+            identity: inner.identity.clone(),
+            channel_binding: cb,
+            enabled_suites: Suite::ALL.to_vec(),
+            expected_peer: None,
+            invitation: None,
+            manual_pairing_open: true,
+            limits: Limits::default(),
+        };
+        let (session, early) =
+            tokio::time::timeout(HANDSHAKE_TIMEOUT, drive_responder(Responder::new(cfg), &mut streams))
+                .await
+                .map_err(|_| "the handshake timed out".to_owned())??;
+        decide(&inner, &conn, streams, session, early, pairing_id, None, PairingMethod::Manual).await
+    }
+    .await;
+    // One device per window; three attempts that do not pair close it.
+    let closed = {
+        let mut m = lock(&inner.manual);
+        let ok = result.as_ref().is_ok_and(|s| *s);
+        let dead = match m.as_mut() {
+            Some(st) => {
+                st.busy = false;
+                st.failures += u32::from(!ok);
+                ok || st.failures >= crate::service::MANUAL_MAX_FAILURES
+            }
+            None => false,
+        };
+        if dead {
+            *m = None;
+        }
+        dead
+    };
+    if closed {
+        inner.emit(CoreEvent::ManualPairingClosed);
+    }
+    if let Err(e) = &result {
+        inner.log("security", format!("A pairing attempt from {from} failed: {e}"));
+    }
     report(&inner, &conn, pairing_id, result);
 }
 
@@ -98,7 +203,7 @@ pub(crate) async fn accept_invite(inner: Arc<Inner>, conn: Connection, mut strea
             tokio::time::timeout(HANDSHAKE_TIMEOUT, drive_responder(Responder::new(cfg), &mut streams))
                 .await
                 .map_err(|_| "the handshake timed out".to_owned())??;
-        decide(&inner, &conn, streams, session, early, pairing_id, None).await
+        decide(&inner, &conn, streams, session, early, pairing_id, None, PairingMethod::Invite).await
     }
     .await;
     let closed = {
@@ -174,6 +279,7 @@ async fn write(streams: &mut Streams, p: &mut Pairing) -> Result<(), String> {
 
 /// Shows the peer to the user, exchanges decisions and stores the trust record.
 /// Ok(true): paired. Ok(false): someone declined (already reported).
+#[allow(clippy::too_many_arguments)]
 async fn decide(
     inner: &Arc<Inner>,
     conn: &Connection,
@@ -182,6 +288,7 @@ async fn decide(
     early: Vec<Event>,
     pairing_id: u64,
     peer_cert: Option<[u8; 48]>,
+    method: PairingMethod,
 ) -> Result<bool, String> {
     let mut p = Pairing::new(session, inner.identity.doc()).map_err(|e| e.to_string())?;
     // The other device may decide as soon as its side of the handshake completes, so its
@@ -206,6 +313,7 @@ async fn decide(
         fingerprint: fingerprint_display(&peer.fingerprint()),
         device_id: hex(peer.device_id()),
         problem: problem.clone(),
+        manual: method == PairingMethod::Manual,
     });
     let deadline = tokio::time::sleep(DECISION_TIMEOUT);
     tokio::pin!(deadline);
@@ -220,6 +328,8 @@ async fn decide(
                 decided = true;
                 let approve = d.unwrap_or(false) && problem.is_none();
                 let mailbox = qs_crypto::rand::array::<32>().map_err(|e| e.to_string())?;
+                // Approving means the user compared every group of digits on both screens: the
+                // apps ask for that before they allow it (required in manual mode).
                 let decision = Decision { approve, fingerprints_compared: approve, same_owner: false, mailboxes: vec![mailbox] };
                 p.decide(decision).map_err(|e| e.to_string())?;
             }
@@ -250,7 +360,7 @@ async fn decide(
             let record = TrustRecord::new(NewTrustRecord {
                 peer: o.peer.clone(),
                 pinned_suite: o.pinned_suite,
-                method: PairingMethod::Invite,
+                method,
                 paired_at: now_s(),
                 same_owner: o.same_owner,
                 mailboxes: o.peer_mailboxes,

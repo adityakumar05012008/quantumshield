@@ -77,6 +77,13 @@ export interface InviteInfo {
   expires_at: number;
 }
 
+/** Pairing by address is open on this device (fingerprint comparison only). */
+export interface ManualPairingInfo {
+  /** What to enter on the other device. */
+  addresses: string[];
+  expires_at: number;
+}
+
 export type CoreEvent =
   | { type: "peers_changed" }
   | {
@@ -87,9 +94,12 @@ export type CoreEvent =
       fingerprint: string;
       device_id: string;
       problem: string | null;
+      /** Paired by address, without an invitation: the fingerprints are the only check. */
+      manual: boolean;
     }
   | { type: "pairing_finished"; pairing_id: number; ok: boolean; message: string }
   | { type: "invitation_closed" }
+  | { type: "manual_pairing_closed" }
   | ({ type: "transfer" } & TransferInfo)
   | ({ type: "log" } & LogEntry)
   | { type: "resync" }
@@ -112,6 +122,9 @@ export const api = {
   invite: () => invoke<InviteInfo>("invite"),
   cancelInvite: () => invoke<void>("cancel_invite"),
   join: (text: string) => invoke<number>("join", { text }),
+  openManualPairing: () => invoke<ManualPairingInfo>("open_manual_pairing"),
+  cancelManualPairing: () => invoke<void>("cancel_manual_pairing"),
+  pairWithAddress: (address: string) => invoke<number>("pair_with_address", { address }),
   decidePairing: (pairingId: number, approve: boolean) => invoke<void>("decide_pairing", { pairingId, approve }),
   send: (peers: string[], paths: string[], note: string) => invoke<string[]>("send", { peers, paths, note }),
   accept: (id: string, dest: string | null) => invoke<void>("accept", { id, dest }),

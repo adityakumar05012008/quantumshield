@@ -505,6 +505,25 @@ details summary {
 .choice span {
   color: var(--muted);
 }
+.other-ways summary {
+  cursor: pointer;
+  color: var(--muted);
+  margin-top: 6px;
+}
+.other-ways[open] summary {
+  margin-bottom: 8px;
+}
+.other-ways > .muted {
+  margin: 0 0 10px;
+}
+.addresses {
+  margin: 0;
+  padding-left: 18px;
+}
+.addresses li.mono {
+  font-size: 1.25rem;
+  user-select: all;
+}
 .invite-text {
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-size: 0.82rem;

@@ -509,3 +509,72 @@ async fn a_transfer_cut_off_by_quitting_both_apps_resumes_after_they_restart() {
     a.shutdown().await;
     b.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pairing_by_address_needs_an_open_window_and_both_comparisons() {
+    let d = Dir::new("manual");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "Bob").await;
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+    let a_addr = a.local_addr().unwrap().to_string();
+
+    // Not open: A refuses, and B says so.
+    let pid = b.pair_with_address(&a_addr).await.unwrap();
+    let msg = wait_for(&mut eb, "refusal", |e| match e {
+        CoreEvent::PairingFinished { pairing_id, ok: false, message } if *pairing_id == pid => Some(message.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(msg.contains("not accepting"), "{msg}");
+    assert!(b.pair_with_address(&b.local_addr().unwrap().to_string()).await.is_err(), "its own address");
+    assert!(b.pair_with_address("not an address").await.is_err());
+
+    // Open on A; B enters the address A shows.
+    let m = a.open_manual_pairing().unwrap();
+    assert_eq!(m.addresses, vec![a_addr.clone()]);
+    let pid = b.pair_with_address(&m.addresses[0]).await.unwrap();
+    let (pa, fa, ma) = confirm_manual(&mut ea, "confirm on A").await;
+    let (pb, fb, mb) = confirm_manual(&mut eb, "confirm on B").await;
+    assert_eq!(pb, pid);
+    assert!(ma && mb, "both sides know no invitation was used");
+    assert_eq!((fa, fb), (b.me().fingerprint, a.me().fingerprint));
+    a.decide_pairing(pa, true).unwrap();
+    b.decide_pairing(pb, true).unwrap();
+    for (rx, who) in [(&mut ea, "A"), (&mut eb, "B")] {
+        let ok = wait_for(rx, &format!("paired on {who}"), |e| match e {
+            CoreEvent::PairingFinished { ok, .. } => Some(*ok),
+            _ => None,
+        })
+        .await;
+        assert!(ok, "pairing failed on {who}");
+    }
+    wait_for(&mut ea, "window closed after one device", |e| matches!(e, CoreEvent::ManualPairingClosed).then_some(()))
+        .await;
+    assert_eq!((a.peers().len(), b.peers().len()), (1, 1));
+
+    // Paired for real: a file goes through, and a third device can no longer use the window.
+    let f = d.0.join("by-address.txt");
+    std::fs::write(&f, b"compared").unwrap();
+    transfer(&b, &a, vec![f]).await;
+    let c = device(&d.0, "c", "Carol").await;
+    let mut ec = c.subscribe();
+    let pid = c.pair_with_address(&a_addr).await.unwrap();
+    wait_for(&mut ec, "refused after the window closed", |e| match e {
+        CoreEvent::PairingFinished { pairing_id, ok: false, .. } if *pairing_id == pid => Some(()),
+        _ => None,
+    })
+    .await;
+    for x in [a, b, c] {
+        x.shutdown().await;
+    }
+}
+
+async fn confirm_manual(rx: &mut Receiver<CoreEvent>, who: &str) -> (u64, String, bool) {
+    wait_for(rx, who, |e| match e {
+        CoreEvent::PairingConfirm { pairing_id, fingerprint, manual, problem: None, .. } => {
+            Some((*pairing_id, fingerprint.clone(), *manual))
+        }
+        _ => None,
+    })
+    .await
+}

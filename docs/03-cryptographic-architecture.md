@@ -274,6 +274,8 @@ For cases where no QR code or link can be carried:
 
 The security of this method rests on the user's comparison (AA-7). The UI labels it as the fallback.
 
+**Implemented on a local network.** The rendezvous server does not exist yet, so step 1 shows A's network address (`ip`, or `ip:port` when the port is not 47801) instead of a lookup code, and B connects to it directly. The address is not a secret either. A's pairing window is open for 10 minutes, for one device, and closes after 3 attempts that do not pair. B's connection is not pinned to a certificate (it has nothing to pin), so the comparison in step 3 is the only defence against a device in between; both apps say so on the confirmation screen.
+
 ### 5.3 Pairing outputs
 
 After both approvals, each device stores a **trust record** for the other (encrypted under the DSK):

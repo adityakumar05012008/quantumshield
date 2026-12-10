@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-manual-pairing"
+description = "Enables the open_manual_pairing command without any pre-configured scope."
+commands.allow = ["open_manual_pairing"]
+
+[[permission]]
+identifier = "deny-open-manual-pairing"
+description = "Denies the open_manual_pairing command without any pre-configured scope."
+commands.deny = ["open_manual_pairing"]

@@ -5,6 +5,7 @@ import {
   onCoreEvent,
   type CoreEvent,
   type InviteInfo,
+  type ManualPairingInfo,
   type LogEntry,
   type MeInfo,
   type PairingRequest,
@@ -98,6 +99,7 @@ function Main({
   const [pairings, setPairings] = useState<PairingRequest[]>([]);
   const [adding, setAdding] = useState(false);
   const [invite, setInvite] = useState<InviteInfo | null>(null);
+  const [manual, setManual] = useState<ManualPairingInfo | null>(null);
   const [joining, setJoining] = useState(false);
   const [target, setTarget] = useState("");
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -157,11 +159,15 @@ function Main({
           setPairings((p) => p.filter((x) => x.pairing_id !== e.pairing_id));
           setJoining(false);
           setInvite(null);
+          setManual(null);
           notify(e.message, !e.ok);
           api.peers().then(setPeers, () => {});
           break;
         case "invitation_closed":
           setInvite(null);
+          break;
+        case "manual_pairing_closed":
+          setManual(null);
           break;
         case "resync":
           void reloadAll();
@@ -240,6 +246,8 @@ function Main({
         <AddDevice
           invite={invite}
           setInvite={setInvite}
+          manual={manual}
+          setManual={setManual}
           joining={joining}
           setJoining={setJoining}
           onClose={() => setAdding(false)}

@@ -1,25 +1,31 @@
 import { useEffect, useState } from "react";
-import { api, errorText, type InviteInfo, type MeInfo, type PairingRequest } from "../api";
+import { api, errorText, type InviteInfo, type ManualPairingInfo, type MeInfo, type PairingRequest } from "../api";
 import { Fingerprint, Modal, Spinner } from "../ui";
 
-type Mode = "choose" | "invite" | "join";
+type Mode = "choose" | "invite" | "join" | "open-manual" | "join-manual";
 
-/** "Add a device": show an invitation, or enter one from the other device. */
+/** "Add a device": show an invitation, or enter one from the other device. Without a way to pass
+ * an invitation, pair by address instead and compare fingerprints. */
 export function AddDevice({
   invite,
   setInvite,
+  manual,
+  setManual,
   joining,
   setJoining,
   onClose,
 }: {
   invite: InviteInfo | null;
   setInvite: (i: InviteInfo | null) => void;
+  manual: ManualPairingInfo | null;
+  setManual: (m: ManualPairingInfo | null) => void;
   joining: boolean;
   setJoining: (b: boolean) => void;
   onClose: () => void;
 }) {
-  const [mode, setMode] = useState<Mode>(invite ? "invite" : joining ? "join" : "choose");
+  const [mode, setMode] = useState<Mode>(invite ? "invite" : manual ? "open-manual" : joining ? "join" : "choose");
   const [text, setText] = useState("");
+  const [address, setAddress] = useState("");
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -55,6 +61,32 @@ export function AddDevice({
     }
   }
 
+  async function openManual() {
+    setError("");
+    try {
+      setManual(await api.openManualPairing());
+      setMode("open-manual");
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }
+
+  async function cancelManual() {
+    await api.cancelManualPairing().catch(() => {});
+    setManual(null);
+    setMode("choose");
+  }
+
+  async function joinManual() {
+    setError("");
+    try {
+      await api.pairWithAddress(address.trim());
+      setJoining(true);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }
+
   async function copy() {
     if (!invite) return;
     await navigator.clipboard.writeText(invite.text);
@@ -62,7 +94,8 @@ export function AddDevice({
     setTimeout(() => setCopied(false), 2000);
   }
 
-  const left = invite ? Math.max(0, invite.expires_at * 1000 - now) : 0;
+  const expires = invite?.expires_at ?? manual?.expires_at ?? 0;
+  const left = Math.max(0, expires * 1000 - now);
   const mm = Math.floor(left / 60000);
   const ss = Math.floor((left % 60000) / 1000)
     .toString()
@@ -80,6 +113,86 @@ export function AddDevice({
             <strong>Enter an invitation</strong>
             <span>The other device already shows an invitation.</span>
           </button>
+          <details className="other-ways">
+            <summary>No way to pass an invitation?</summary>
+            <p className="muted">
+              Pair by address instead. Nothing secret is exchanged, so comparing the fingerprints on both screens, digit by
+              digit, is the only protection. Use an invitation when you can.
+            </p>
+            <div className="choices">
+              <button className="choice" onClick={openManual}>
+                <strong>Let a device find this one</strong>
+                <span>Show this device's address for 10 minutes.</span>
+              </button>
+              <button className="choice" onClick={() => setMode("join-manual")}>
+                <strong>Enter the other device's address</strong>
+                <span>The other device chose "Let a device find this one".</span>
+              </button>
+            </div>
+          </details>
+          {error && <p className="error">{error}</p>}
+        </div>
+      )}
+
+      {mode === "open-manual" && manual && (
+        <div className="stack">
+          <p>
+            On the other device, choose <strong>Add a device → No way to pass an invitation? → Enter the other device's
+            address</strong>, and type {manual.addresses.length > 1 ? "one of these" : "this"}:
+          </p>
+          <ul className="addresses">
+            {manual.addresses.map((a) => (
+              <li key={a} className="mono">
+                {a}
+              </li>
+            ))}
+          </ul>
+          <p>
+            Open for{" "}
+            <strong>
+              {mm}:{ss}
+            </strong>
+            , for one device. You will both be asked to compare fingerprints.
+          </p>
+          <div className="row">
+            <button onClick={cancelManual}>Stop waiting</button>
+          </div>
+          <p className="muted">
+            <Spinner /> Waiting for the other device. Both devices must be on the same network.
+          </p>
+        </div>
+      )}
+
+      {mode === "join-manual" && (
+        <div className="stack">
+          {joining ? (
+            <p className="muted">
+              <Spinner /> Connecting…
+            </p>
+          ) : (
+            <>
+              <label>
+                The address the other device shows
+                <input
+                  className="mono"
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && address.trim() && void joinManual()}
+                  placeholder="192.168.1.20"
+                  autoFocus
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                />
+              </label>
+              <div className="row">
+                <button className="primary" onClick={joinManual} disabled={!address.trim()}>
+                  Connect
+                </button>
+                <button onClick={() => setMode("choose")}>Back</button>
+              </div>
+            </>
+          )}
           {error && <p className="error">{error}</p>}
         </div>
       )}
@@ -166,6 +279,12 @@ export function ConfirmPairing({
         <p>
           <strong>{request.peer_name}</strong> ({request.platform}) wants to pair with this device.
         </p>
+        {request.manual && (
+          <p className="notice">
+            No invitation was used, so this check is the only protection: compare <strong>every group of digits</strong>,
+            not just the first and last. Anyone on the network could have answered.
+          </p>
+        )}
         <div className="compare">
           <div>
             <h3>Its fingerprint</h3>
@@ -185,7 +304,9 @@ export function ConfirmPairing({
         ) : (
           <label className="checkbox">
             <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
-            I compared both fingerprints with the other device's screen, and they match.
+            {request.manual
+              ? "I compared every group of digits of both fingerprints with the other device's screen, and they all match."
+              : "I compared both fingerprints with the other device's screen, and they match."}
           </label>
         )}
         <p className="muted">

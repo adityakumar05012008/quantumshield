@@ -36,6 +36,8 @@ This list is meant to be complete and plain. If something is not here and you th
   - Without it, discovery and direct connections to other computers fail. Connections on the same machine still work.
 * **Firewalls.** The app listens on UDP port 47801 (QUIC) and 47802 (presence). A host firewall may need to allow them. On Windows, the system asks the first time.
 * **Pairing needs both devices at once.** An invitation is valid for 10 minutes, single use, and closes after 3 failed attempts.
+* **Pairing by address relies on you.** Without an invitation nothing secret is exchanged, so the fingerprint comparison is the only protection against another device on the network answering in place of yours. Pairing by address works on a local network only; the short lookup code of the design needs the rendezvous server, which is not built.
+* **The formal model covers invitation pairing only.** Pairing by address (`pairing_manual`) is tested but not modelled in Tamarin.
 
 ## 3. Transfers
 

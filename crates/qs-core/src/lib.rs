@@ -213,6 +213,16 @@ pub struct InviteInfo {
     pub expires_at: u64,
 }
 
+/// An open window for pairing by address (fingerprint comparison, no invitation).
+#[derive(Debug, Clone, Serialize)]
+pub struct ManualPairingInfo {
+    /// What to enter on the other device: this device's addresses (`ip`, or `ip:port` when
+    /// the port is not the default).
+    pub addresses: Vec<String>,
+    /// Expiry (Unix seconds).
+    pub expires_at: u64,
+}
+
 /// What the service tells the UI.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
@@ -234,6 +244,9 @@ pub enum CoreEvent {
         device_id: String,
         /// Set when pairing cannot succeed (the user can only cancel).
         problem: Option<String>,
+        /// Paired by address, without an invitation: comparing the fingerprints is the only
+        /// check (QS-DOC-03 §5.2).
+        manual: bool,
     },
     /// A pairing ended.
     PairingFinished {
@@ -246,6 +259,8 @@ pub enum CoreEvent {
     },
     /// The invitation was used, expired or cancelled.
     InvitationClosed,
+    /// The window for pairing by address was used, expired or cancelled.
+    ManualPairingClosed,
     /// A transfer changed.
     Transfer(TransferInfo),
     /// A log line.

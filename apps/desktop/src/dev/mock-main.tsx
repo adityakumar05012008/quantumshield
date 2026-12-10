@@ -146,9 +146,13 @@ mockIPC(
       case "invite":
         return { text: "QS1INV:AQEgaW52aXRlLWV4YW1wbGUtbm90LXJlYWwtZGF0YQ" + "x".repeat(120), expires_at: Math.floor(now / 1000) + 600 };
       case "join":
+      case "pair_with_address":
         return 7;
+      case "open_manual_pairing":
+        return { addresses: ["192.168.1.20"], expires_at: Math.floor(now / 1000) + 600 };
       case "decide_pairing":
       case "cancel_invite":
+      case "cancel_manual_pairing":
       case "accept":
       case "decline":
       case "cancel":
@@ -180,7 +184,7 @@ mockIPC(
 // For driving the preview from the console: qsMock.pairing(), qsMock.emit({...}).
 (window as unknown as { qsMock: object }).qsMock = {
   emit: (payload: unknown) => emit("qs://event", payload),
-  pairing: () =>
+  pairing: (manual = false) =>
     emit("qs://event", {
       type: "pairing_confirm",
       pairing_id: 7,
@@ -189,6 +193,7 @@ mockIPC(
       fingerprint: "55021 77310 90455 12087 66124 30985 41107 88263",
       device_id: "f".repeat(64),
       problem: null,
+      manual,
     }),
 };
 

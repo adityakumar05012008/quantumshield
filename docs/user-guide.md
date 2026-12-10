@@ -80,6 +80,17 @@ Both devices need QuantumShield and must be on the same network.
 
 The CLI equivalent: `qs invite` on A, `qs join --invite 'QS1INV:…'` on B. It shows the same fingerprints and asks the same question.
 
+### 3.1 Without an invitation (pair by address)
+
+Use this only when you cannot get the invitation text from one device to the other. Nothing secret is exchanged, so **comparing the fingerprints is the only protection**: another device on the same network could answer in place of yours, and only the fingerprints would show it.
+
+1. On device A: **Devices → Add a device → No way to pass an invitation? → Let a device find this one.** A shows its address (for example `192.168.1.20`) for 10 minutes.
+2. On device B: **Devices → Add a device → No way to pass an invitation? → Enter the other device's address**, type A's address, and choose **Connect**.
+3. Both devices show **Confirm the other device**. Compare **every group of digits** of both fingerprints, not just the first and last. If any group differs, choose **Decline**.
+4. Tick the box and choose **Pair** on both devices.
+
+A's window closes after one device pairs, after 10 minutes, or after 3 attempts that do not pair. The CLI equivalent: `qs invite --by-address` on A, `qs join --address 192.168.1.20` on B.
+
 ## 4. Send and receive files
 
 * **Send.** Choose **Send** or a device's **Send files**. Tick one or more devices, then add files and folders (or drop them on the window), add a note if you like, and choose **Send**.

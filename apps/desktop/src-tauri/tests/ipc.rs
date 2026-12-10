@@ -51,6 +51,11 @@ fn commands_work_through_the_capability_and_refuse_other_windows() {
     let inv = call(&main, "invite", json!({})).unwrap();
     assert!(inv["text"].as_str().unwrap().starts_with("QS1INV:"));
     call(&main, "cancel_invite", json!({})).unwrap();
+    let manual = call(&main, "open_manual_pairing", json!({})).unwrap();
+    assert!(!manual["addresses"].as_array().unwrap().is_empty());
+    assert!(manual["expires_at"].as_u64().is_some());
+    call(&main, "cancel_manual_pairing", json!({})).unwrap();
+    assert!(call(&main, "pair_with_address", json!({ "address": "not an address" })).is_err());
     assert_eq!(call(&main, "peers", json!({})).unwrap(), json!([]));
     assert_eq!(call(&main, "transfers", json!({})).unwrap(), json!([]));
     assert_eq!(call(&main, "clear_history", json!({})).unwrap(), json!(null));
@@ -74,7 +79,9 @@ fn commands_work_through_the_capability_and_refuse_other_windows() {
 
     // The capability names the "main" window only: another window gets nothing.
     let other = WebviewWindowBuilder::new(&app, "other", Default::default()).build().unwrap();
-    for cmd in ["status", "me", "invite", "unlock", "clear_history", "rename_peer"] {
+    for cmd in
+        ["status", "me", "invite", "unlock", "clear_history", "rename_peer", "open_manual_pairing", "pair_with_address"]
+    {
         let r = call(&other, cmd, json!({ "passphrase": PASS }));
         assert!(r.is_err(), "{cmd} must be refused for a window without the capability");
     }

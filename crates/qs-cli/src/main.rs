@@ -34,7 +34,12 @@ usage: qs <command> --dir DIR [options]
   revoke   PEER [--reason lost|compromised|removed]  revoke a paired device (permanent)
 
   invite   [--yes]                                   show an invitation; pair with one device
+  invite   --by-address [--yes]                      fallback without an invitation: wait 10
+                                                     minutes for a device that enters this
+                                                     one's address; compare fingerprints
   join     --invite TEXT [--yes]                     pair using another device's invitation
+  join     --address HOST[:PORT] [--yes]             pair with a device that ran
+                                                     `invite --by-address`
   send     PEER PATH... [--note TEXT] [--connect IP:PORT] [--wait SECS]
                                                      send files/folders; waits until verified
                                                      (gives up if the device is not reached
@@ -53,7 +58,8 @@ struct Args {
     opts: Vec<(String, Option<String>)>,
 }
 
-const FLAGS: &[&str] = &["--high", "--low-memory", "--yes", "--passphrase-stdin", "--once", "--no-discovery"];
+const FLAGS: &[&str] =
+    &["--high", "--low-memory", "--yes", "--passphrase-stdin", "--once", "--no-discovery", "--by-address"];
 
 impl Args {
     fn parse() -> Result<Self, String> {
@@ -268,14 +274,19 @@ async fn next(rx: &mut broadcast::Receiver<CoreEvent>) -> Result<CoreEvent, Stri
 
 /// Shows a pairing confirmation and sends the user's answer.
 async fn confirm_pairing(core: &Core, ev: &CoreEvent, yes: bool) -> Result<(), String> {
-    let CoreEvent::PairingConfirm { pairing_id, peer_name, platform, fingerprint, device_id, problem } = ev else {
+    let CoreEvent::PairingConfirm { pairing_id, peer_name, platform, fingerprint, device_id, problem, manual } = ev
+    else {
         return Ok(());
     };
     println!("other device: \"{peer_name}\" ({platform})");
     println!("device id:    {device_id}");
     println!("fingerprint:  {fingerprint}");
+    println!("this device:  {}", core.me().fingerprint);
     println!("Check that the other device shows the same fingerprint for this one, and that this");
     println!("is the fingerprint shown on the other device's own screen.");
+    if *manual {
+        println!("No invitation was used: comparing every group of digits is the only protection.");
+    }
     let approve = match problem {
         Some(p) => {
             println!("cannot pair: {p}");
@@ -291,10 +302,19 @@ async fn confirm_pairing(core: &Core, ev: &CoreEvent, yes: bool) -> Result<(), S
 async fn cmd_invite(args: &Args) -> Result<(), String> {
     let core = args.start().await?;
     let mut rx = core.subscribe();
-    let inv = core.invite().map_err(|e| e.to_string())?;
     println!("listening on {}", core.local_addr().map_err(|e| e.to_string())?);
-    println!("invitation (secret, valid 10 minutes, single use):");
-    println!("{}", inv.text);
+    if args.flag("--by-address") {
+        let m = core.open_manual_pairing().map_err(|e| e.to_string())?;
+        println!("pairing by address is open for 10 minutes. On the other device run:");
+        for a in &m.addresses {
+            println!("  qs join --address {a}");
+        }
+        println!("this device's fingerprint: {}", core.me().fingerprint);
+    } else {
+        let inv = core.invite().map_err(|e| e.to_string())?;
+        println!("invitation (secret, valid 10 minutes, single use):");
+        println!("{}", inv.text);
+    }
     loop {
         match next(&mut rx).await? {
             ev @ CoreEvent::PairingConfirm { .. } => confirm_pairing(&core, &ev, args.flag("--yes")).await?,
@@ -303,9 +323,9 @@ async fn cmd_invite(args: &Args) -> Result<(), String> {
                 core.shutdown().await;
                 return if ok { Ok(()) } else { Err("not paired".into()) };
             }
-            CoreEvent::InvitationClosed => {
+            CoreEvent::InvitationClosed | CoreEvent::ManualPairingClosed => {
                 core.shutdown().await;
-                return Err("the invitation expired or was used up by failed attempts".into());
+                return Err("the invitation (or pairing by address) expired or was used up by failed attempts".into());
             }
             _ => {}
         }
@@ -315,7 +335,10 @@ async fn cmd_invite(args: &Args) -> Result<(), String> {
 async fn cmd_join(args: &Args) -> Result<(), String> {
     let core = args.start().await?;
     let mut rx = core.subscribe();
-    let pid = core.join(args.need("--invite")?).map_err(|e| e.to_string())?;
+    let pid = match args.get("--address") {
+        Some(a) => core.pair_with_address(a).await.map_err(|e| e.to_string())?,
+        None => core.join(args.need("--invite")?).map_err(|e| e.to_string())?,
+    };
     loop {
         match next(&mut rx).await? {
             ev @ CoreEvent::PairingConfirm { pairing_id, .. } if pairing_id == pid => {
@@ -469,6 +492,9 @@ commands:
   peers                      paired devices and their status
   invite                     create an invitation (share its text with the other device only)
   join TEXT                  pair using an invitation
+  invite-address             without an invitation: let a device pair by entering this one's
+                             address (10 minutes; compare every group of the fingerprints)
+  join-address HOST[:PORT]   pair with a device that ran invite-address
   yes ID | no ID             answer a pairing confirmation
   send PEER PATH...          send files or folders
   accept ID [DIR] | decline ID | cancel ID
@@ -496,8 +522,11 @@ async fn cmd_run(args: &Args) -> Result<(), String> {
     loop {
         tokio::select! {
             ev = next(&mut rx) => match ev? {
-                CoreEvent::PairingConfirm { pairing_id, peer_name, fingerprint, problem, .. } => {
+                CoreEvent::PairingConfirm { pairing_id, peer_name, fingerprint, problem, manual, .. } => {
                     println!("\npairing request from \"{peer_name}\"\n  fingerprint {fingerprint}");
+                    if manual {
+                        println!("  no invitation was used: compare every group of digits on both screens");
+                    }
                     match problem {
                         Some(p) => println!("  cannot pair: {p}  (answer: no {pairing_id})"),
                         None => println!("  compare it with the other screen, then answer: yes {pairing_id}  or  no {pairing_id}"),
@@ -505,6 +534,7 @@ async fn cmd_run(args: &Args) -> Result<(), String> {
                 }
                 CoreEvent::PairingFinished { message, .. } => println!("{message}"),
                 CoreEvent::InvitationClosed => println!("the invitation is closed"),
+                CoreEvent::ManualPairingClosed => println!("pairing by address is closed"),
                 CoreEvent::Transfer(t) => {
                     if t.state == TransferState::AwaitingDecision {
                         println!("\nincoming {}: {}\n  files: {}\n  answer: accept {} [DIR]  or  decline {}", &t.id[..8], describe(&t), t.names.join(", "), &t.id[..8], &t.id[..8]);
@@ -578,6 +608,18 @@ async fn run_command(core: &Core, w: &[&str]) -> Result<(), String> {
         }
         ["join", text] => {
             core.join(text).map_err(e)?;
+            println!("connecting…");
+        }
+        ["invite-address"] => {
+            let m = core.open_manual_pairing().map_err(e)?;
+            println!(
+                "pairing by address is open for 10 minutes; on the other device: join-address {}",
+                m.addresses.join("  or  ")
+            );
+            println!("this device's fingerprint: {}", core.me().fingerprint);
+        }
+        ["join-address", addr] => {
+            core.pair_with_address(addr).await.map_err(e)?;
             println!("connecting…");
         }
         ["yes", id] | ["no", id] => {

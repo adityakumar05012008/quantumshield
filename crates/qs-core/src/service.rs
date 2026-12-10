@@ -20,7 +20,8 @@ use zeroize::Zeroizing;
 
 use crate::addr::local_ipv4s;
 use crate::{
-    Config, CoreError, CoreEvent, InviteInfo, LogEntry, MeInfo, PeerInfo, ReceivedFile, TransferInfo, TransferState,
+    Config, CoreError, CoreEvent, InviteInfo, LogEntry, ManualPairingInfo, MeInfo, PeerInfo, ReceivedFile,
+    TransferInfo, TransferState,
 };
 use qs_net::invite::{InviteAddress, hex_decode};
 
@@ -32,6 +33,10 @@ const MAX_LOG: usize = 1000;
 const PROGRESS_EVERY_MS: u64 = 250;
 /// Wait this long after a session ended before reconnecting just to re-offer.
 const REOFFER_AFTER_MS: u64 = 60_000;
+/// How long the window for pairing by address stays open.
+const MANUAL_WINDOW_S: u64 = 10 * 60;
+/// Attempts that do not pair before that window closes.
+pub(crate) const MANUAL_MAX_FAILURES: u32 = 3;
 /// Save unfinished transfers at most this often while they change (and always on shutdown).
 const PENDING_SAVE_EVERY_MS: u64 = 10_000;
 
@@ -120,6 +125,14 @@ pub(crate) struct InviteState {
     pub busy: bool,
 }
 
+/// The window for pairing by address (QS-DOC-03 §5.2): open until `until` (Unix seconds), one
+/// attempt at a time, closed by a pairing or by [`MANUAL_MAX_FAILURES`] attempts that fail.
+pub(crate) struct ManualState {
+    pub until: u64,
+    pub busy: bool,
+    pub failures: u32,
+}
+
 pub(crate) struct Inner {
     pub cfg: Config,
     pub identity: Arc<LocalIdentity>,
@@ -129,6 +142,7 @@ pub(crate) struct Inner {
     pub events: broadcast::Sender<CoreEvent>,
     pub peers: Mutex<HashMap<DeviceId, PeerSlot>>,
     pub invitation: Mutex<Option<InviteState>>,
+    pub manual: Mutex<Option<ManualState>>,
     pub pairings: Mutex<HashMap<u64, oneshot::Sender<bool>>>,
     pub transfers: Mutex<BTreeMap<[u8; 32], (TransferInfo, u64)>>,
     pub log: Mutex<VecDeque<LogEntry>>,
@@ -589,6 +603,7 @@ impl Core {
             events,
             peers: Mutex::new(peers),
             invitation: Mutex::new(None),
+            manual: Mutex::new(None),
             pairings: Mutex::new(HashMap::new()),
             transfers: Mutex::new(transfers),
             log: Mutex::new(VecDeque::new()),
@@ -770,6 +785,83 @@ impl Core {
         if lock(&self.inner.invitation).take().is_some() {
             self.inner.emit(CoreEvent::InvitationClosed);
         }
+    }
+
+    /// Opens this device to pairing by address for 10 minutes: another device can then enter
+    /// one of the returned addresses, and both users compare fingerprints (QS-DOC-03 §5.2). The
+    /// fallback when no invitation can be passed: comparing is the only protection, so the
+    /// invitation remains the recommended way.
+    ///
+    /// # Errors
+    /// If this computer has no network address.
+    pub fn open_manual_pairing(&self) -> Result<ManualPairingInfo, CoreError> {
+        let addrs: Vec<SocketAddr> =
+            self.reachable_at().into_iter().filter(qs_net::invite::is_listen_address).take(4).collect();
+        if addrs.is_empty() {
+            return Err(CoreError::new("This computer has no local network address. Connect to a network first."));
+        }
+        let addresses = addrs
+            .iter()
+            .map(|a| if a.port() == qs_net::quic::DEFAULT_PORT { a.ip().to_string() } else { a.to_string() })
+            .collect();
+        let until = now_s() + MANUAL_WINDOW_S;
+        *lock(&self.inner.manual) = Some(ManualState { until, busy: false, failures: 0 });
+        self.inner.log("info", "Opened pairing by address for 10 minutes (fingerprint comparison).");
+        Ok(ManualPairingInfo { addresses, expires_at: until })
+    }
+
+    /// Closes the window for pairing by address.
+    pub fn cancel_manual_pairing(&self) {
+        if lock(&self.inner.manual).take().is_some() {
+            self.inner.emit(CoreEvent::ManualPairingClosed);
+        }
+    }
+
+    /// Pairs with the device at `address` (`ip`, `ip:port` or a host name such as
+    /// `name.local`), which must have opened pairing by address. Returns the pairing ID; the
+    /// rest arrives as [`CoreEvent::PairingConfirm`] (with `manual` set) and
+    /// [`CoreEvent::PairingFinished`].
+    ///
+    /// # Errors
+    /// If the address cannot be read or found.
+    pub async fn pair_with_address(&self, address: &str) -> Result<u64, CoreError> {
+        let address = address.trim();
+        let bad = || CoreError::new("Enter the address the other device shows, for example 192.168.1.20.");
+        if address.is_empty() || address.len() > 255 {
+            return Err(bad());
+        }
+        let addrs: Vec<SocketAddr> = if let Ok(a) = address.parse::<SocketAddr>() {
+            vec![a]
+        } else if let Ok(ip) = address.parse::<std::net::IpAddr>() {
+            vec![SocketAddr::new(ip, qs_net::quic::DEFAULT_PORT)]
+        } else {
+            let (host, port) = match address.rsplit_once(':') {
+                Some((h, p)) => (h.to_owned(), p.parse::<u16>().map_err(|_| bad())?),
+                None => (address.to_owned(), qs_net::quic::DEFAULT_PORT),
+            };
+            let found = tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((host.as_str(), port)))
+                .await
+                .map_err(|_| CoreError::new(format!("Could not find {host} on the network.")))?
+                .map_err(|_| CoreError::new(format!("Could not find {host} on the network.")))?;
+            let mut v: Vec<SocketAddr> = found.collect();
+            v.sort_by_key(|a| a.is_ipv6());
+            v
+        };
+        if addrs.is_empty() {
+            return Err(bad());
+        }
+        if let Ok(mine) = self.inner.node.local_addr() {
+            let own = |a: &SocketAddr| {
+                a.port() == mine.port()
+                    && (a.ip().is_loopback() || self.reachable_at().iter().any(|r| r.ip() == a.ip()))
+            };
+            if addrs.iter().all(own) {
+                return Err(CoreError::new("That is this device's own address. Enter it on the other device."));
+            }
+        }
+        let pid = self.inner.next_id();
+        tokio::spawn(crate::pairing::join_manual(self.inner.clone(), addrs, pid));
+        Ok(pid)
     }
 
     /// Joins with an invitation from another device. Returns the pairing ID; the rest arrives
@@ -1142,7 +1234,6 @@ async fn accept_loop(inner: Arc<Inner>) {
 }
 
 async fn handle_incoming(inner: Arc<Inner>, inc: quinn::Incoming) {
-    let from = inc.remote_address();
     let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(10), inc).await else { return };
     let (purpose, streams) = match accept_streams(&conn).await {
         Ok(x) => x,
@@ -1154,10 +1245,7 @@ async fn handle_incoming(inner: Arc<Inner>, inc: quinn::Incoming) {
     match purpose {
         Purpose::Session(env) => crate::session::accept(inner, conn, streams, env).await,
         Purpose::PairingInvite => crate::pairing::accept_invite(inner, conn, streams).await,
-        Purpose::PairingManual => {
-            inner.log("info", format!("Refused a manual-pairing request from {from} (not offered in this version)."));
-            conn.close(close_code::NOT_ACCEPTING.into(), b"");
-        }
+        Purpose::PairingManual => crate::pairing::accept_manual(inner, conn, streams).await,
     }
 }
 
@@ -1205,8 +1293,19 @@ async fn housekeeping(inner: Arc<Inner>) {
             }
             dead
         };
+        let manual_expired = {
+            let mut m = lock(&inner.manual);
+            let dead = m.as_ref().is_some_and(|s| !s.busy && now_s() >= s.until);
+            if dead {
+                *m = None;
+            }
+            dead
+        };
         if expired {
             inner.emit(CoreEvent::InvitationClosed);
+        }
+        if manual_expired {
+            inner.emit(CoreEvent::ManualPairingClosed);
         }
     }
 }
