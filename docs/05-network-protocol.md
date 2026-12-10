@@ -45,6 +45,27 @@ Every security claim rests on QSH (L1), as QS-DOC-03 §3 says: QSH authenticates
 | Client certificate | None. QSH authenticates the initiator. |
 | Idle timeout / keep-alive | 30 s / 5 s |
 | Flow control | 16 MiB per stream, 32 MiB per connection; at most 2 bidirectional streams, no unidirectional streams |
+| Resumption / 0-RTT | None. The server sends no session tickets and keeps no session cache, the client never resumes, and TLS early data is off, so every connection runs a full handshake and the pin is checked every time. Nothing can be replayed as 0-RTT data. |
+| Waiting connections | At most 256 not yet decided on, with 64 KiB of buffered packets each and 4 MiB in total (§2.1). |
+
+### 2.1 Admission (resource limits before any handshake)
+
+Every incoming connection is decided on before its TLS handshake starts, from its source address alone (`qs-net::admission`, configurable in `qs_core::Config::admission`):
+
+| Limit | Default | Over it |
+|---|---|---|
+| Connections handled at once | 128 | Retry if the address is unproven, otherwise refuse |
+| At once from one IP address | 8 | Retry if unproven, otherwise refuse |
+| New connections per address | burst 20, then 60 a minute | Retry if unproven, otherwise refuse |
+| Unproven addresses while busy | above 16 active | Stateless Retry (RFC 9000 §8.1.2) |
+
+* A refusal is a QUIC `CONNECTION_REFUSED` sent without any handshake work. A Retry costs one small packet and no state.
+* Addresses are proven by Retry before they can be refused for rate, so a forged source address cannot use up a real device's allowance.
+* QUIC's anti-amplification limit (at most three times the bytes received before the address is validated, RFC 9000 §8) is enforced by quinn.
+* The rate table holds at most 4096 addresses.
+* Refusals are summed up in the security log at most once a minute, never one entry each.
+* Tested with a bounded local flood: 64 simultaneous connections from one address against limits of 4 per address. 4 were admitted and the rest were turned away within 25 ms. The device then paired and transferred normally (`a_connection_flood_from_one_address_is_capped_and_the_device_keeps_working`).
+* **Not covered:** an attacker who saturates your network link, or many real addresses each staying under the per-address limit, can still make connections fail. A peer-to-peer app cannot prevent that by itself.
 
 **Channel binding.** `CB = TLS-Exporter("EXPORTER-QuantumShield-v1", "", 48)` is QSH transcript element 0 on both sides (DOC-03 §3). An attacker who terminates QUIC towards each side has two different TLS sessions and therefore two different `CB` values, so the QSH transcripts differ and the handshake fails.
 
@@ -148,7 +169,7 @@ The invitation is secret and travels out of band, so the joiner pins the inviter
 ## 7. Security considerations
 
 * **Unauthenticated work before QSH.**
-  - A stranger who can reach the port can make a device run a QUIC/TLS handshake (one hybrid key exchange) and, for `session`, up to 2 AEAD trial decryptions per paired device.
+  - A stranger who can reach the port can make a device run a QUIC/TLS handshake (one hybrid key exchange) and, for `session`, up to 2 AEAD trial decryptions per paired device. How many at once, and how often, is bounded by admission (§2.1).
   - QSH's expensive work (ML-KEM, ML-DSA) starts only after the envelope opened, so only paired devices can trigger it.
   - `pairing_invite` reaches QSH only while an invitation is open. An attacker without the invitation fails at `PairProof` and burns the invitation after 3 attempts (DOC-03 §5.1).
 * **Replay.**

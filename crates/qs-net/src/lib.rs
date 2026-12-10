@@ -13,6 +13,7 @@
 //! and binds itself to the QUIC connection through the exporter, so an attacker who terminates
 //! QUIC on both sides (with any certificate) is detected by QSH.
 
+pub mod admission;
 pub mod invite;
 pub mod lan;
 pub mod quic;

@@ -43,6 +43,8 @@ pub struct Config {
     pub advertise: Vec<IpAddr>,
     /// Argon2id at the floor parameters (64 MiB) instead of the default, for small machines.
     pub low_memory_kdf: bool,
+    /// Limits on incoming connections (QS-DOC-05 §3.5).
+    pub admission: qs_net::admission::Limits,
 }
 
 impl Config {
@@ -58,6 +60,7 @@ impl Config {
             presence_unicast: Vec::new(),
             advertise: Vec::new(),
             low_memory_kdf: false,
+            admission: qs_net::admission::Limits::default(),
         }
     }
 }

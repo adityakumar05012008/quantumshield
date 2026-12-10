@@ -110,6 +110,11 @@ impl Node {
             quinn::crypto::rustls::QuicServerConfig::try_from(tls).map_err(|e| NetError::Tls(e.to_string()))?;
         let mut server = quinn::ServerConfig::with_crypto(Arc::new(crypto));
         server.transport_config(transport());
+        // Bound what waiting connections can hold before admission decides on them. No 0-RTT
+        // data is accepted (TLS early data is off), so the buffers only hold Initial packets.
+        server.max_incoming(256);
+        server.incoming_buffer_size(64 * 1024);
+        server.incoming_buffer_size_total(4 << 20);
         let endpoint = Endpoint::server(server, addr).map_err(NetError::io)?;
         Ok(Self { endpoint, cert })
     }

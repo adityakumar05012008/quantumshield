@@ -620,3 +620,65 @@ async fn security_events_are_kept_and_a_changed_log_is_reported() {
     assert!(path.with_extension("log.damaged").exists());
     a.shutdown().await;
 }
+
+/// A bounded local flood: one address opens 64 connections at once against a device with small
+/// limits. Synthetic client, loopback only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_connection_flood_from_one_address_is_capped_and_the_device_keeps_working() {
+    let d = Dir::new("flood");
+    let mut c = cfg(&d.0, "a");
+    c.admission = qs_net::admission::Limits {
+        max_active: 16,
+        max_active_per_ip: 4,
+        retry_above: 8,
+        burst_per_ip: 10,
+        per_ip_per_minute: 600,
+    };
+    let a = Core::create(c, "Alice", Zeroizing::new(PASS.to_owned()), false).await.unwrap();
+    let target: std::net::SocketAddr = a.local_addr().unwrap();
+    let flood = std::sync::Arc::new(qs_net::quic::Node::bind(std::net::SocketAddr::new(LOOPBACK, 0)).unwrap());
+    let started = std::time::Instant::now();
+    let attempts = (0..64).map(|_| {
+        let f = flood.clone();
+        async move { tokio::time::timeout(Duration::from_secs(5), f.connect(target, None)).await }
+    });
+    let results = futures_join_all(attempts).await;
+    let held: Vec<_> = results.into_iter().filter_map(|r| r.ok().and_then(Result::ok)).collect();
+    let elapsed = started.elapsed();
+    eprintln!("flood: 64 attempts, {} admitted, {:?} to settle", held.len(), elapsed);
+    assert!(held.len() <= 4, "at most 4 from one address at once, got {}", held.len());
+    assert!(!held.is_empty(), "the first ones are admitted");
+    assert!(elapsed < Duration::from_secs(5), "refusals are immediate");
+
+    // The flood ends; the device works normally.
+    for conn in &held {
+        conn.close(0u32.into(), b"");
+    }
+    drop(held);
+    flood.close();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let b = device(&d.0, "b", "Bob").await;
+    pair(&a, &b).await;
+    let f = d.0.join("after-flood.txt");
+    std::fs::write(&f, b"still working").unwrap();
+    let done = transfer(&b, &a, vec![f]).await;
+    assert_eq!(done.state, TransferState::Completed);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+async fn futures_join_all<F>(futs: impl IntoIterator<Item = F>) -> Vec<F::Output>
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let mut set = Vec::new();
+    for f in futs {
+        set.push(tokio::spawn(f));
+    }
+    let mut out = Vec::new();
+    for h in set {
+        out.push(h.await.expect("task"));
+    }
+    out
+}

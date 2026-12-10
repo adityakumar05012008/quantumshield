@@ -76,6 +76,11 @@ pub fn server_config(cert: &LocalCert) -> Result<rustls::ServerConfig, NetError>
         .with_single_cert(vec![cert.cert.clone()], key)
         .map_err(|e| NetError::Tls(e.to_string()))?;
     c.alpn_protocols = vec![ALPN.to_vec()];
+    // Every connection runs a full handshake: no session tickets, no resumption, no 0-RTT data
+    // (which could be replayed). QSH inside does not rely on any of them.
+    c.send_tls13_tickets = 0;
+    c.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+    c.max_early_data_size = 0;
     Ok(c)
 }
 
@@ -95,6 +100,9 @@ pub fn client_config(pin: Option<CertFingerprint>) -> Result<rustls::ClientConfi
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
     c.alpn_protocols = vec![ALPN.to_vec()];
+    // Full handshakes only, so the pin is checked on every connection; never early data.
+    c.resumption = rustls::client::Resumption::disabled();
+    c.enable_early_data = false;
     Ok(c)
 }
 
@@ -141,5 +149,20 @@ impl ServerCertVerifier for PinVerifier {
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         vec![SignatureScheme::ECDSA_NISTP256_SHA256]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_resumption_no_tickets_no_early_data() {
+        let cert = LocalCert::generate().unwrap();
+        let s = server_config(&cert).unwrap();
+        assert_eq!((s.send_tls13_tickets, s.max_early_data_size), (0, 0));
+        assert!(!s.session_storage.can_cache());
+        let c = client_config(None).unwrap();
+        assert!(!c.enable_early_data);
     }
 }

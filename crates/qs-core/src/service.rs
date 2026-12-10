@@ -145,6 +145,8 @@ pub(crate) struct Inner {
     /// What was wrong with the log when it was opened at unlock.
     pub seclog_problem: Option<String>,
     seclog_failed: AtomicBool,
+    /// Bounds incoming connections before any handshake work.
+    pub admission: qs_net::admission::Admission,
     pub node: Node,
     pub events: broadcast::Sender<CoreEvent>,
     pub peers: Mutex<HashMap<DeviceId, PeerSlot>>,
@@ -638,6 +640,7 @@ impl Core {
             .iter()
             .map(|e| LogEntry { time_ms: e.time_ms, level: "security", message: e.message.clone() })
             .collect();
+        let admission = qs_net::admission::Admission::new(cfg.admission);
         let inner = Arc::new(Inner {
             cfg,
             identity,
@@ -646,6 +649,7 @@ impl Core {
             seclog: Mutex::new(seclog),
             seclog_problem: opened.problem.clone(),
             seclog_failed: AtomicBool::new(false),
+            admission,
             node,
             events,
             peers: Mutex::new(peers),
@@ -1322,8 +1326,25 @@ async fn accept_loop(inner: Arc<Inner>) {
         tokio::select! {
             inc = inner.node.accept() => {
                 let Some(inc) = inc else { break };
-                let i = inner.clone();
-                tokio::spawn(async move { handle_incoming(i, inc).await });
+                use qs_net::admission::Decision;
+                let from = inc.remote_address();
+                let (decision, permit) =
+                    inner.admission.decide(from.ip(), inc.remote_address_validated(), inc.may_retry(), qs_net::now_ms());
+                match (decision, permit) {
+                    (Decision::Accept, Some(permit)) => {
+                        let i = inner.clone();
+                        tokio::spawn(async move {
+                            handle_incoming(i, inc).await;
+                            drop(permit);
+                        });
+                    }
+                    (Decision::Retry, _) => {
+                        if let Err(e) = inc.retry() {
+                            e.into_incoming().refuse();
+                        }
+                    }
+                    _ => inc.refuse(),
+                }
             }
             _ = stop.changed() => break,
         }
@@ -1349,12 +1370,27 @@ async fn handle_incoming(inner: Arc<Inner>, inc: quinn::Incoming) {
 async fn housekeeping(inner: Arc<Inner>) {
     let mut stop = inner.shutdown.subscribe();
     let mut tick = tokio::time::interval(Duration::from_secs(5));
+    let mut admission_summary_ms = qs_net::now_ms();
     loop {
         tokio::select! {
             _ = tick.tick() => {}
             _ = stop.changed() => break,
         }
         let now = qs_net::now_ms();
+        // Connections turned away, summed up at most once a minute (never one entry each).
+        if now.saturating_sub(admission_summary_ms) >= 60_000 {
+            admission_summary_ms = now;
+            let (refused, retried) = inner.admission.take_counts();
+            if refused > 0 {
+                inner.log(
+                    "security",
+                    format!(
+                        "Refused {refused} incoming connection(s) in the last minute: too many at once or too fast \
+                         from one address ({retried} more were asked to prove their address first)."
+                    ),
+                );
+            }
+        }
         let mut changed = false;
         let mut retry = Vec::new();
         {
