@@ -39,6 +39,7 @@ const IDENTITY_DOMAIN: &str = "qs1 identity file";
 const DSK_DOMAIN: &str = "qs1 dsk file";
 const TRUST_DOMAIN: &str = "qs1 trust store";
 const HISTORY_DOMAIN: &str = "qs1 history";
+const PENDING_DOMAIN: &str = "qs1 pending transfers";
 const TABLE_VERSION: u16 = 1;
 const DSK_LEN: usize = 32;
 /// OS keystore service name.
@@ -74,6 +75,8 @@ pub struct Install {
     trust: TrustStore,
     history_key: StorageKey,
     history_seals: u64,
+    pending_key: StorageKey,
+    pending_seals: u64,
 }
 
 fn table_key(dsk: &[u8], table: &str) -> Result<StorageKey, IdentityError> {
@@ -245,6 +248,8 @@ impl Install {
             trust: TrustStore::default(),
             history_key: table_key(dsk.as_ref(), "history")?,
             history_seals: 0,
+            pending_key: table_key(dsk.as_ref(), "pending")?,
+            pending_seals: 0,
         };
         install.save_trust()?;
         write_private(&install.paths.header, &header_bytes)?;
@@ -296,11 +301,22 @@ impl Install {
         }
         let trust_key = table_key(&dsk, "trust")?;
         let history_key = table_key(&dsk, "history")?;
+        let pending_key = table_key(&dsk, "pending")?;
         drop(dsk);
 
         let (trust_seals, pt) = read_table(&paths.trust, &trust_key, TRUST_DOMAIN, &device_id)?;
         let trust = TrustStore::decode(&pt)?;
-        Ok(Self { paths, identity: Arc::new(identity), trust_key, trust_seals, trust, history_key, history_seals: 0 })
+        Ok(Self {
+            paths,
+            identity: Arc::new(identity),
+            trust_key,
+            trust_seals,
+            trust,
+            history_key,
+            history_seals: 0,
+            pending_key,
+            pending_seals: 0,
+        })
     }
 
     /// Encrypts and writes the trust store.
@@ -338,6 +354,33 @@ impl Install {
         let id = *self.identity.doc().device_id();
         self.history_seals =
             write_table(&self.paths.history, &self.history_key, HISTORY_DOMAIN, &id, self.history_seals, pt)?;
+        Ok(())
+    }
+
+    /// Reads the saved state of unfinished transfers (its encoding belongs to the caller; it
+    /// holds transfer keys). Empty if none has been saved.
+    ///
+    /// # Errors
+    /// [`IdentityError::WrongPassphraseOrCorrupt`] if the file was modified or swapped in from
+    /// another table or device; file errors.
+    pub fn load_pending(&mut self) -> Result<Zeroizing<Vec<u8>>, IdentityError> {
+        if !self.paths.pending.exists() {
+            return Ok(Zeroizing::new(Vec::new()));
+        }
+        let id = *self.identity.doc().device_id();
+        let (seals, pt) = read_table(&self.paths.pending, &self.pending_key, PENDING_DOMAIN, &id)?;
+        self.pending_seals = self.pending_seals.max(seals);
+        Ok(pt)
+    }
+
+    /// Encrypts and writes the state of unfinished transfers, replacing the previous one.
+    ///
+    /// # Errors
+    /// [`IdentityError::KeyRotationRequired`] at the storage-key use limit; file errors.
+    pub fn save_pending(&mut self, pt: &[u8]) -> Result<(), IdentityError> {
+        let id = *self.identity.doc().device_id();
+        self.pending_seals =
+            write_table(&self.paths.pending, &self.pending_key, PENDING_DOMAIN, &id, self.pending_seals, pt)?;
         Ok(())
     }
 
@@ -510,6 +553,25 @@ mod tests {
         let mut again = Install::unlock(&d.0, Unlock::OsKeystore(&store)).unwrap();
         assert_eq!(again.load_history().unwrap().as_slice(), b"third");
         assert_eq!(again.history_seals, 3);
+    }
+
+    #[test]
+    fn pending_transfers_are_sealed_apart_from_the_history() {
+        let d = TempDir::new("pending");
+        let store = MemorySecretStore::default();
+        let mut inst = Install::create(&d.0, KwkSource::OsKeystore(&store), SigAlg::MlDsa65, fields("A")).unwrap();
+        assert!(inst.load_pending().unwrap().is_empty());
+        inst.save_pending(b"transfer keys").unwrap();
+        inst.save_history(b"records").unwrap();
+        drop(inst);
+        let p = Paths::new(&d.0);
+        let raw = std::fs::read(&p.pending).unwrap();
+        assert!(!raw.windows(8).any(|w| w == b"transfer"));
+        let mut opened = Install::unlock(&d.0, Unlock::OsKeystore(&store)).unwrap();
+        assert_eq!(opened.load_pending().unwrap().as_slice(), b"transfer keys");
+        // A history file put in its place does not open as pending transfers.
+        std::fs::copy(&p.history, &p.pending).unwrap();
+        assert!(matches!(opened.load_pending(), Err(IdentityError::WrongPassphraseOrCorrupt)));
     }
 
     #[test]

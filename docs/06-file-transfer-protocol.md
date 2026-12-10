@@ -179,7 +179,7 @@ Sender                                              Receiver
 |---|---|
 | Messages, offer checks (§3, §4.1), path rules (§5), quarantine and no-clobber release (§6), rules (§7) | Implemented and tested (`crates/qs-transfer/tests/transfer.rs`). |
 | Resume across sessions (need lists, §3) | Implemented: transfers survive disconnects while the app runs. |
-| **Persistent state sealed with the DSK (§6 table)** | **Not yet.** State is kept in memory. An app restart loses unfinished transfers: the sender must send again, and the receiver's `.qs-partial/<id>` folder is left behind (it holds only verified plaintext chunks of the unfinished files, owner-only). |
-| **Crash re-verification (§6)** | **Not yet** (depends on persistent state). |
+| Persistent state sealed with the DSK (§6 table) | Implemented: `pending.db` under `K_tbl("pending")` (DOC-03 §14), written at most every 10 s while transfers change and on shutdown. The sender keeps no per-entry "sent" status: after a restart the receiver's need list says what is missing. Offers awaiting the user's decision are not kept; the sender offers them again. A transfer whose sources moved or changed, or whose destination folder is gone, is dropped at restart with the reason shown. Tested in `crates/qs-transfer/tests/transfer.rs` and `crates/qs-core/tests/two_devices.rs`. |
+| Crash re-verification (§6) | Implemented: every chunk marked present is re-read and checked against its leaf before the bitmap is trusted; leaves are checked against the signed Merkle root. |
 | `mtime` (§9) | Carried in the manifest, not applied to received files yet. |
 | Padmé padding of final chunks | Requested (`pad = true`) for the last chunk of each file. |

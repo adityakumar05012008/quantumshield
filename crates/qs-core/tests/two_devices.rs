@@ -344,7 +344,8 @@ async fn history_survives_a_restart_and_can_be_cleared() {
     let done = transfer(&a, &b, vec![f]).await;
     assert_eq!(done.received.len(), 1);
 
-    // An offer B never answers: still open when B closes, so it is recorded as stopped.
+    // An offer B never answers: still open when B closes. B keeps no record of it (the sender
+    // offers it again); the sender keeps it, to resume.
     let g = d.0.join("unanswered.txt");
     std::fs::write(&g, b"no answer").unwrap();
     let mut eb = b.subscribe();
@@ -359,14 +360,12 @@ async fn history_survives_a_restart_and_can_be_cleared() {
 
     let b = Core::unlock(cfg(&d.0, "b"), Zeroizing::new(PASS.to_owned())).await.unwrap();
     let h = b.transfers();
-    assert_eq!(h.len(), 2);
+    assert_eq!(h.len(), 1);
     let kept = h.iter().find(|t| t.id == done.id).expect("the completed transfer is kept");
     assert_eq!(kept.state, TransferState::Completed);
     assert_eq!((kept.direction, kept.peer_name.as_str()), ("receive", "Alice"));
     assert_eq!(kept.received, done.received);
     assert_eq!(kept.names, done.names);
-    let stopped = h.iter().find(|t| t.id == pending).expect("the unfinished transfer is recorded");
-    assert!(matches!(&stopped.state, TransferState::Failed { reason } if reason.contains("closed")));
     // On disk it is sealed: no file name in the clear.
     let raw = std::fs::read(d.0.join("b/data/history.db")).unwrap();
     assert!(!raw.windows(13).any(|w| w == b"kept-file.txt"));
@@ -376,6 +375,7 @@ async fn history_survives_a_restart_and_can_be_cleared() {
     let a = Core::unlock(cfg(&d.0, "a"), Zeroizing::new(PASS.to_owned())).await.unwrap();
     let sent = a.transfers();
     assert!(sent.iter().any(|t| t.id == done.id && t.direction == "send" && t.state == TransferState::Completed));
+    assert!(sent.iter().any(|t| t.id == pending && t.state == TransferState::WaitingForPeer), "{sent:?}");
 
     b.clear_history().unwrap();
     assert!(b.transfers().is_empty());
@@ -438,6 +438,74 @@ async fn presence_finds_a_restarted_device_and_delivers_a_queued_transfer() {
     let p = b.peers();
     assert!(p[0].online, "B sees A online through its beacons: {p:?}");
     assert_eq!(p[0].address.as_deref(), Some(a.local_addr().unwrap().to_string().as_str()));
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_transfer_cut_off_by_quitting_both_apps_resumes_after_they_restart() {
+    let d = Dir::new("resume-restart");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "Bob").await;
+    pair(&a, &b).await;
+    let (a_id, b_id) = (a.me().device_id, b.me().device_id);
+    let data = pattern(64 << 20, 4);
+    let f = d.0.join("large.bin");
+    std::fs::write(&f, &data).unwrap();
+
+    // B sends, A accepts, and A quits as soon as data is moving.
+    let mut ea = a.subscribe();
+    let id = b.send(&a_id, vec![f], "resume me".into()).await.unwrap();
+    wait_for(&mut ea, "offer", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::AwaitingDecision => Some(()),
+        _ => None,
+    })
+    .await;
+    a.accept(&id, None).unwrap();
+    wait_for(&mut ea, "first data", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.done_bytes > 0 => Some(()),
+        _ => None,
+    })
+    .await;
+    a.shutdown().await;
+    drop(a);
+    b.shutdown().await;
+    drop(b);
+
+    // Both start again on new ports; neither has a new prompt to answer.
+    let a = Core::unlock(cfg(&d.0, "a"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    let b = Core::unlock(cfg(&d.0, "b"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    let at = a.transfers().into_iter().find(|t| t.id == id).expect("A still lists it");
+    assert_eq!(at.state, TransferState::WaitingForPeer);
+    assert!(at.done_bytes > 0 && at.done_bytes < at.total_bytes, "partly received: {at:?}");
+    let bt = b.transfers().into_iter().find(|t| t.id == id).expect("B still lists it");
+    assert_eq!((bt.direction, &bt.state), ("send", &TransferState::WaitingForPeer));
+
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+    a.set_peer_address(&b_id, b.local_addr().unwrap()).unwrap();
+    b.set_peer_address(&a_id, a.local_addr().unwrap()).unwrap();
+    b.connect(&a_id).unwrap();
+    let mut prompted = false;
+    wait_for(&mut ea, "receive complete after restart", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::AwaitingDecision => {
+            prompted = true;
+            None
+        }
+        CoreEvent::Transfer(t) if t.id == id && matches!(t.state, TransferState::Failed { .. }) => {
+            panic!("failed: {t:?}")
+        }
+        CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::Completed => Some(()),
+        _ => None,
+    })
+    .await;
+    assert!(!prompted, "the resumed transfer did not ask again");
+    wait_for(&mut eb, "send complete after restart", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::Completed => Some(()),
+        _ => None,
+    })
+    .await;
+    assert!(std::fs::read(d.0.join("a/downloads/large.bin")).unwrap() == data);
+    assert!(!d.0.join("a/downloads/.qs-partial").exists());
     a.shutdown().await;
     b.shutdown().await;
 }

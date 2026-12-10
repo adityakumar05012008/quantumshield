@@ -28,6 +28,9 @@ use crate::path::local_path;
 use crate::scan::{Source, scan};
 use crate::{TransferError, now_ms};
 
+mod saved;
+pub use saved::{RestoreReport, TransferSummary};
+
 /// Records for unknown transfers tolerated per session before it is closed (QS-DOC-06 §7).
 const MAX_STRAY: u32 = 64;
 /// Chunk failures before a transfer is cancelled (QS-DOC-03 §11.6).
@@ -189,6 +192,8 @@ struct RecvEntry {
     count_have: u32,
     done: bool,
     file: Option<File>,
+    /// Where the verified file was saved (set when `done`, for files).
+    saved_as: Option<PathBuf>,
 }
 
 struct Receiving {
@@ -657,6 +662,7 @@ impl Engine {
                 count_have: 0,
                 done: e.kind == EntryKind::Directory,
                 file: None,
+                saved_as: None,
             })
             .collect();
         let total = m.entries.iter().map(|e| e.size).fold(0, u64::saturating_add);
@@ -706,6 +712,12 @@ impl Engine {
             }
         }
         let first = !s.accepted;
+        // Progress restarts from what the receiver already has (a resume, or a restart).
+        let missing: u64 = plan
+            .iter()
+            .map(|(e, r)| range_bytes(&s.manifest.entries[*e as usize], s.manifest.chunk_size, *r))
+            .fold(0, u64::saturating_add);
+        s.sent = s.total.saturating_sub(missing);
         s.plan = plan;
         s.accepted = true;
         if !self.rr.contains(&id) {
@@ -826,6 +838,7 @@ impl Engine {
                 Ok(path) => {
                     fsops::mark_downloaded(&path);
                     st.done = true;
+                    st.saved_as = Some(path.clone());
                     released.push((u32::try_from(i).unwrap_or(u32::MAX), path, e.sha384));
                 }
                 Err(err) => {
@@ -944,6 +957,13 @@ impl Engine {
         self.notices.push(Notice::Progress { transfer_id: *id, direction: Direction::Send, done, total });
         Ok(Some(out))
     }
+}
+
+/// Bytes in chunks `r` of entry `e`.
+fn range_bytes(e: &crate::manifest::Entry, chunk_size: u32, r: ChunkRange) -> u64 {
+    let start = r.first.saturating_mul(u64::from(chunk_size));
+    let end = r.first.saturating_add(r.count).saturating_mul(u64::from(chunk_size)).min(e.size);
+    end.saturating_sub(start)
 }
 
 enum ChunkResult {

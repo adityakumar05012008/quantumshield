@@ -13,6 +13,7 @@ use qs_net::quic::{Node, Purpose, accept_streams, close_code};
 use qs_net::signal::{Counter, ReplayWindow};
 use qs_proto::identity::{DeviceId, fingerprint_display};
 use qs_proto::{IdentityFields, InvitationPayload, InvitationSlot, LocalIdentity, Platform, Suite};
+use qs_transfer::engine::{RestoreReport, TransferSummary};
 use qs_transfer::{Direction, Engine, EngineConfig, Notice, Prepared};
 use tokio::sync::{Notify, broadcast, oneshot, watch};
 use zeroize::Zeroizing;
@@ -31,6 +32,8 @@ const MAX_LOG: usize = 1000;
 const PROGRESS_EVERY_MS: u64 = 250;
 /// Wait this long after a session ended before reconnecting just to re-offer.
 const REOFFER_AFTER_MS: u64 = 60_000;
+/// Save unfinished transfers at most this often while they change (and always on shutdown).
+const PENDING_SAVE_EVERY_MS: u64 = 10_000;
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -134,6 +137,9 @@ pub(crate) struct Inner {
     pub shutdown: watch::Sender<bool>,
     pub next_id: AtomicU64,
     pub discovery: AtomicBool,
+    /// Unfinished transfers changed since `pending.db` was last written.
+    pub pending_dirty: AtomicBool,
+    pub pending_saved_ms: AtomicU64,
 }
 
 impl Inner {
@@ -191,6 +197,23 @@ impl Inner {
         }
     }
 
+    /// Seals every paired device's unfinished transfers into `pending.db`, so they resume after
+    /// a restart. Blocking: it flushes partly received files and writes the file.
+    pub(crate) fn save_pending(&self) {
+        self.pending_dirty.store(false, Ordering::Relaxed);
+        self.pending_saved_ms.store(qs_net::now_ms(), Ordering::Relaxed);
+        let shared: Vec<(DeviceId, Arc<PeerShared>)> =
+            lock(&self.peers).iter().map(|(id, s)| (*id, s.shared.clone())).collect();
+        let engines: Vec<crate::pending::Saved> =
+            shared.iter().map(|(id, sh)| (*id, lock(&sh.engine).save())).collect();
+        let saved = crate::pending::encode(&engines)
+            .map_err(|e| e.to_string())
+            .and_then(|b| lock(&self.install).save_pending(&b).map_err(|e| e.to_string()));
+        if let Err(e) = saved {
+            self.log("warning", format!("Could not save unfinished transfers: {e}"));
+        }
+    }
+
     /// Saves the trust store (after K_sig changes or pairing).
     pub(crate) fn save_trust(&self, install: &mut Install) {
         if let Err(e) = install.save_trust() {
@@ -203,6 +226,7 @@ impl Inner {
         if notices.is_empty() {
             return;
         }
+        self.pending_dirty.store(true, Ordering::Relaxed);
         let name = self.peer_name(peer);
         for n in notices {
             match n {
@@ -334,6 +358,7 @@ impl Inner {
             let mut e = lock(&shared.engine);
             (e.take_notices(), e.has_output() || e.active_sends() > 0)
         };
+        self.pending_dirty.store(true, Ordering::Relaxed);
         self.handle_notices(peer, notices);
         let wake = {
             let mut peers = lock(&self.peers);
@@ -474,7 +499,6 @@ impl Core {
     async fn start(cfg: Config, mut install: Install) -> Result<Self, CoreError> {
         std::fs::create_dir_all(&cfg.download_dir)
             .map_err(|e| CoreError::new(format!("Cannot create {}: {e}", cfg.download_dir.display())))?;
-        let removed = remove_stale_quarantine(&cfg.download_dir);
         let node = match cfg.port {
             None => Node::bind(SocketAddr::new(cfg.bind_ip, qs_net::quic::DEFAULT_PORT))
                 .or_else(|_| Node::bind(SocketAddr::new(cfg.bind_ip, 0))),
@@ -501,13 +525,59 @@ impl Core {
             Ok(h) => (h, None),
             Err(e) => (Vec::new(), Some(e)),
         };
-        let transfers: BTreeMap<[u8; 32], (TransferInfo, u64)> = history
+        let mut transfers: BTreeMap<[u8; 32], (TransferInfo, u64)> = history
             .into_iter()
             .filter_map(|t| {
                 let key = hex_decode(&t.id).and_then(|v| <[u8; 32]>::try_from(v).ok())?;
                 Some((key, (t, 0)))
             })
             .collect();
+
+        // Unfinished transfers from the last run. Restoring re-reads partly received files to
+        // check them, so it runs off the async runtime.
+        let (pending, pending_problem) = match install
+            .load_pending()
+            .map_err(|e| e.to_string())
+            .and_then(|b| crate::pending::decode(&b).map_err(|e| e.to_string()))
+        {
+            Ok(p) => (p, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        let (peers, restored) = tokio::task::spawn_blocking(move || {
+            let now = qs_net::now_ms();
+            let mut restored: Vec<(DeviceId, Result<RestoreReport, String>)> = Vec::new();
+            for (peer, bytes) in pending {
+                if let Some(slot) = peers.get(&peer) {
+                    restored.push((peer, lock(&slot.shared.engine).restore(&bytes, now).map_err(|e| e.to_string())));
+                }
+            }
+            (peers, restored)
+        })
+        .await
+        .map_err(|_| CoreError::new("internal error"))?;
+        let now = qs_net::now_ms();
+        let mut keep = std::collections::HashSet::new();
+        let (mut resumed, mut dropped, mut unreadable) = (0usize, Vec::new(), pending_problem.is_some());
+        for (peer, report) in &restored {
+            let Ok(report) = report else {
+                unreadable = true;
+                continue;
+            };
+            let name = peers.get(peer).map_or_else(|| short(peer), |s| s.name.clone());
+            for s in &report.resumed {
+                if s.direction == Direction::Receive {
+                    keep.insert(hex(&s.transfer_id));
+                }
+                resumed += 1;
+                transfers.insert(s.transfer_id, (restored_info(peer, &name, s, TransferState::WaitingForPeer, now), 0));
+            }
+            for (s, why) in &report.dropped {
+                let state = TransferState::Failed { reason: format!("could not resume after a restart: {why}") };
+                transfers.insert(s.transfer_id, (restored_info(peer, &name, s, state, now), 0));
+                dropped.push(format!("Transfer {} with \"{name}\" cannot resume: {why}.", short(&s.transfer_id)));
+            }
+        }
+        let removed = remove_stale_quarantine(&cfg.download_dir, &keep);
         let (events, _) = broadcast::channel(4096);
         let (shutdown, _) = watch::channel(false);
         let inner = Arc::new(Inner {
@@ -527,6 +597,8 @@ impl Core {
             shutdown,
             next_id: AtomicU64::new(1),
             discovery: AtomicBool::new(false),
+            pending_dirty: AtomicBool::new(false),
+            pending_saved_ms: AtomicU64::new(0),
         });
         let addr = inner.node.local_addr().map(|a| a.to_string()).unwrap_or_default();
         inner.log("info", format!("Started. Listening on UDP {addr} (QUIC, TLS 1.3 with X25519MLKEM768)."));
@@ -539,8 +611,31 @@ impl Core {
         if removed > 0 {
             inner.log(
                 "info",
-                format!("Removed {removed} unfinished incoming transfer(s) left from the last run (they cannot resume after a restart)."),
+                format!("Removed {removed} partial download(s) left from an earlier run that cannot resume."),
             );
+        }
+        if unreadable {
+            inner.log("warning", "Unfinished transfers from the last run could not be read; they were not resumed.");
+        }
+        if resumed > 0 {
+            inner.log(
+                "info",
+                format!("Resuming {resumed} unfinished transfer(s) from the last run. They continue when the other device is reachable."),
+            );
+        }
+        for line in &dropped {
+            inner.log("info", line.clone());
+        }
+        if !dropped.is_empty() {
+            inner.save_history();
+        }
+        // Files whose last chunk arrived just before the restart finished while restoring.
+        for (peer, _) in &restored {
+            let notices =
+                lock(&inner.peers).get(peer).map(|s| s.shared.clone()).map(|sh| lock(&sh.engine).take_notices());
+            if let Some(n) = notices {
+                inner.handle_notices(peer, n);
+            }
         }
         tokio::spawn(accept_loop(inner.clone()));
         tokio::spawn(housekeeping(inner.clone()));
@@ -1000,12 +1095,31 @@ impl Core {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        // Transfers cannot resume after a restart: record the unfinished ones as stopped.
+        // Unfinished transfers resume after a restart. Offers still waiting for this user's
+        // decision come again from the sender; anything else that cannot be saved is recorded as
+        // stopped.
+        let inner = self.inner.clone();
+        let _ = tokio::task::spawn_blocking(move || inner.save_pending()).await;
+        let engines: HashMap<String, Arc<PeerShared>> =
+            lock(&self.inner.peers).iter().map(|(id, s)| (hex(id), s.shared.clone())).collect();
+        let open: Vec<([u8; 32], String)> = lock(&self.inner.transfers)
+            .iter()
+            .filter(|(_, (t, _))| !crate::history::is_final(&t.state) && t.state != TransferState::AwaitingDecision)
+            .map(|(id, (t, _))| (*id, t.peer.clone()))
+            .collect();
+        let lost: Vec<[u8; 32]> = open
+            .into_iter()
+            .filter(|(id, peer)| !engines.get(peer).is_some_and(|sh| lock(&sh.engine).resumable(id)))
+            .map(|(id, _)| id)
+            .collect();
         let now = qs_net::now_ms();
-        for (t, _) in lock(&self.inner.transfers).values_mut() {
-            if !crate::history::is_final(&t.state) {
-                t.state = TransferState::Failed { reason: "QuantumShield was closed before it finished".into() };
-                t.updated_ms = now;
+        {
+            let mut map = lock(&self.inner.transfers);
+            for id in &lost {
+                if let Some((t, _)) = map.get_mut(id) {
+                    t.state = TransferState::Failed { reason: "QuantumShield was closed before it finished".into() };
+                    t.updated_ms = now;
+                }
             }
         }
         self.inner.save_history();
@@ -1074,6 +1188,12 @@ async fn housekeeping(inner: Arc<Inner>) {
         if changed {
             inner.emit(CoreEvent::PeersChanged);
         }
+        if inner.pending_dirty.load(Ordering::Relaxed)
+            && now.saturating_sub(inner.pending_saved_ms.load(Ordering::Relaxed)) >= PENDING_SAVE_EVERY_MS
+        {
+            let i = inner.clone();
+            let _ = tokio::task::spawn_blocking(move || i.save_pending()).await;
+        }
         for id in retry {
             crate::session::ensure_session(inner.clone(), id);
         }
@@ -1093,13 +1213,42 @@ async fn housekeeping(inner: Arc<Inner>) {
 
 /// Removes `<download>/.qs-partial/<transfer id>` folders left by a previous run. Only folders
 /// named like transfer IDs (64 hex digits) are touched.
-fn remove_stale_quarantine(download: &Path) -> usize {
+/// How a transfer restored after a restart (or one that could not be) appears in the list.
+fn restored_info(peer: &DeviceId, name: &str, s: &TransferSummary, state: TransferState, now: u64) -> TransferInfo {
+    TransferInfo {
+        id: hex(&s.transfer_id),
+        peer: hex(peer),
+        peer_name: name.to_owned(),
+        direction: if s.direction == Direction::Send { "send" } else { "receive" },
+        state,
+        names: s.names.clone(),
+        files: s.files,
+        total_bytes: s.total_bytes,
+        done_bytes: s.done_bytes,
+        note: s.note.clone(),
+        dest: s.dest.as_ref().map(|d| d.display().to_string()),
+        received: s
+            .received
+            .iter()
+            .map(|(p, h)| ReceivedFile { path: p.display().to_string(), sha384: hex(h) })
+            .collect(),
+        expires_at: s.expires_at,
+        created_ms: s.created_at.min(now),
+        updated_ms: now,
+    }
+}
+
+/// Removes partial downloads in the download folder, except those of transfers that resume.
+fn remove_stale_quarantine(download: &Path, keep: &std::collections::HashSet<String>) -> usize {
     let q = download.join(qs_transfer::fsops::PARTIAL_DIR);
     let Ok(rd) = std::fs::read_dir(&q) else { return 0 };
     let mut n = 0;
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()) && std::fs::remove_dir_all(e.path()).is_ok()
+        if name.len() == 64
+            && name.bytes().all(|b| b.is_ascii_hexdigit())
+            && !keep.contains(&name)
+            && std::fs::remove_dir_all(e.path()).is_ok()
         {
             n += 1;
         }

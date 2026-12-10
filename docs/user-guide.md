@@ -91,7 +91,7 @@ The CLI equivalent: `qs invite` on A, `qs join --invite 'QS1INV:…'` on B. It s
   - Every chunk is authenticated as it arrives, and every file is checked against the sender's signed hash before it appears under its real name.
   - Partial data is kept in a hidden `.qs-partial` folder until then.
   - A transfer that fails verification is stopped and its partial data removed.
-* **Interruptions.** If the connection drops, the transfer resumes when the devices reconnect, while both apps keep running (on macOS a closed window still counts as running, see §2). Quitting or locking either app abandons unfinished transfers; send them again.
+* **Interruptions.** If the connection drops, the transfer resumes when the devices reconnect. It also resumes after either app quits, locks or crashes: once both are running again, the sender offers it again and the receiver asks only for what it is missing, without a second prompt. Data received before the restart is checked again first. Transfers expire 7 days after they were sent. A transfer cannot resume if the files being sent were moved, changed or deleted, or the folder it was saving to is gone; the transfer list then says why.
 
 ## 5. Rename or remove a device
 
@@ -123,6 +123,7 @@ The CLI equivalent: `qs invite` on A, `qs join --invite 'QS1INV:…'` on B. It s
 
 * The key files are encrypted under your passphrase. The trust store (paired devices) is encrypted and authenticated with a storage key, which is itself kept encrypted under your passphrase.
 * The transfer history (`history.db`) is encrypted the same way. It holds the last 500 finished transfers: device names, file names, sizes, notes, where received files were saved and their SHA-384 hashes. **Transfers → Clear history…** empties it.
+* Unfinished transfers (`pending.db`) are encrypted the same way, with their own key. They include the keys of those transfers, the paths of the files being sent, and which parts have arrived. Partly received files stay in a hidden `.qs-partial` folder inside the destination folder until they finish.
 * Nothing else is stored. The activity log stays in memory only.
 * To remove QuantumShield completely, delete the app and the identity folder. Deleting the identity is permanent: you would pair again with a new one.
 

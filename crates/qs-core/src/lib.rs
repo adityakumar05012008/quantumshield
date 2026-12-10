@@ -8,6 +8,7 @@
 mod addr;
 mod history;
 mod pairing;
+mod pending;
 mod presence;
 mod service;
 mod session;

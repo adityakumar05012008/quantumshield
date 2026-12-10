@@ -10,6 +10,7 @@ use qs_proto::{
     Event, IdentityFields, Initiator, InitiatorConfig, Limits, LocalIdentity, Platform, Responder, ResponderConfig,
     Session, Stream, Suite, Target, TrustedPeer,
 };
+use qs_transfer::engine::RestoreReport;
 use qs_transfer::manifest::{Manifest, SignedManifest};
 use qs_transfer::messages::{Chunk, Control, control_type};
 use qs_transfer::{Direction, Engine, EngineConfig, Notice, Outgoing, Reason};
@@ -209,6 +210,29 @@ impl World {
         })
     }
 
+    /// Both devices quit and start again: each engine is saved, a fresh one restores it, and a
+    /// new session starts.
+    fn restart(&mut self) -> (RestoreReport, RestoreReport) {
+        self.a.engine.session_ended();
+        self.b.engine.session_ended();
+        let (sa, sb) = (self.a.engine.save(), self.b.engine.save());
+        let fresh = |me: &LocalIdentity, peer: &LocalIdentity| {
+            let mut c = EngineConfig::new(*me.doc().device_id());
+            c.chunk_size = CS;
+            Engine::new(c, peer.doc().clone())
+        };
+        self.a.engine = fresh(&self.a.id, &self.b.id);
+        self.b.engine = fresh(&self.b.id, &self.a.id);
+        let ra = self.a.engine.restore(&sa, qs_transfer::now_ms()).unwrap();
+        let rb = self.b.engine.restore(&sb, qs_transfer::now_ms()).unwrap();
+        let (s1, s2) = sessions(&self.a.id, &self.b.id);
+        self.a.session = s1;
+        self.b.session = s2;
+        self.a.engine.session_started();
+        self.b.engine.session_started();
+        (ra, rb)
+    }
+
     fn reconnect(&mut self) {
         self.a.engine.session_ended();
         self.b.engine.session_ended();
@@ -355,6 +379,132 @@ fn resume_after_disconnect_sends_only_missing_chunks() {
     assert!(w.completed(&id));
     assert_eq!(resent, (4..10).collect::<Vec<u64>>(), "only the missing chunks");
     assert_eq!(fs::read(w.dst().join("v.bin")).unwrap(), data);
+}
+
+/// Sends `data` as v.bin and lets `n` chunks through before the connection drops.
+fn partly_sent(w: &mut World, data: &[u8], n: usize) -> [u8; 32] {
+    let p = w.src("v.bin", data);
+    let id = w.send_and_accept(&[p]);
+    let mut chunks = 0;
+    w.run(|from, o| {
+        if from == From::A && matches!(o, Outgoing::Chunk { .. }) {
+            chunks += 1;
+            if chunks > n {
+                return vec![];
+            }
+        }
+        vec![o]
+    });
+    assert!(!w.completed(&id));
+    id
+}
+
+/// Finishes the transfer, returning the chunk indexes the sender sent.
+fn finish(w: &mut World) -> Vec<u64> {
+    let mut sent = Vec::new();
+    w.run(|from, o| {
+        if let (From::A, Outgoing::Chunk { body, .. }) = (from, &o) {
+            sent.push(Chunk::from_bytes(body).unwrap().chunk_index);
+        }
+        vec![o]
+    });
+    sent
+}
+
+#[test]
+fn a_transfer_resumes_after_both_devices_restart() {
+    let mut w = World::new("restart");
+    let data = pattern(10 * CS as usize, 3);
+    let id = partly_sent(&mut w, &data, 4);
+    let (ra, rb) = w.restart();
+    assert_eq!(ra.resumed.len(), 1);
+    assert_eq!(ra.resumed[0].direction, Direction::Send);
+    assert_eq!(rb.resumed[0].done_bytes, 4 * u64::from(CS), "the receiver re-verified 4 chunks");
+    assert!(ra.dropped.is_empty() && rb.dropped.is_empty());
+    // No new prompt: the receiver answers the re-offer with what it still needs.
+    w.a.notices.clear();
+    w.b.notices.clear();
+    assert_eq!(finish(&mut w), (4..10).collect::<Vec<u64>>(), "only the missing chunks");
+    assert!(!w.b.notices.iter().any(|n| matches!(n, Notice::OfferReceived(_))));
+    assert!(w.completed(&id));
+    // The sender's progress starts from what the receiver already had.
+    let first = w.a.notices.iter().find_map(|n| match n {
+        Notice::Progress { done, direction: Direction::Send, .. } => Some(*done),
+        _ => None,
+    });
+    assert_eq!(first, Some(5 * u64::from(CS)));
+    assert_eq!(fs::read(w.dst().join("v.bin")).unwrap(), data);
+    assert!(no_partial_files(&w.dst()));
+}
+
+#[test]
+fn a_chunk_damaged_on_disk_before_a_restart_is_sent_again() {
+    let mut w = World::new("restart-torn");
+    let data = pattern(10 * CS as usize, 5);
+    let id = partly_sent(&mut w, &data, 4);
+    // A torn write: chunk 2 on disk no longer matches its leaf.
+    let q = w.dst().join(".qs-partial").join(id.iter().map(|b| format!("{b:02x}")).collect::<String>()).join("0");
+    let mut bytes = fs::read(&q).unwrap();
+    bytes[2 * CS as usize + 10] ^= 0xFF;
+    fs::write(&q, &bytes).unwrap();
+    let (_, rb) = w.restart();
+    assert_eq!(rb.resumed[0].done_bytes, 3 * u64::from(CS));
+    assert_eq!(finish(&mut w), vec![2, 4, 5, 6, 7, 8, 9]);
+    assert!(w.completed(&id));
+    assert_eq!(fs::read(w.dst().join("v.bin")).unwrap(), data);
+}
+
+#[test]
+fn a_finished_transfer_is_not_offered_again_after_a_restart() {
+    let mut w = World::new("restart-done");
+    let p = w.src("x.txt", b"x");
+    let id = w.send_and_accept(&[p]);
+    // The receiver finishes, but the sender never hears "done" before both quit.
+    w.run(|from, o| {
+        if from == From::B && matches!(o, Outgoing::Control { msg_type: control_type::DONE, .. }) {
+            vec![]
+        } else {
+            vec![o]
+        }
+    });
+    let (ra, rb) = w.restart();
+    assert_eq!(ra.resumed.len(), 1, "the sender still has it");
+    assert!(rb.resumed.is_empty(), "the receiver finished it");
+    w.b.notices.clear();
+    w.a.notices.clear();
+    w.quiet();
+    assert!(!w.b.notices.iter().any(|n| matches!(n, Notice::OfferReceived(_))), "no second prompt");
+    assert!(w.a.notices.iter().any(|n| matches!(n, Notice::Completed { transfer_id, .. } if *transfer_id == id)));
+}
+
+#[test]
+fn a_moved_source_or_a_missing_folder_drops_the_transfer_on_restart() {
+    let mut w = World::new("restart-moved");
+    let data = pattern(3 * CS as usize, 9);
+    partly_sent(&mut w, &data, 1);
+    fs::remove_file(w.dir.join("src").join("v.bin")).unwrap();
+    let (ra, _) = w.restart();
+    assert!(ra.resumed.is_empty());
+    assert!(ra.dropped[0].1.contains("v.bin"), "{}", ra.dropped[0].1);
+
+    let mut w = World::new("restart-nofolder");
+    partly_sent(&mut w, &data, 1);
+    let parked = w.dir.join("parked");
+    fs::rename(w.dst(), &parked).unwrap();
+    let (_, rb) = w.restart();
+    assert!(rb.resumed.is_empty());
+    assert_eq!(rb.dropped[0].1, "the folder it was saving to is missing");
+    assert!(!w.dst().exists(), "the folder is not created again");
+}
+
+#[test]
+fn saved_state_that_does_not_decode_restores_nothing() {
+    let a = device("Alice");
+    let b = device("Bob");
+    let mut e = Engine::new(EngineConfig::new(*a.doc().device_id()), b.doc().clone());
+    assert!(e.restore(b"not saved state", qs_transfer::now_ms()).is_err());
+    assert!(e.restore(&[], qs_transfer::now_ms()).unwrap().resumed.is_empty());
+    assert_eq!(e.active_sends(), 0);
 }
 
 // ---- DOC-03 §11.8: what detects what -------------------------------------------------

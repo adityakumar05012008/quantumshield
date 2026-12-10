@@ -9,7 +9,6 @@ A post-quantum, end-to-end encrypted, peer-to-peer file-sharing application for 
 > **Not yet built:**
 > - the rendezvous server and relays, so connections over the internet without a VPN;
 > - groups;
-> - persistence of unfinished transfers across restarts;
 > - an external audit and signed releases.
 >
 > See [Known limitations](docs/known-limitations.md).
