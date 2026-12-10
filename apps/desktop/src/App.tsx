@@ -62,6 +62,7 @@ export function App() {
             await api.lock();
             setGate({ kind: "unlock" });
           }}
+          onLocked={() => setGate({ kind: "unlock" })}
         />
       );
   }
@@ -75,7 +76,20 @@ interface Toast {
   bad: boolean;
 }
 
-function Main({ initialMe, downloadDir, onLock }: { initialMe: MeInfo; downloadDir: string; onLock: () => void }) {
+function Main({
+  initialMe,
+  downloadDir,
+  onLock,
+  onLocked,
+}: {
+  initialMe: MeInfo;
+  downloadDir: string;
+  onLock: () => void;
+  /** The service was locked elsewhere (the menu bar). */
+  onLocked: () => void;
+}) {
+  const onLockedRef = useRef(onLocked);
+  onLockedRef.current = onLocked;
   const [tab, setTab] = useState<Tab>("devices");
   const [me, setMe] = useState<MeInfo>(initialMe);
   const [peers, setPeers] = useState<PeerInfo[]>([]);
@@ -151,6 +165,9 @@ function Main({ initialMe, downloadDir, onLock }: { initialMe: MeInfo; downloadD
           break;
         case "resync":
           void reloadAll();
+          break;
+        case "locked":
+          onLockedRef.current();
           break;
       }
     };

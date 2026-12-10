@@ -70,7 +70,9 @@ This list is meant to be complete and plain. If something is not here and you th
 ## 6. Desktop app
 
 * **The passphrase passes through the web view.** You type it into the app's page, which hands it to the Rust side over IPC. The Rust side wipes its copy after use, but JavaScript strings cannot be wiped, so a copy may stay in the web view's memory until it is reused.
-* **Closing the window quits the app.** There is no background mode or tray icon. Transfers and discovery stop until you open it again.
+* **Running in the background keeps the keys unlocked (macOS).** Closing the window hides it and leaves the service running with its keys in memory, until you lock or quit from the menu-bar icon. There is no automatic lock after a period of inactivity.
+* **Background mode is macOS-only.** On Windows and Linux, closing the window quits the app, and transfers and discovery stop until you open it again. A tray icon there needs more work: GNOME hides tray icons by default, the Linux tray library is loaded at run time and stops the app if it is missing, and launching the app a second time would start a second copy instead of showing the first.
+* **No start at login.** After a restart, open the app and unlock it yourself; until then other devices cannot reach this one.
 * **No automatic updates.** Install new versions yourself.
 * **No QR codes yet.** Invitations are copied as text.
 

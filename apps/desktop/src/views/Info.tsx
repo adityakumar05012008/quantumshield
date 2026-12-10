@@ -100,6 +100,14 @@ export function ThisDevice({ me, downloadDir, onLock }: { me: MeInfo; downloadDi
           <p className="mono">{downloadDir}</p>
         </div>
         <div>
+          <h3>When you close the window</h3>
+          <p>
+            QuantumShield keeps running {isMac ? "in the menu bar" : "in the system tray"}, so your devices can still reach
+            this one. Offers and pairing requests bring the window back. To stop it, choose Quit from its{" "}
+            {isMac ? "menu-bar icon" : "tray icon"}, or Lock to close the connections and forget the keys.
+          </p>
+        </div>
+        <div>
           <h3>Device ID</h3>
           <p className="mono muted">{me.device_id}</p>
         </div>

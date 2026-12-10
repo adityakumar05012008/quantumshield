@@ -5,15 +5,18 @@
 //! It never sees key material: passphrases go in, and only public data (names, fingerprints,
 //! addresses, transfer state, log lines) comes out.
 
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use qs_core::{Config, Core, InviteInfo, LogEntry, MeInfo, PeerInfo, TransferInfo};
+use qs_core::{Config, Core, CoreEvent, InviteInfo, LogEntry, MeInfo, PeerInfo, TransferInfo, TransferState};
 use qs_identity::RevocationReason;
 use serde::Serialize;
 use tauri::{AppHandle, Builder, Emitter, Manager, RunEvent, Runtime, State};
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
+
+mod background;
 
 /// Event channel to the web view.
 const EVENT: &str = "qs://event";
@@ -85,16 +88,38 @@ fn passphrase_ok(passphrase: String, name: String) -> bool {
     qs_identity::passphrase_is_strong(&passphrase, &[name.as_str(), "quantumshield"])
 }
 
-/// Forwards service events to the web view until the service stops.
+/// Forwards service events to the web view until the service stops. Also keeps the menu-bar
+/// status current, and brings the window back for each new decision (pairing request or incoming
+/// offer), since those expire.
 fn forward_events<R: Runtime>(app: &AppHandle<R>, core: &Core) {
     let mut rx = core.subscribe();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         use tokio::sync::broadcast::error::RecvError;
+        let mut pairings: HashSet<u64> = HashSet::new();
+        let mut decisions: HashSet<String> = HashSet::new();
         loop {
             match rx.recv().await {
                 Ok(ev) => {
                     let _ = app.emit(EVENT, &ev);
+                    match &ev {
+                        CoreEvent::PairingConfirm { pairing_id, .. } => {
+                            pairings.insert(*pairing_id);
+                        }
+                        CoreEvent::PairingFinished { pairing_id, .. } => {
+                            pairings.remove(pairing_id);
+                        }
+                        _ => {}
+                    }
+                    if background::needs_decision(&ev).is_some_and(|key| decisions.insert(key)) {
+                        background::show_main(&app, false);
+                    }
+                    // Progress ticks and log lines do not change the menu.
+                    let progress = matches!(&ev, CoreEvent::Transfer(t) if t.state == TransferState::Running);
+                    if !progress && !matches!(ev, CoreEvent::Log(_)) {
+                        let core = app.state::<AppState>().core.lock().await.clone();
+                        background::refresh(&app, core.as_ref(), pairings.len());
+                    }
                 }
                 // Missed events: the UI reloads everything.
                 Err(RecvError::Lagged(_)) => {
@@ -122,6 +147,7 @@ async fn create<R: Runtime>(
     let core = Core::create(state.config(), name.trim(), passphrase, high).await.map_err(|e| e.0)?;
     forward_events(&app, &core);
     let me = core.me();
+    background::refresh(&app, Some(&core), 0);
     *slot = Some(core);
     Ok(me)
 }
@@ -136,17 +162,19 @@ async fn unlock<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, passp
     let core = Core::unlock(state.config(), passphrase).await.map_err(|e| e.0)?;
     forward_events(&app, &core);
     let me = core.me();
+    background::refresh(&app, Some(&core), 0);
     *slot = Some(core);
     Ok(me)
 }
 
 /// Stops the service and forgets the unlocked keys.
 #[tauri::command]
-async fn lock(state: State<'_, AppState>) -> CmdResult<()> {
+async fn lock<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> CmdResult<()> {
     let core = state.core.lock().await.take();
     if let Some(c) = core {
         c.shutdown().await;
     }
+    background::refresh(&app, None, 0);
     Ok(())
 }
 
@@ -254,6 +282,13 @@ async fn connect(state: State<'_, AppState>, peer: String) -> CmdResult<()> {
     state.core().await?.connect(&peer).map_err(|e| e.0)
 }
 
+/// Development builds only: `QS_DATA_DIR` keeps the identity (and received files) in another
+/// folder, so a second copy can run beside an installed one without touching its identity.
+/// Release builds ignore it.
+fn dev_data_dir() -> Option<PathBuf> {
+    if cfg!(debug_assertions) { std::env::var_os("QS_DATA_DIR").map(PathBuf::from) } else { None }
+}
+
 /// The app without its window system: plugins, state and commands. `dirs` overrides the
 /// platform folders (tests).
 pub fn app_builder<R: Runtime>(builder: Builder<R>, dirs: Option<Dirs>) -> Builder<R> {
@@ -261,10 +296,16 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>, dirs: Option<Dirs>) -> Build
     let builder = match dirs {
         Some(d) => builder.manage(AppState::new(d)),
         None => builder.setup(|app| {
-            let data_dir = app.path().app_data_dir()?;
-            let download_dir =
-                app.path().download_dir().unwrap_or_else(|_| data_dir.join("Downloads")).join("QuantumShield");
-            app.manage(AppState::new(Dirs { data_dir, download_dir, low_memory_kdf: false }));
+            let dirs = match dev_data_dir() {
+                Some(data_dir) => Dirs { download_dir: data_dir.join("Downloads"), data_dir, low_memory_kdf: false },
+                None => {
+                    let data_dir = app.path().app_data_dir()?;
+                    let download_dir =
+                        app.path().download_dir().unwrap_or_else(|_| data_dir.join("Downloads")).join("QuantumShield");
+                    Dirs { data_dir, download_dir, low_memory_kdf: false }
+                }
+            };
+            app.manage(AppState::new(dirs));
             Ok(())
         }),
     };
@@ -325,11 +366,27 @@ pub fn run() {
         std::process::exit(1);
     }
     let app = app_builder(tauri::Builder::default(), None)
+        // While the service runs, closing the window hides it: transfers, pairing requests and
+        // offers keep arriving. Quit from the menu bar (or Cmd+Q). Locked, closing quits.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && window.label() == "main"
+                && background::keeps_running(window.app_handle())
+            {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .build(context())
         .expect("QuantumShield could not start its window");
-    app.run(|handle, event| {
-        if let RunEvent::Exit = event {
-            shutdown(handle);
-        }
+    if let Err(e) = background::install(app.handle()) {
+        eprintln!("QuantumShield: no menu-bar icon ({e}); closing the window will quit.");
+    }
+    app.run(|handle, event| match event {
+        RunEvent::Exit => shutdown(handle),
+        // Clicking the Dock icon brings a hidden window back.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => background::show_main(handle, true),
+        _ => {}
     });
 }

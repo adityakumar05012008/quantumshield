@@ -66,6 +66,8 @@ The binary is `target/release/qs`. See the README for commands, or run `qs help`
 
 Creating the keys takes a few seconds. After that, the app asks for the passphrase at each start.
 
+**On macOS, closing the window does not quit.** While the app is unlocked, closing its window leaves it running behind a shield icon in the menu bar, so your devices can still reach this one. The icon's menu shows how many devices are connected and how many offers or pairing requests wait for you; that number also appears next to the icon. An incoming offer or pairing request brings the window back. The menu has **Open QuantumShield**, **Lock** and **Quit QuantumShield**, and clicking the Dock icon also reopens the window. When the app is locked, closing the window quits it. On Windows and Linux, closing the window quits the app.
+
 ## 3. Pair two devices
 
 Both devices need QuantumShield and must be on the same network.
@@ -89,7 +91,7 @@ The CLI equivalent: `qs invite` on A, `qs join --invite 'QS1INV:…'` on B. It s
   - Every chunk is authenticated as it arrives, and every file is checked against the sender's signed hash before it appears under its real name.
   - Partial data is kept in a hidden `.qs-partial` folder until then.
   - A transfer that fails verification is stopped and its partial data removed.
-* **Interruptions.** If the connection drops, the transfer resumes when the devices reconnect, while both apps stay open. Closing either app abandons unfinished transfers; send them again.
+* **Interruptions.** If the connection drops, the transfer resumes when the devices reconnect, while both apps keep running (on macOS a closed window still counts as running, see §2). Quitting or locking either app abandons unfinished transfers; send them again.
 
 ## 5. Rename or remove a device
 
@@ -127,5 +129,5 @@ The CLI equivalent: `qs invite` on A, `qs join --invite 'QS1INV:…'` on B. It s
 ## 8. Good practice
 
 * Compare fingerprints every time you pair. It is the step that stops an attacker who can intercept the connection.
-* Keep the passphrase strong and unique. Lock the app (This device → Lock) or quit it when you step away. Locking stops the service, closes connections and releases the unlocked keys; the passphrase is needed again.
+* Keep the passphrase strong and unique. Lock the app (This device → Lock, or Lock in the menu-bar icon's menu) or quit it when you step away. On macOS, closing the window is not enough: the app keeps running with its keys unlocked. Locking stops the service, closes connections and releases the unlocked keys; the passphrase is needed again.
 * Keep your operating system updated. QuantumShield cannot protect files from malware on the computer itself.

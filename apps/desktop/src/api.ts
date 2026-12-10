@@ -92,7 +92,9 @@ export type CoreEvent =
   | { type: "invitation_closed" }
   | ({ type: "transfer" } & TransferInfo)
   | ({ type: "log" } & LogEntry)
-  | { type: "resync" };
+  | { type: "resync" }
+  /** Locked from the menu bar: show the unlock screen. */
+  | { type: "locked" };
 
 export type PairingRequest = Extract<CoreEvent, { type: "pairing_confirm" }>;
 
