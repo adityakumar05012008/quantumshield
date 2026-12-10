@@ -295,6 +295,8 @@ impl Inner {
                         done_bytes: 0,
                         note: s.note.clone(),
                         dest: None,
+                        runnable: s.runnable.clone(),
+                        runnable_count: s.runnable_count,
                         received: Vec::new(),
                         expires_at: s.expires_at,
                         created_ms: now,
@@ -1104,6 +1106,8 @@ impl Core {
                 done_bytes: 0,
                 note,
                 dest: None,
+                runnable: Vec::new(),
+                runnable_count: 0,
                 received: Vec::new(),
                 expires_at: now + qs_transfer::manifest::DEFAULT_LIFETIME_MS,
                 created_ms: now,
@@ -1533,6 +1537,8 @@ fn restored_info(peer: &DeviceId, name: &str, s: &TransferSummary, state: Transf
         done_bytes: s.done_bytes,
         note: s.note.clone(),
         dest: s.dest.as_ref().map(|d| d.display().to_string()),
+        runnable: Vec::new(),
+        runnable_count: 0,
         received: s
             .received
             .iter()

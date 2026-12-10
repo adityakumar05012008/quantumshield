@@ -812,3 +812,32 @@ async fn planted_secrets_never_reach_logs_events_or_the_data_folders() {
     // The scan works: the delivered file does contain the contents.
     assert_eq!(files_containing(&d.0.join("b").join(DEST_DIR), CONTENT.as_bytes()).len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn offers_say_which_files_can_run_code() {
+    let d = Dir::new("runnable");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "Bob").await;
+    pair(&a, &b).await;
+    let folder = d.0.join("Holiday");
+    let macos = folder.join("Viewer.app").join("Contents").join("MacOS");
+    std::fs::create_dir_all(&macos).unwrap();
+    std::fs::write(macos.join("Viewer"), b"\x7fELF not really").unwrap();
+    std::fs::write(folder.join("Viewer.app").join("Contents").join("Info.plist"), b"<plist/>").unwrap();
+    std::fs::write(folder.join("photo.jpeg"), b"jpeg").unwrap();
+    std::fs::write(folder.join("open-me.command"), b"#!/bin/sh").unwrap();
+    let mut eb = b.subscribe();
+    let id = a.send(&b.me().device_id, vec![folder], String::new()).await.unwrap();
+    let offer = wait_for(&mut eb, "offer", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::AwaitingDecision => Some(t.clone()),
+        _ => None,
+    })
+    .await;
+    let mut runnable = offer.runnable.clone();
+    runnable.sort();
+    assert_eq!(runnable, ["Holiday/Viewer.app", "Holiday/open-me.command"], "the bundle once, not its files");
+    assert_eq!(offer.runnable_count, 2);
+    b.decline(&id).unwrap();
+    a.shutdown().await;
+    b.shutdown().await;
+}

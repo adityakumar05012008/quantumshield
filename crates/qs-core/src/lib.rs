@@ -190,6 +190,10 @@ pub struct TransferInfo {
     pub note: String,
     /// Destination folder (receiving).
     pub dest: Option<String>,
+    /// Incoming: entries that can run code when opened (apps, installers, scripts), at most 20.
+    pub runnable: Vec<String>,
+    /// Incoming: how many entries can run code when opened.
+    pub runnable_count: u32,
     /// Files received so far.
     pub received: Vec<ReceivedFile>,
     /// When the offer expires (ms since the Unix epoch).

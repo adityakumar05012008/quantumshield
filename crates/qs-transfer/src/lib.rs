@@ -15,6 +15,7 @@
 pub mod chunk;
 pub mod engine;
 pub mod fsops;
+pub mod kinds;
 pub mod manifest;
 pub mod messages;
 pub mod path;

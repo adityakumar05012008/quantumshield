@@ -47,7 +47,15 @@ const peers: PeerInfo[] = [
     address: null,
   },
 ];
-const base = { note: "", dest: null, received: [], expires_at: now + 3600_000, updated_ms: now };
+const base = {
+  note: "",
+  dest: null,
+  received: [],
+  runnable: [] as string[],
+  runnable_count: 0,
+  expires_at: now + 3600_000,
+  updated_ms: now,
+};
 const transfers: TransferInfo[] = [
   {
     ...base,
@@ -62,6 +70,21 @@ const transfers: TransferInfo[] = [
     done_bytes: 0,
     note: "Photos from the trip",
     created_ms: now - 20_000,
+  },
+  {
+    ...base,
+    id: "ab12",
+    peer: peers[1]!.device_id,
+    peer_name: "Office PC",
+    direction: "receive",
+    state: { kind: "awaiting_decision" },
+    names: ["Tools", "Tools/Setup.app", "Tools/Setup.app/Contents/Info.plist", "Tools/install.command", "Tools/readme.txt"],
+    files: 3,
+    total_bytes: 12_600_000,
+    done_bytes: 0,
+    runnable: ["Tools/Setup.app", "Tools/install.command"],
+    runnable_count: 2,
+    created_ms: now - 10_000,
   },
   {
     ...base,

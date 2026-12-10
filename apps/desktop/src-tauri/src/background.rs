@@ -185,6 +185,8 @@ mod tests {
             done_bytes: 0,
             note: String::new(),
             dest: None,
+            runnable: Vec::new(),
+            runnable_count: 0,
             received: vec![],
             expires_at: 0,
             created_ms: 0,

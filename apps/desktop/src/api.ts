@@ -60,6 +60,10 @@ export interface TransferInfo {
   done_bytes: number;
   note: string;
   dest: string | null;
+  /** Incoming: entries that can run code when opened (apps, installers, scripts), at most 20. */
+  runnable: string[];
+  /** Incoming: how many entries can run code when opened. */
+  runnable_count: number;
   received: ReceivedFile[];
   expires_at: number;
   created_ms: number;

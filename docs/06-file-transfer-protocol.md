@@ -119,6 +119,8 @@ Free space is checked when the user accepts, because that is when the destinatio
 
 Only then does the user see the offer: sender's name and fingerprint, file names, sizes, total, and the note.
 
+**Apps and scripts.** The receiver also lists the entries that can run code when opened, by name (`qs-transfer::kinds`): a runnable extension on the file or on any folder it is in (an `.app` bundle is listed once, not file by file), covering apps, installers, disk images, scripts, shortcuts, configuration profiles and Office documents with macros on macOS, Windows and Linux. A name containing characters that reorder how it is displayed (U+200E/F, U+061C, U+202A–U+202E, U+2066–U+2069) is listed too, whatever its extension, because they are used to disguise `.exe` as `.pdf`. Those characters are shown as U+FFFD in every name the user sees. The offer shows a warning naming them (at most 20, with the total). This is advice for the user, not a check: nothing is refused for its name or contents. Received files are never executable (mode `0644`) and are marked as downloaded (§6), so the operating system also asks before opening them.
+
 ## 5. Path validation
 
 A `rel_path` is accepted only if all of these hold:

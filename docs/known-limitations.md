@@ -50,6 +50,7 @@ This list is meant to be complete and plain. If something is not here and you th
   - Hashing happens before sending, so a very large selection takes a while to prepare.
   - Free space is checked when you accept and every 5 seconds while receiving. The check counts only this transfer: several large transfers accepted together can each pass alone and still not all fit. The one that runs out stops cleanly and its partial data is removed.
 * **Symbolic links and special files are skipped**, and the sender is told which ones.
+* **The app-and-script warning goes by name only.** An offer names its apps, installers and scripts from their extensions, not by looking inside them: a harmful file under an ordinary name is not flagged, and most flagged files are harmless. Names with characters that reorder how they display are flagged and shown with those characters replaced by "�". QuantumShield does not scan for malware.
 * **File metadata.** Received files get their names and contents only. The sender's modification time is carried in the signed manifest but not applied. Permissions, owners, extended attributes and resource forks are not carried. On macOS, received files get the "downloaded from the internet" quarantine marking.
 
 ## 4. Identity and keys

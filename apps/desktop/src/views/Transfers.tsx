@@ -120,6 +120,27 @@ function Names({ t }: { t: TransferInfo }) {
   );
 }
 
+/** Apps, installers and scripts in an offer: they can run programs when opened. */
+function Runnable({ t }: { t: TransferInfo }) {
+  const n = t.runnable_count;
+  const more = n - t.runnable.length;
+  return (
+    <div className="notice" role="note">
+      <p>
+        <strong>
+          This offer includes {n === 1 ? "an app or script" : `${n} apps or scripts`}: {t.runnable.join(", ")}
+          {more > 0 && ` and ${more} more`}.
+        </strong>
+      </p>
+      <p>
+        {n === 1 ? "It" : "They"} can run programs on this computer when opened. Accept only if you expected{" "}
+        {n === 1 ? "it" : "them"} from {t.peer_name}. Received files are never executable, and macOS asks before opening
+        anything downloaded.
+      </p>
+    </div>
+  );
+}
+
 function Incoming({ t, notify }: { t: TransferInfo; notify: (m: string, bad?: boolean) => void }) {
   const [busy, setBusy] = useState(false);
   async function run(f: () => Promise<void>) {
@@ -145,6 +166,7 @@ function Incoming({ t, notify }: { t: TransferInfo; notify: (m: string, bad?: bo
         <span className="muted">{formatTime(t.created_ms)}</span>
       </div>
       <Names t={t} />
+      {t.runnable_count > 0 && <Runnable t={t} />}
       {t.note && <p className="note">“{t.note}”</p>}
       <p className="muted small">Offer expires at {formatTime(t.expires_at)}. Files are checked before they are saved.</p>
       <div className="row">

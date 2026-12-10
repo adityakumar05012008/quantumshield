@@ -100,6 +100,7 @@ A's window closes after one device pairs, after 10 minutes, or after 3 attempts 
   - QuantumShield first hashes every file and signs a list of them.
   - If the other device is not reachable, the transfer waits until it is, as long as both apps stay open.
 * **Receive.** An incoming offer appears under **Transfers → Needs your decision**, with the sender, file names, size and note. Choose **Accept** (saves to `Downloads/QuantumShield`), **Accept to folder…**, or **Decline**. Nothing is saved without your approval.
+  - If the offer includes apps, installers, scripts or other files that can run programs when opened, it says so and names them. Accept only if you expected them from that device: a paired device can still send something harmful if it has been taken over. Received files are never made executable, and macOS asks before opening anything downloaded.
 * **Verification.**
   - Every chunk is authenticated as it arrives, and every file is checked against the sender's signed hash before it appears under its real name.
   - Partial data is kept in a hidden `.qs-partial` folder until then.

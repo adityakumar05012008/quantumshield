@@ -181,6 +181,8 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<TransferInfo>, WireError> {
             done_bytes,
             note,
             dest,
+            runnable: Vec::new(),
+            runnable_count: 0,
             received,
             expires_at: 0,
             created_ms,
@@ -209,6 +211,8 @@ mod tests {
             done_bytes: 48_000_000,
             note: "Photos from the trip".into(),
             dest: (!n.is_multiple_of(2)).then(|| "/Users/me/Downloads/QuantumShield".to_owned()),
+            runnable: Vec::new(),
+            runnable_count: 0,
             received: vec![ReceivedFile {
                 path: "/Users/me/Downloads/QuantumShield/itinerary.pdf".into(),
                 sha384: qs_identity::hex(&[7; 48]),

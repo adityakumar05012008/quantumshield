@@ -79,6 +79,10 @@ pub struct OfferSummary {
     pub total_bytes: u64,
     /// Relative paths, in manifest order (at most 50).
     pub names: Vec<String>,
+    /// Entries that can run code when opened ([`crate::kinds`]), shown safely (at most 20).
+    pub runnable: Vec<String>,
+    /// How many entries can run code when opened.
+    pub runnable_count: u32,
     /// The sender's note.
     pub note: String,
     /// When the offer expires (ms since the Unix epoch).
@@ -674,13 +678,24 @@ impl Engine {
             })
             .collect();
         let total = m.entries.iter().map(|e| e.size).fold(0, u64::saturating_add);
+        // An `.app` is a folder: report it once, not every file inside it.
+        let mut runnable: Vec<&str> = Vec::new();
+        for e in &m.entries {
+            if let Some(part) = crate::kinds::runnable_part(&e.rel_path)
+                && !runnable.contains(&part)
+            {
+                runnable.push(part);
+            }
+        }
         let summary = OfferSummary {
             transfer_id: id,
             files: u32::try_from(m.entries.iter().filter(|e| e.kind == EntryKind::File).count()).unwrap_or(u32::MAX),
             folders: u32::try_from(m.entries.iter().filter(|e| e.kind == EntryKind::Directory).count())
                 .unwrap_or(u32::MAX),
             total_bytes: total,
-            names: m.entries.iter().take(50).map(|e| e.rel_path.clone()).collect(),
+            names: m.entries.iter().take(50).map(|e| crate::kinds::visible(&e.rel_path)).collect(),
+            runnable: runnable.iter().take(20).map(|p| crate::kinds::visible(p)).collect(),
+            runnable_count: u32::try_from(runnable.len()).unwrap_or(u32::MAX),
             note: m.note.clone(),
             expires_at: m.expires_at,
         };
