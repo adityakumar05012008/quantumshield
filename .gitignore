@@ -8,6 +8,6 @@ target/
 /fuzz/target/
 /.claude/
 /apps/desktop/dist/
-/apps/desktop/src-tauri/gen/
+/apps/desktop/src-tauri/gen/schemas/
 # Bills of materials (generated in CI, see docs/dependency-audit.md)
 *.cdx.json

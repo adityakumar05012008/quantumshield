@@ -31,6 +31,7 @@ fn main() {
         "set_peer_address",
         "rename_peer",
         "connect",
+        "pick_files",
     ];
     tauri_build::try_build(
         tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(commands)),

@@ -19,6 +19,8 @@ use tauri::{AppHandle, Builder, Emitter, Manager, RunEvent, Runtime, State};
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
+#[cfg(target_os = "android")]
+mod android;
 mod autolock;
 mod background;
 mod navigation;
@@ -80,6 +82,9 @@ struct Status {
     unlocked: bool,
     /// Where received files go by default.
     download_dir: String,
+    /// The operating system: "macos", "windows", "linux", "android" or "ios". The interface adapts
+    /// to it (file pickers, folder choices, layout).
+    platform: &'static str,
 }
 
 #[tauri::command]
@@ -88,7 +93,17 @@ async fn status(state: State<'_, AppState>) -> CmdResult<Status> {
         exists: Core::exists(&state.data_dir),
         unlocked: state.core.lock().await.is_some(),
         download_dir: state.download_dir.display().to_string(),
+        platform: std::env::consts::OS,
     })
+}
+
+/// Android: Wi-Fi drops multicast packets unless an app holds a multicast lock, and device
+/// discovery needs them. Held while the service runs. Elsewhere, nothing to do.
+fn multicast<R: Runtime>(app: &AppHandle<R>, on: bool) {
+    #[cfg(target_os = "android")]
+    android::multicast(app, on);
+    #[cfg(not(target_os = "android"))]
+    let _ = (app, on);
 }
 
 /// Live feedback while the user types a new passphrase. The final check is in `create`.
@@ -154,7 +169,11 @@ async fn create<R: Runtime>(
     if slot.is_some() {
         return Err("Already unlocked.".into());
     }
-    let core = Core::create(state.config(), name.trim(), passphrase, high).await.map_err(|e| e.0)?;
+    multicast(&app, true);
+    let core = Core::create(state.config(), name.trim(), passphrase, high).await.map_err(|e| {
+        multicast(&app, false);
+        e.0
+    })?;
     forward_events(&app, &core);
     autolock::watch(&app);
     let me = core.me();
@@ -170,7 +189,11 @@ async fn unlock<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, passp
     if let Some(c) = slot.as_ref() {
         return Ok(c.me());
     }
-    let core = Core::unlock(state.config(), passphrase).await.map_err(|e| e.0)?;
+    multicast(&app, true);
+    let core = Core::unlock(state.config(), passphrase).await.map_err(|e| {
+        multicast(&app, false);
+        e.0
+    })?;
     forward_events(&app, &core);
     autolock::watch(&app);
     let me = core.me();
@@ -186,6 +209,7 @@ async fn lock<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> CmdR
     if let Some(c) = core {
         c.shutdown().await;
     }
+    multicast(&app, false);
     background::refresh(&app, None, 0);
     Ok(())
 }
@@ -236,9 +260,45 @@ async fn log(state: State<'_, AppState>) -> CmdResult<Vec<LogEntry>> {
     Ok(state.core().await?.log())
 }
 
+/// An invitation, with its QR code as a square of modules for the web view to draw.
+#[derive(Serialize)]
+struct InviteView {
+    /// The `QS1INV:` text. Secret, like the code.
+    text: String,
+    /// Expiry (Unix seconds).
+    expires_at: u64,
+    /// Modules per side.
+    qr_size: usize,
+    /// `qr_size × qr_size` modules, row by row: 1 dark, 0 light.
+    qr: Vec<u8>,
+}
+
 #[tauri::command]
-async fn invite(state: State<'_, AppState>) -> CmdResult<InviteInfo> {
-    state.core().await?.invite().map_err(|e| e.0)
+async fn invite(state: State<'_, AppState>) -> CmdResult<InviteView> {
+    let InviteInfo { text, expires_at } = state.core().await?.invite().map_err(|e| e.0)?;
+    // The text is upper-case base32 after "QS1INV:", all in the QR alphanumeric set: a small code.
+    let code = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M)
+        .map_err(|e| format!("Could not draw the QR code: {e}"))?;
+    let qr = code.to_colors().into_iter().map(|c| u8::from(c == qrcode::Color::Dark)).collect();
+    Ok(InviteView { text, expires_at, qr_size: code.width(), qr })
+}
+
+/// Android: the system file picker. The chosen files are copied into the app's own storage
+/// (Android gives apps content links, not paths) and the copies' paths returned for `send`.
+/// Other platforms use the dialog plugin from the web view instead.
+#[tauri::command]
+async fn pick_files<R: Runtime>(app: AppHandle<R>) -> CmdResult<Vec<String>> {
+    #[cfg(target_os = "android")]
+    {
+        tauri::async_runtime::spawn_blocking(move || android::pick_files(&app))
+            .await
+            .map_err(|e| format!("The file picker failed: {e}"))?
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err("Choose files with the file dialog on this platform.".into())
+    }
 }
 
 #[tauri::command]
@@ -348,6 +408,10 @@ fn dev_data_dir() -> Option<PathBuf> {
 pub fn app_builder<R: Runtime>(builder: Builder<R>, dirs: Option<Dirs>) -> Builder<R> {
     let builder =
         builder.plugin(navigation::guard()).plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_opener::init());
+    #[cfg(mobile)]
+    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(android::init());
     let builder = match dirs {
         Some(d) => builder.manage(AppState::new(d)),
         None => builder.setup(|app| {
@@ -394,6 +458,7 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>, dirs: Option<Dirs>) -> Build
         set_peer_address,
         rename_peer,
         connect,
+        pick_files,
     ])
 }
 
@@ -414,6 +479,7 @@ fn shutdown<R: Runtime>(handle: &AppHandle<R>) {
             c.shutdown().await;
         }
     });
+    multicast(handle, false);
 }
 
 /// Builds and runs the app.
@@ -421,6 +487,7 @@ fn shutdown<R: Runtime>(handle: &AppHandle<R>) {
 /// # Panics
 /// If the window system cannot start (nothing useful can be done then).
 #[allow(clippy::expect_used)]
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Unlocked keys must not end up in a core file (QS-VR-009).
     if let Err(e) = qs_core::disable_core_dumps() {

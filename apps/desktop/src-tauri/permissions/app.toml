@@ -31,4 +31,5 @@ permissions = [
   "allow-set-peer-address",
   "allow-rename-peer",
   "allow-connect",
+  "allow-pick-files",
 ]

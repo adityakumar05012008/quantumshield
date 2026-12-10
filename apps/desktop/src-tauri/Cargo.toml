@@ -27,6 +27,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["sync", "time"] }
 zeroize = "1"
+# The invitation as a QR code, drawn by the web view from the modules (no image library).
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
+
+# Scanning an invitation's QR code with the camera (phones only).
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri-plugin-barcode-scanner = "2"
 
 # The menu-bar icon (background mode) is macOS-only for now; see src/background.rs.
 [target.'cfg(target_os = "macos")'.dependencies]
