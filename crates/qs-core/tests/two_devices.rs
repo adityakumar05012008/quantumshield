@@ -1,0 +1,908 @@
+//! Two (and three) real services on loopback: invitation pairing, transfers both ways, refusal
+//! of unpaired and revoked devices, and restart (QS-DOC-05).
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code
+
+use std::net::{IpAddr, Ipv4Addr};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use qs_core::{Config, Core, CoreEvent, TransferState};
+use tokio::sync::broadcast::Receiver;
+use zeroize::Zeroizing;
+
+const PASS: &str = "violet anchor quartz meadow 1987";
+const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Self {
+        let p = std::env::temp_dir().join(format!("qs-core-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        Self(p)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn cfg(base: &Path, who: &str) -> Config {
+    let mut c = Config::new(base.join(who).join("data"), base.join(who).join("downloads"));
+    c.port = Some(0);
+    c.bind_ip = LOOPBACK;
+    c.presence = None;
+    c.advertise = vec![LOOPBACK];
+    c.low_memory_kdf = true;
+    c
+}
+
+async fn device(base: &Path, who: &str, name: &str) -> Core {
+    Core::create(cfg(base, who), name, Zeroizing::new(PASS.to_owned()), false).await.unwrap()
+}
+
+async fn wait_for<T>(rx: &mut Receiver<CoreEvent>, what: &str, mut f: impl FnMut(&CoreEvent) -> Option<T>) -> T {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let ev = tokio::time::timeout_at(deadline, rx.recv())
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+            .unwrap_or_else(|e| panic!("event stream ended waiting for {what}: {e}"));
+        if let Some(t) = f(&ev) {
+            return t;
+        }
+    }
+}
+
+/// Pairs `a` (inviter) and `b` (joiner); both users approve after comparing fingerprints.
+/// Returns the invitation text that was used.
+async fn pair(a: &Core, b: &Core) -> String {
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+    let inv = a.invite().unwrap();
+    assert!(inv.text.starts_with("QS1INV:"));
+    let joined = b.join(&inv.text).unwrap();
+    let (pa, fa) = wait_for(&mut ea, "confirm on A", |e| match e {
+        CoreEvent::PairingConfirm { pairing_id, fingerprint, problem: None, .. } => {
+            Some((*pairing_id, fingerprint.clone()))
+        }
+        _ => None,
+    })
+    .await;
+    let (pb, fb) = wait_for(&mut eb, "confirm on B", |e| match e {
+        CoreEvent::PairingConfirm { pairing_id, fingerprint, problem: None, .. } => {
+            Some((*pairing_id, fingerprint.clone()))
+        }
+        _ => None,
+    })
+    .await;
+    assert_eq!(pb, joined);
+    // Each side is shown the other's real fingerprint.
+    assert_eq!(fa, b.me().fingerprint);
+    assert_eq!(fb, a.me().fingerprint);
+    a.decide_pairing(pa, true).unwrap();
+    b.decide_pairing(pb, true).unwrap();
+    for (rx, who) in [(&mut ea, "A"), (&mut eb, "B")] {
+        let ok = wait_for(rx, &format!("pairing finished on {who}"), |e| match e {
+            CoreEvent::PairingFinished { ok, .. } => Some(*ok),
+            _ => None,
+        })
+        .await;
+        assert!(ok, "pairing failed on {who}");
+    }
+    inv.text
+}
+
+fn pattern(n: usize, seed: u8) -> Vec<u8> {
+    (0..n).map(|i| (i as u8).wrapping_mul(29).wrapping_add(seed)).collect()
+}
+
+/// Sends `files` from `from` to `to`, accepts on `to`, and waits until both report completion.
+async fn transfer(from: &Core, to: &Core, files: Vec<PathBuf>) -> qs_core::TransferInfo {
+    let mut et = to.subscribe();
+    let mut ef = from.subscribe();
+    let id = from.send(&to.me().device_id, files, "from the test".into()).await.unwrap();
+    wait_for(&mut et, "offer", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::AwaitingDecision => Some(()),
+        _ => None,
+    })
+    .await;
+    to.accept(&id, None).unwrap();
+    let done = wait_for(&mut et, "receive complete", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::Completed => Some(t.clone()),
+        CoreEvent::Transfer(t) if t.id == id && matches!(t.state, TransferState::Failed { .. }) => {
+            panic!("failed: {t:?}")
+        }
+        _ => None,
+    })
+    .await;
+    wait_for(&mut ef, "send complete", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::Completed => Some(()),
+        _ => None,
+    })
+    .await;
+    done
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pair_then_transfer_both_ways_over_quic() {
+    let d = Dir::new("both-ways");
+    let a = device(&d.0, "a", "Alice laptop").await;
+    let b = device(&d.0, "b", "Bob desktop").await;
+    pair(&a, &b).await;
+    assert_eq!(a.peers().len(), 1);
+    assert_eq!(b.peers()[0].name, "Alice laptop");
+
+    // B → A: a file and a folder.
+    let src = d.0.join("src");
+    std::fs::create_dir_all(src.join("album/sub")).unwrap();
+    let big = pattern(3_000_000, 1);
+    std::fs::write(src.join("video.bin"), &big).unwrap();
+    std::fs::write(src.join("album/a.txt"), b"alpha").unwrap();
+    std::fs::write(src.join("album/sub/b.txt"), b"beta").unwrap();
+    let t = transfer(&b, &a, vec![src.join("video.bin"), src.join("album")]).await;
+    let dl = d.0.join("a/downloads");
+    assert_eq!(std::fs::read(dl.join("video.bin")).unwrap(), big);
+    assert_eq!(std::fs::read(dl.join("album/sub/b.txt")).unwrap(), b"beta");
+    assert_eq!(t.received.len(), 3);
+    assert!(!dl.join(".qs-partial").exists(), "quarantine cleaned up");
+
+    // A → B over a fresh or reused session.
+    let note = d.0.join("note.txt");
+    std::fs::write(&note, b"hello Bob").unwrap();
+    transfer(&a, &b, vec![note]).await;
+    assert_eq!(std::fs::read(d.0.join("b/downloads/note.txt")).unwrap(), b"hello Bob");
+
+    // Logs say what happened, without secrets.
+    let log = a.log();
+    assert!(log.iter().any(|l| l.message.contains("Secure session")));
+    assert!(!log.iter().any(|l| l.message.contains(PASS)));
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unpaired_and_revoked_devices_are_refused() {
+    let d = Dir::new("refused");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "Bob").await;
+    let c = device(&d.0, "c", "Mallory").await;
+    pair(&a, &b).await;
+    pair(&a, &c).await;
+
+    // A third device that is paired with A but not with B cannot reach B: B does not know it.
+    assert!(c.send(&b.me().device_id[..8], vec![], String::new()).await.is_err());
+
+    // A revokes C; C's attempts are refused.
+    let mut ea = a.subscribe();
+    a.revoke(&c.me().device_id, qs_identity::RevocationReason::Removed).unwrap();
+    assert_eq!(a.peers().len(), 1);
+    let f = d.0.join("x.txt");
+    std::fs::write(&f, b"x").unwrap();
+    let id = c.send(&a.me().device_id, vec![f], String::new()).await.unwrap();
+    wait_for(&mut ea, "refusal logged", |e| match e {
+        CoreEvent::Log(l) if l.level == "security" && l.message.contains("not from a paired device") => Some(()),
+        _ => None,
+    })
+    .await;
+    let t = c.transfers().into_iter().find(|t| t.id == id).unwrap();
+    assert_ne!(t.state, TransferState::Completed);
+    assert!(a.transfers().is_empty(), "nothing reached A");
+    for x in [a, b, c] {
+        x.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn declining_and_a_wrong_invitation() {
+    let d = Dir::new("decline");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "Bob").await;
+    // A pairing that A declines stores nothing on either side.
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+    let inv = a.invite().unwrap();
+    b.join(&inv.text).unwrap();
+    let pa = wait_for(&mut ea, "confirm", |e| match e {
+        CoreEvent::PairingConfirm { pairing_id, .. } => Some(*pairing_id),
+        _ => None,
+    })
+    .await;
+    a.decide_pairing(pa, false).unwrap();
+    let ok = wait_for(&mut eb, "B told", |e| match e {
+        CoreEvent::PairingFinished { ok, .. } => Some(*ok),
+        _ => None,
+    })
+    .await;
+    assert!(!ok);
+    assert!(a.peers().is_empty() && b.peers().is_empty());
+    // Garbage and own invitations are refused up front.
+    assert!(b.join("QS1INV:AAAA").is_err());
+    let own = a.invite().unwrap();
+    assert!(a.join(&own.text).is_err());
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pairing_survives_a_restart_and_a_wrong_passphrase_is_refused() {
+    let d = Dir::new("restart");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "Bob").await;
+    pair(&a, &b).await;
+    a.shutdown().await;
+    drop(a);
+    assert!(Core::unlock(cfg(&d.0, "a"), Zeroizing::new("wrong passphrase entirely".into())).await.is_err());
+    let a = Core::unlock(cfg(&d.0, "a"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    assert_eq!(a.peers().len(), 1);
+    // A restarted on a new port; tell B where it is (LAN discovery is off in tests).
+    b.set_peer_address(&a.me().device_id, a.local_addr().unwrap()).unwrap();
+    let f = d.0.join("after-restart.txt");
+    std::fs::write(&f, b"still paired").unwrap();
+    transfer(&b, &a, vec![f]).await;
+    assert_eq!(std::fs::read(d.0.join("a/downloads/after-restart.txt")).unwrap(), b"still paired");
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_send_to_two_devices_makes_independent_transfers() {
+    let d = Dir::new("fanout");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "Bob").await;
+    let c = device(&d.0, "c", "Carol").await;
+    pair(&a, &b).await;
+    pair(&a, &c).await;
+    let f = d.0.join("for-both.bin");
+    std::fs::write(&f, pattern(300_000, 5)).unwrap();
+    let (mut ea, mut eb, mut ec) = (a.subscribe(), b.subscribe(), c.subscribe());
+    let (bid, cid) = (b.me().device_id, c.me().device_id);
+    // The same device twice counts once; an unknown device stops the whole send.
+    assert!(a.send_to(&[bid.clone(), "ffffffff".into()], vec![f.clone()], String::new()).await.is_err());
+    assert!(a.transfers().is_empty());
+    let ids = a.send_to(&[bid.clone(), cid.clone(), bid.clone()], vec![f], "to both".into()).await.unwrap();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+    for (rx, id) in [(&mut eb, ids[0].clone()), (&mut ec, ids[1].clone())] {
+        wait_for(rx, "offer", |e| match e {
+            CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::AwaitingDecision => Some(()),
+            _ => None,
+        })
+        .await;
+    }
+    b.accept(&ids[0], None).unwrap();
+    c.decline(&ids[1]).unwrap();
+    let mut outcomes = std::collections::HashMap::new();
+    while outcomes.len() < 2 {
+        let (id, st) = wait_for(&mut ea, "both outcomes", |e| match e {
+            CoreEvent::Transfer(t) if ids.contains(&t.id) && qs_core_final(&t.state) => {
+                Some((t.id.clone(), t.state.clone()))
+            }
+            _ => None,
+        })
+        .await;
+        outcomes.insert(id, st);
+    }
+    assert_eq!(outcomes[&ids[0]], TransferState::Completed);
+    assert!(matches!(&outcomes[&ids[1]], TransferState::Failed { .. }));
+    assert_eq!(std::fs::read(d.0.join("b/downloads/for-both.bin")).unwrap(), pattern(300_000, 5));
+    assert!(!d.0.join("c/downloads/for-both.bin").exists());
+    for t in a.transfers() {
+        assert_eq!(t.note, "to both");
+        assert_eq!(t.files, 1);
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+    c.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_renamed_device_keeps_its_name_across_restarts() {
+    let d = Dir::new("rename");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "MacBook").await;
+    pair(&a, &b).await;
+    let bid = b.me().device_id;
+    assert!(a.rename_peer(&bid, &"x".repeat(65)).is_err());
+    assert!(a.rename_peer(&bid, "line\nbreak").is_err());
+    assert!(a.rename_peer("ffffffff", "Nobody").is_err());
+    a.rename_peer(&bid, "  Upstairs MacBook ").unwrap();
+    let p = &a.peers()[0];
+    assert_eq!((p.name.as_str(), p.own_name.as_str()), ("Upstairs MacBook", "MacBook"));
+    assert_eq!(p.label.as_deref(), Some("Upstairs MacBook"));
+
+    // Transfers and the log use the new name.
+    let f = d.0.join("hello.txt");
+    std::fs::write(&f, b"hi").unwrap();
+    let id = a.send(&bid, vec![f], String::new()).await.unwrap();
+    assert_eq!(a.transfers().iter().find(|t| t.id == id).unwrap().peer_name, "Upstairs MacBook");
+
+    a.shutdown().await;
+    drop(a);
+    let a = Core::unlock(cfg(&d.0, "a"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    assert_eq!(a.peers()[0].name, "Upstairs MacBook");
+    assert_eq!(a.transfers().iter().find(|t| t.id == id).unwrap().peer_name, "Upstairs MacBook");
+    // Blank text goes back to the device's own name.
+    a.rename_peer(&bid, "   ").unwrap();
+    assert_eq!(a.peers()[0].name, "MacBook");
+    assert_eq!(a.peers()[0].label, None);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+fn qs_core_final(s: &TransferState) -> bool {
+    matches!(s, TransferState::Completed | TransferState::Failed { .. })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn history_survives_a_restart_and_can_be_cleared() {
+    let d = Dir::new("history");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "Bob").await;
+    pair(&a, &b).await;
+    let f = d.0.join("kept-file.txt");
+    std::fs::write(&f, b"remember me").unwrap();
+    let done = transfer(&a, &b, vec![f]).await;
+    assert_eq!(done.received.len(), 1);
+
+    // An offer B never answers: still open when B closes. B keeps no record of it (the sender
+    // offers it again); the sender keeps it, to resume.
+    let g = d.0.join("unanswered.txt");
+    std::fs::write(&g, b"no answer").unwrap();
+    let mut eb = b.subscribe();
+    let pending = a.send(&b.me().device_id, vec![g], String::new()).await.unwrap();
+    wait_for(&mut eb, "second offer", |e| match e {
+        CoreEvent::Transfer(t) if t.id == pending && t.state == TransferState::AwaitingDecision => Some(()),
+        _ => None,
+    })
+    .await;
+    b.shutdown().await;
+    drop(b);
+
+    let b = Core::unlock(cfg(&d.0, "b"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    let h = b.transfers();
+    assert_eq!(h.len(), 1);
+    let kept = h.iter().find(|t| t.id == done.id).expect("the completed transfer is kept");
+    assert_eq!(kept.state, TransferState::Completed);
+    assert_eq!((kept.direction, kept.peer_name.as_str()), ("receive", "Alice"));
+    assert_eq!(kept.received, done.received);
+    assert_eq!(kept.names, done.names);
+    // On disk it is sealed: no file name in the clear.
+    let raw = std::fs::read(d.0.join("b/data/history.db")).unwrap();
+    assert!(!raw.windows(13).any(|w| w == b"kept-file.txt"));
+    // The sender keeps its side too.
+    a.shutdown().await;
+    drop(a);
+    let a = Core::unlock(cfg(&d.0, "a"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    let sent = a.transfers();
+    assert!(sent.iter().any(|t| t.id == done.id && t.direction == "send" && t.state == TransferState::Completed));
+    assert!(sent.iter().any(|t| t.id == pending && t.state == TransferState::WaitingForPeer), "{sent:?}");
+
+    b.clear_history().unwrap();
+    assert!(b.transfers().is_empty());
+    b.shutdown().await;
+    drop(b);
+    let b = Core::unlock(cfg(&d.0, "b"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    assert!(b.transfers().is_empty());
+    assert!(!b.log().iter().any(|l| l.level == "warning"), "{:?}", b.log());
+    b.shutdown().await;
+    a.shutdown().await;
+}
+
+fn free_udp_port() -> u16 {
+    std::net::UdpSocket::bind((LOOPBACK, 0)).unwrap().local_addr().unwrap().port()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn presence_finds_a_restarted_device_and_delivers_a_queued_transfer() {
+    let d = Dir::new("presence");
+    let (pa, pb) = (free_udp_port(), free_udp_port());
+    let with_presence = |who: &str, mine: u16, theirs: u16| {
+        let mut c = cfg(&d.0, who);
+        c.presence = Some(mine);
+        c.presence_unicast = vec![std::net::SocketAddr::new(LOOPBACK, theirs)];
+        c
+    };
+    let a = Core::create(with_presence("a", pa, pb), "Alice", Zeroizing::new(PASS.to_owned()), false).await.unwrap();
+    let b = Core::create(with_presence("b", pb, pa), "Bob", Zeroizing::new(PASS.to_owned()), false).await.unwrap();
+    pair(&a, &b).await;
+    // A session first, so the signaling key has advanced once on both sides.
+    let f1 = d.0.join("one.txt");
+    std::fs::write(&f1, b"one").unwrap();
+    transfer(&b, &a, vec![f1]).await;
+
+    // A goes away. B queues a file for it while it is offline.
+    let a_id = a.me().device_id;
+    a.shutdown().await;
+    drop(a);
+    let f2 = d.0.join("two.txt");
+    std::fs::write(&f2, b"queued while offline").unwrap();
+    let mut eb = b.subscribe();
+    let id = b.send(&a_id, vec![f2], String::new()).await.unwrap();
+
+    // A comes back on a different QUIC port. Nobody tells B where: only A's beacons can.
+    let a = Core::unlock(with_presence("a", pa, pb), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    let mut ea = a.subscribe();
+    let tid = wait_for(&mut ea, "offer after rediscovery", |e| match e {
+        CoreEvent::Transfer(t) if t.state == TransferState::AwaitingDecision => Some(t.id.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(tid, id);
+    a.accept(&tid, None).unwrap();
+    wait_for(&mut eb, "delivered", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::Completed => Some(()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(std::fs::read(d.0.join("a/downloads/two.txt")).unwrap(), b"queued while offline");
+    let p = b.peers();
+    assert!(p[0].online, "B sees A online through its beacons: {p:?}");
+    assert_eq!(p[0].address.as_deref(), Some(a.local_addr().unwrap().to_string().as_str()));
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_transfer_cut_off_by_quitting_both_apps_resumes_after_they_restart() {
+    let d = Dir::new("resume-restart");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "Bob").await;
+    pair(&a, &b).await;
+    let (a_id, b_id) = (a.me().device_id, b.me().device_id);
+    let data = pattern(64 << 20, 4);
+    let f = d.0.join("large.bin");
+    std::fs::write(&f, &data).unwrap();
+
+    // B sends, A accepts, and A quits as soon as data is moving.
+    let mut ea = a.subscribe();
+    let id = b.send(&a_id, vec![f], "resume me".into()).await.unwrap();
+    wait_for(&mut ea, "offer", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::AwaitingDecision => Some(()),
+        _ => None,
+    })
+    .await;
+    a.accept(&id, None).unwrap();
+    wait_for(&mut ea, "first data", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.done_bytes > 0 => Some(()),
+        _ => None,
+    })
+    .await;
+    a.shutdown().await;
+    drop(a);
+    b.shutdown().await;
+    drop(b);
+
+    // Both start again on new ports; neither has a new prompt to answer.
+    let a = Core::unlock(cfg(&d.0, "a"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    let b = Core::unlock(cfg(&d.0, "b"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    let at = a.transfers().into_iter().find(|t| t.id == id).expect("A still lists it");
+    assert_eq!(at.state, TransferState::WaitingForPeer);
+    assert!(at.done_bytes > 0 && at.done_bytes < at.total_bytes, "partly received: {at:?}");
+    let bt = b.transfers().into_iter().find(|t| t.id == id).expect("B still lists it");
+    assert_eq!((bt.direction, &bt.state), ("send", &TransferState::WaitingForPeer));
+
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+    a.set_peer_address(&b_id, b.local_addr().unwrap()).unwrap();
+    b.set_peer_address(&a_id, a.local_addr().unwrap()).unwrap();
+    b.connect(&a_id).unwrap();
+    let mut prompted = false;
+    wait_for(&mut ea, "receive complete after restart", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::AwaitingDecision => {
+            prompted = true;
+            None
+        }
+        CoreEvent::Transfer(t) if t.id == id && matches!(t.state, TransferState::Failed { .. }) => {
+            panic!("failed: {t:?}")
+        }
+        CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::Completed => Some(()),
+        _ => None,
+    })
+    .await;
+    assert!(!prompted, "the resumed transfer did not ask again");
+    wait_for(&mut eb, "send complete after restart", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::Completed => Some(()),
+        _ => None,
+    })
+    .await;
+    assert!(std::fs::read(d.0.join("a/downloads/large.bin")).unwrap() == data);
+    assert!(!d.0.join("a/downloads/.qs-partial").exists());
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pairing_by_address_needs_an_open_window_and_both_comparisons() {
+    let d = Dir::new("manual");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "Bob").await;
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+    let a_addr = a.local_addr().unwrap().to_string();
+
+    // Not open: A refuses, and B says so.
+    let pid = b.pair_with_address(&a_addr).await.unwrap();
+    let msg = wait_for(&mut eb, "refusal", |e| match e {
+        CoreEvent::PairingFinished { pairing_id, ok: false, message } if *pairing_id == pid => Some(message.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(msg.contains("not accepting"), "{msg}");
+    assert!(b.pair_with_address(&b.local_addr().unwrap().to_string()).await.is_err(), "its own address");
+    assert!(b.pair_with_address("not an address").await.is_err());
+
+    // Open on A; B enters the address A shows.
+    let m = a.open_manual_pairing().unwrap();
+    assert_eq!(m.addresses, vec![a_addr.clone()]);
+    let pid = b.pair_with_address(&m.addresses[0]).await.unwrap();
+    let (pa, fa, ma) = confirm_manual(&mut ea, "confirm on A").await;
+    let (pb, fb, mb) = confirm_manual(&mut eb, "confirm on B").await;
+    assert_eq!(pb, pid);
+    assert!(ma && mb, "both sides know no invitation was used");
+    assert_eq!((fa, fb), (b.me().fingerprint, a.me().fingerprint));
+    a.decide_pairing(pa, true).unwrap();
+    b.decide_pairing(pb, true).unwrap();
+    for (rx, who) in [(&mut ea, "A"), (&mut eb, "B")] {
+        let ok = wait_for(rx, &format!("paired on {who}"), |e| match e {
+            CoreEvent::PairingFinished { ok, .. } => Some(*ok),
+            _ => None,
+        })
+        .await;
+        assert!(ok, "pairing failed on {who}");
+    }
+    wait_for(&mut ea, "window closed after one device", |e| matches!(e, CoreEvent::ManualPairingClosed).then_some(()))
+        .await;
+    assert_eq!((a.peers().len(), b.peers().len()), (1, 1));
+
+    // Paired for real: a file goes through, and a third device can no longer use the window.
+    let f = d.0.join("by-address.txt");
+    std::fs::write(&f, b"compared").unwrap();
+    transfer(&b, &a, vec![f]).await;
+    let c = device(&d.0, "c", "Carol").await;
+    let mut ec = c.subscribe();
+    let pid = c.pair_with_address(&a_addr).await.unwrap();
+    wait_for(&mut ec, "refused after the window closed", |e| match e {
+        CoreEvent::PairingFinished { pairing_id, ok: false, .. } if *pairing_id == pid => Some(()),
+        _ => None,
+    })
+    .await;
+    for x in [a, b, c] {
+        x.shutdown().await;
+    }
+}
+
+async fn confirm_manual(rx: &mut Receiver<CoreEvent>, who: &str) -> (u64, String, bool) {
+    wait_for(rx, who, |e| match e {
+        CoreEvent::PairingConfirm { pairing_id, fingerprint, manual, problem: None, .. } => {
+            Some((*pairing_id, fingerprint.clone(), *manual))
+        }
+        _ => None,
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn security_events_are_kept_and_a_changed_log_is_reported() {
+    let d = Dir::new("seclog");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "Bob").await;
+    pair(&a, &b).await;
+    let peer = b.me().device_id;
+    a.revoke(&peer, qs_identity::RevocationReason::Removed).unwrap();
+    let info = a.security_log().await;
+    assert!(info.available && info.problem.is_none() && info.earlier_problem.is_none(), "{info:?}");
+    assert!(info.recorded >= 3, "invitation, pairing and revocation: {info:?}");
+    assert_eq!(info.kept, info.recorded);
+    a.shutdown().await;
+    drop(a);
+    b.shutdown().await;
+
+    // After a restart the earlier events are still listed, and the log still verifies.
+    let a = Core::unlock(cfg(&d.0, "a"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    let log = a.log();
+    let security: Vec<&str> = log.iter().filter(|e| e.level == "security").map(|e| e.message.as_str()).collect();
+    assert!(security.iter().any(|m| m.starts_with("Pairing: Paired with \"Bob\"")), "{security:?}");
+    assert!(security.iter().any(|m| m.starts_with("Revoked \"Bob\"")), "{security:?}");
+    let before = a.security_log().await;
+    assert_eq!((before.recorded, before.problem.as_deref()), (info.recorded, None));
+    a.shutdown().await;
+    drop(a);
+
+    // Cut the last entry while the app is closed: the next unlock says so.
+    let path = d.0.join("a").join("data").join("security.log");
+    let raw = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &raw[..raw.len() - 40]).unwrap();
+    let a = Core::unlock(cfg(&d.0, "a"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    let after = a.security_log().await;
+    let why = after.earlier_problem.expect("the change is reported");
+    assert!(why.contains("removed"), "{why}");
+    assert!(after.problem.is_none(), "the new log verifies");
+    assert!(after.recorded > info.recorded, "numbering continues");
+    assert!(a.log().iter().any(|e| e.level == "security" && e.message.contains("changed outside QuantumShield")));
+    assert!(path.with_extension("log.damaged").exists());
+    a.shutdown().await;
+}
+
+/// A bounded local flood: one address opens 64 connections at once against a device with small
+/// limits. Synthetic client, loopback only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_connection_flood_from_one_address_is_capped_and_the_device_keeps_working() {
+    let d = Dir::new("flood");
+    let mut c = cfg(&d.0, "a");
+    c.admission = qs_net::admission::Limits {
+        max_active: 16,
+        max_active_per_ip: 4,
+        retry_above: 8,
+        burst_per_ip: 10,
+        per_ip_per_minute: 600,
+    };
+    let a = Core::create(c, "Alice", Zeroizing::new(PASS.to_owned()), false).await.unwrap();
+    let target: std::net::SocketAddr = a.local_addr().unwrap();
+    let flood = std::sync::Arc::new(qs_net::quic::Node::bind(std::net::SocketAddr::new(LOOPBACK, 0)).unwrap());
+    let started = std::time::Instant::now();
+    let attempts = (0..64).map(|_| {
+        let f = flood.clone();
+        async move { tokio::time::timeout(Duration::from_secs(5), f.connect(target, None)).await }
+    });
+    let results = futures_join_all(attempts).await;
+    let held: Vec<_> = results.into_iter().filter_map(|r| r.ok().and_then(Result::ok)).collect();
+    let elapsed = started.elapsed();
+    eprintln!("flood: 64 attempts, {} admitted, {:?} to settle", held.len(), elapsed);
+    assert!(held.len() <= 4, "at most 4 from one address at once, got {}", held.len());
+    assert!(!held.is_empty(), "the first ones are admitted");
+    assert!(elapsed < Duration::from_secs(5), "refusals are immediate");
+
+    // The flood ends; the device works normally.
+    for conn in &held {
+        conn.close(0u32.into(), b"");
+    }
+    drop(held);
+    flood.close();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let b = device(&d.0, "b", "Bob").await;
+    pair(&a, &b).await;
+    let f = d.0.join("after-flood.txt");
+    std::fs::write(&f, b"still working").unwrap();
+    let done = transfer(&b, &a, vec![f]).await;
+    assert_eq!(done.state, TransferState::Completed);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+async fn futures_join_all<F>(futs: impl IntoIterator<Item = F>) -> Vec<F::Output>
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let mut set = Vec::new();
+    for f in futs {
+        set.push(tokio::spawn(f));
+    }
+    let mut out = Vec::new();
+    for h in set {
+        out.push(h.await.expect("task"));
+    }
+    out
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn accepting_needs_room_on_the_disk() {
+    let d = Dir::new("space");
+    let a = device(&d.0, "a", "Alice").await;
+    let mut c = cfg(&d.0, "b");
+    // More than any disk has: accepting must be refused, whatever the free space.
+    c.keep_free_bytes = u64::MAX / 2;
+    let b = Core::create(c, "Bob", Zeroizing::new(PASS.to_owned()), false).await.unwrap();
+    pair(&a, &b).await;
+    let f = d.0.join("needs-room.txt");
+    std::fs::write(&f, b"x").unwrap();
+    let mut eb = b.subscribe();
+    let id = a.send(&b.me().device_id, vec![f], String::new()).await.unwrap();
+    wait_for(&mut eb, "offer", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::AwaitingDecision => Some(()),
+        _ => None,
+    })
+    .await;
+    let err = b.accept(&id, None).unwrap_err().to_string();
+    assert!(err.contains("Not enough free space"), "{err}");
+    assert!(b.transfers().iter().any(|t| t.id == id && t.state == TransferState::AwaitingDecision), "still open");
+    b.decline(&id).unwrap();
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// Every event still buffered in `rx`, formatted. Panics if any were dropped.
+fn drain(rx: &mut Receiver<CoreEvent>) -> String {
+    use tokio::sync::broadcast::error::TryRecvError;
+    let mut out = String::new();
+    loop {
+        match rx.try_recv() {
+            Ok(e) => out.push_str(&format!("{e:?}\n")),
+            Err(TryRecvError::Lagged(n)) => panic!("{n} events were dropped; the scan would be incomplete"),
+            Err(_) => return out,
+        }
+    }
+}
+
+/// Every file under `dir` whose bytes contain `needle`.
+fn files_containing(dir: &Path, needle: &[u8]) -> Vec<PathBuf> {
+    let mut hits = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if std::fs::read(&p).unwrap().windows(needle.len()).any(|w| w == needle) {
+                hits.push(p);
+            }
+        }
+    }
+    hits
+}
+
+/// Canary test (QS-DOC-03 §14). Passphrases, the invitation, a file's contents and its folder
+/// are planted in a full pair-and-send run between two devices. None of them may appear in any
+/// event, in the activity log or in anything the app gives its window, nor in the clear in
+/// either device's data folder. The activity log also names no file and no full path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn planted_secrets_never_reach_logs_events_or_the_data_folders() {
+    const PASS_A: &str = "harbor QSCANARYpassA lantern epoch 2611";
+    const PASS_B: &str = "cobalt QSCANARYpassB quorum tundra 4407";
+    const WRONG: &str = "velvet QSCANARYwrong gazebo plinth 5150";
+    const CONTENT: &str = "QSCANARYcontent-1f6e, the file's own bytes";
+    const SRC_DIR: &str = "QSCANARYsrcdir";
+    const DEST_DIR: &str = "QSCANARYdestdir";
+    const NAME: &str = "QSCANARYname-report.txt";
+    let d = Dir::new("canary");
+    let mut cb = cfg(&d.0, "b");
+    cb.download_dir = d.0.join("b").join(DEST_DIR);
+    let a = Core::create(cfg(&d.0, "a"), "Alice", Zeroizing::new(PASS_A.to_owned()), false).await.unwrap();
+    let b = Core::create(cb, "Bob", Zeroizing::new(PASS_B.to_owned()), false).await.unwrap();
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+    let invitation = pair(&a, &b).await;
+    let src = d.0.join(SRC_DIR);
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join(NAME), CONTENT).unwrap();
+    let done = transfer(&a, &b, vec![src.join(NAME)]).await;
+    assert!(done.dest.as_deref().is_some_and(|p| p.contains(DEST_DIR)), "the window is told where files went");
+
+    let events = drain(&mut ea) + &drain(&mut eb);
+    let logs = format!("{:?}\n{:?}", a.log(), b.log());
+    let window = format!(
+        "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
+        a.me(),
+        b.me(),
+        a.peers(),
+        b.peers(),
+        a.transfers(),
+        b.transfers(),
+        a.security_log().await,
+        b.security_log().await
+    );
+    assert!(events.contains("Completed") && logs.contains("Secure session"), "the scans see real output");
+    let payload = invitation.trim_start_matches("QS1INV:");
+    let secrets =
+        [("passphrase A", PASS_A), ("passphrase B", PASS_B), ("file contents", CONTENT), ("invitation", payload)];
+    for (what, c) in secrets.iter().chain(&[("source folder", SRC_DIR)]) {
+        for (place, text) in [("events", &events), ("activity log", &logs), ("window data", &window)] {
+            assert!(!text.contains(c), "{what} found in {place}");
+        }
+    }
+    for (what, c) in [("destination folder", DEST_DIR), ("file name", NAME)] {
+        assert!(!logs.contains(c), "{what} found in the activity log");
+    }
+
+    a.shutdown().await;
+    b.shutdown().await;
+    let err = Core::unlock(cfg(&d.0, "a"), Zeroizing::new(WRONG.to_owned())).await.err().unwrap().to_string();
+    assert!(!err.contains("QSCANARY"), "a wrong passphrase is not echoed: {err}");
+    for who in ["a", "b"] {
+        let data = d.0.join(who).join("data");
+        for (what, c) in secrets.iter().chain(&[
+            ("wrong passphrase", WRONG),
+            ("source folder", SRC_DIR),
+            ("destination folder", DEST_DIR),
+            ("file name", NAME),
+        ]) {
+            let hits = files_containing(&data, c.as_bytes());
+            assert!(hits.is_empty(), "{what} stored in the clear in {hits:?}");
+        }
+    }
+    // The scan works: the delivered file does contain the contents.
+    assert_eq!(files_containing(&d.0.join("b").join(DEST_DIR), CONTENT.as_bytes()).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn offers_say_which_files_can_run_code() {
+    let d = Dir::new("runnable");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "Bob").await;
+    pair(&a, &b).await;
+    let folder = d.0.join("Holiday");
+    let macos = folder.join("Viewer.app").join("Contents").join("MacOS");
+    std::fs::create_dir_all(&macos).unwrap();
+    std::fs::write(macos.join("Viewer"), b"\x7fELF not really").unwrap();
+    std::fs::write(folder.join("Viewer.app").join("Contents").join("Info.plist"), b"<plist/>").unwrap();
+    std::fs::write(folder.join("photo.jpeg"), b"jpeg").unwrap();
+    std::fs::write(folder.join("open-me.command"), b"#!/bin/sh").unwrap();
+    let mut eb = b.subscribe();
+    let id = a.send(&b.me().device_id, vec![folder], String::new()).await.unwrap();
+    let offer = wait_for(&mut eb, "offer", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::AwaitingDecision => Some(t.clone()),
+        _ => None,
+    })
+    .await;
+    let mut runnable = offer.runnable.clone();
+    runnable.sort();
+    assert_eq!(runnable, ["Holiday/Viewer.app", "Holiday/open-me.command"], "the bundle once, not its files");
+    assert_eq!(offer.runnable_count, 2);
+    b.decline(&id).unwrap();
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// A device name with a text-direction character could make one device look like another on the
+/// pairing screen (qs_proto::text). It is refused before anything is created.
+#[tokio::test]
+async fn a_device_name_with_a_text_direction_character_is_refused() {
+    let base = Dir::new("bidi-name");
+    let c = cfg(&base.0, "a");
+    let data = c.data_dir.clone();
+    let err = Core::create(c, "Office\u{202E}CP", Zeroizing::new(PASS.to_owned()), false).await.err().expect("refused");
+    assert!(err.0.contains("text-direction"), "{}", err.0);
+    assert!(!Core::exists(&data), "nothing was created");
+}
+
+/// A device whose name holds a text-direction character (made by an older build, or by other
+/// software) can still pair, but the other side shows the character as U+FFFD everywhere: on the
+/// pairing screen, in the device list and after a restart. New labels with one are refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_name_with_a_text_direction_character_is_shown_neutralised() {
+    use qs_crypto::sig::SigAlg;
+    use qs_identity::{Install, KdfParams, KwkSource};
+    use qs_proto::{IdentityFields, Platform, Suite};
+
+    let base = Dir::new("bidi-peer");
+    let tricky = "Office\u{202E}CP";
+    let fields = IdentityFields {
+        created_at: 1_765_000_000,
+        display_name: tricky.to_owned(),
+        platform: Platform::Linux,
+        profile_suite: Suite::Standard,
+        supported_suites: Suite::ALL.to_vec(),
+        doc_serial: 1,
+    };
+    let cb = cfg(&base.0, "b");
+    drop(
+        Install::create(
+            &cb.data_dir,
+            KwkSource::Passphrase { passphrase: PASS, params: KdfParams::FLOOR },
+            SigAlg::MlDsa65,
+            fields,
+        )
+        .unwrap(),
+    );
+    let b = Core::unlock(cb, Zeroizing::new(PASS.to_owned())).await.unwrap();
+    assert_eq!(b.me().name, "Office\u{FFFD}CP", "its own name, as its own screen shows it");
+
+    let a = device(&base.0, "a", "Laptop").await;
+    let mut ea = a.subscribe();
+    pair(&a, &b).await;
+    let shown = wait_for(&mut ea, "confirm on A", |e| match e {
+        CoreEvent::PairingConfirm { peer_name, .. } => Some(peer_name.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(shown, "Office\u{FFFD}CP");
+    let p = a.peers().into_iter().next().unwrap();
+    assert_eq!((p.name.as_str(), p.own_name.as_str()), ("Office\u{FFFD}CP", "Office\u{FFFD}CP"));
+    assert!(a.rename_peer(&p.device_id, "Mac\u{2067}x").is_err(), "new labels refuse them");
+    a.shutdown().await;
+    b.shutdown().await;
+
+    // After a restart, the name comes from the trust store and is still neutralised.
+    let a = Core::unlock(cfg(&base.0, "a"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    assert_eq!(a.peers()[0].name, "Office\u{FFFD}CP");
+    a.shutdown().await;
+}

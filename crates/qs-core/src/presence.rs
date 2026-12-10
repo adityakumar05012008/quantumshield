@@ -1,0 +1,166 @@
+//! LAN presence (QS-DOC-05 §5): announce this device to each paired device, and learn where
+//! paired devices are.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use qs_net::lan::{BEACON_INTERVAL, PresenceSocket, minute};
+use qs_net::signal::{DirKey, SignalBody, SignalPlaintext, TAG_LEN, check_fresh, envelope_tag, k_dir};
+use qs_proto::identity::DeviceId;
+
+use crate::CoreEvent;
+use crate::service::{Inner, lock};
+
+/// How long the table of expected tags stays valid.
+const TAG_TABLE_TTL: Duration = Duration::from_secs(10);
+
+pub(crate) async fn run(inner: Arc<Inner>, port: u16) {
+    let bound = if inner.cfg.presence_unicast.is_empty() {
+        PresenceSocket::bind(port)
+    } else {
+        PresenceSocket::bind_unicast(SocketAddr::new(inner.cfg.bind_ip, port), inner.cfg.presence_unicast.clone())
+    };
+    let sock = match bound {
+        Ok(s) => Arc::new(s),
+        Err(e) => {
+            inner.log(
+                "warning",
+                format!("LAN discovery is unavailable ({e}). Paired devices can still connect at the address learned while pairing."),
+            );
+            return;
+        }
+    };
+    inner.discovery.store(true, Ordering::Relaxed);
+    tokio::spawn(send_loop(inner.clone(), sock.clone()));
+    let mut stop = inner.shutdown.subscribe();
+    let mut table: HashMap<[u8; TAG_LEN], (DeviceId, Arc<DirKey>)> = HashMap::new();
+    let mut built = Instant::now().checked_sub(TAG_TABLE_TTL * 2).unwrap_or_else(Instant::now);
+    loop {
+        let (env, from) = tokio::select! {
+            r = sock.recv() => match r {
+                Ok(x) => x,
+                Err(_) => { tokio::time::sleep(Duration::from_secs(1)).await; continue; }
+            },
+            _ = stop.changed() => return,
+        };
+        if built.elapsed() > TAG_TABLE_TTL {
+            table = expected_tags(&inner);
+            built = Instant::now();
+        }
+        let Some(tag) = envelope_tag(&env) else { continue };
+        let Some((peer, key)) = table.get(&tag) else { continue };
+        let Ok(pt) = key.open(&env) else { continue };
+        let SignalBody::Presence { port, cert_fp } = pt.body else { continue };
+        if pt.sender != *peer || !check_fresh(pt.timestamp_ms, qs_net::now_ms()) {
+            continue;
+        }
+        if !lock(&inner.replay).entry(*peer).or_default().accept(pt.counter) {
+            continue;
+        }
+        seen(&inner, *peer, SocketAddr::new(from.ip(), port), cert_fp);
+    }
+}
+
+fn seen(inner: &Arc<Inner>, peer: DeviceId, addr: SocketAddr, cert_fp: [u8; 48]) {
+    let (became_online, wants) = {
+        let mut peers = lock(&inner.peers);
+        let Some(s) = peers.get_mut(&peer) else { return };
+        let now = qs_net::now_ms();
+        if s.addr != Some(addr) || s.cert_fp != Some(cert_fp) {
+            // New information: a failed attempt at the old address says nothing about this one.
+            s.next_try_ms = 0;
+        }
+        s.addr = Some(addr);
+        s.cert_fp = Some(cert_fp);
+        s.last_seen_ms = now;
+        let became = !s.was_online;
+        s.was_online = true;
+        (became, s.should_connect(now))
+    };
+    if became_online {
+        inner.emit(CoreEvent::PeersChanged);
+    }
+    if wants {
+        crate::session::ensure_session(inner.clone(), peer);
+    }
+}
+
+/// Tags this device should accept now: every paired device, current and previous signaling
+/// key, this minute ± 1.
+fn expected_tags(inner: &Inner) -> HashMap<[u8; TAG_LEN], (DeviceId, Arc<DirKey>)> {
+    let mut map = HashMap::new();
+    let m = minute(qs_net::now_ms());
+    let install = lock(&inner.install);
+    let trust = install.trust();
+    for r in trust.records() {
+        if trust.is_revoked(r.device_id(), r.peer().sig_pk()) {
+            continue;
+        }
+        let keys = std::iter::once(r.k_sig()).chain(r.k_sig_prev());
+        for k in keys {
+            let Ok(dk) = k_dir(k, r.device_id(), &inner.me) else { continue };
+            let dk = Arc::new(dk);
+            for mm in [m.saturating_sub(1), m, m + 1] {
+                if let Ok(t) = dk.lan_tag(mm) {
+                    map.insert(t, (*r.device_id(), dk.clone()));
+                }
+            }
+        }
+    }
+    map
+}
+
+async fn send_loop(inner: Arc<Inner>, sock: Arc<PresenceSocket>) {
+    let mut stop = inner.shutdown.subscribe();
+    let mut tick = tokio::time::interval(BEACON_INTERVAL);
+    let mut warned = false;
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {}
+            _ = stop.changed() => return,
+        }
+        let Ok(local) = inner.node.local_addr() else { continue };
+        let fp = *inner.node.cert_fingerprint();
+        let keys: Vec<(DeviceId, zeroize::Zeroizing<[u8; 32]>)> = {
+            let install = lock(&inner.install);
+            let trust = install.trust();
+            trust
+                .records()
+                .iter()
+                .filter(|r| !trust.is_revoked(r.device_id(), r.peer().sig_pk()))
+                .flat_map(|r| {
+                    std::iter::once(r.k_sig())
+                        .chain(r.k_sig_prev())
+                        .map(|k| (*r.device_id(), zeroize::Zeroizing::new(*k)))
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        };
+        let m = minute(qs_net::now_ms());
+        for (peer, k) in keys {
+            let Ok(dk) = k_dir(&k, &inner.me, &peer) else { continue };
+            let Ok(tag) = dk.lan_tag(m) else { continue };
+            let pt = SignalPlaintext {
+                sender: inner.me,
+                counter: inner.counter.next(),
+                timestamp_ms: qs_net::now_ms(),
+                body: SignalBody::Presence { port: local.port(), cert_fp: fp },
+            };
+            let Ok(env) = dk.seal(&tag, &pt) else { continue };
+            if let Err(e) = sock.send(&env).await
+                && !warned
+            {
+                {
+                    warned = true;
+                    inner.log(
+                        "warning",
+                        format!("Cannot announce this device on the local network ({e}). On macOS, allow \"Local Network\" access for QuantumShield in System Settings > Privacy & Security."),
+                    );
+                }
+            }
+        }
+    }
+}

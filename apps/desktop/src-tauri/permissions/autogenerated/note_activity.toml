@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-note-activity"
+description = "Enables the note_activity command without any pre-configured scope."
+commands.allow = ["note_activity"]
+
+[[permission]]
+identifier = "deny-note-activity"
+description = "Denies the note_activity command without any pre-configured scope."
+commands.deny = ["note_activity"]

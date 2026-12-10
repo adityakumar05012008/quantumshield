@@ -1,0 +1,218 @@
+import { useState } from "react";
+import { api, errorText, type PeerInfo } from "../api";
+import { Fingerprint, Modal, StatusDot, formatDate } from "../ui";
+
+export function Devices({
+  peers,
+  onAdd,
+  onSendTo,
+  notify,
+}: {
+  peers: PeerInfo[];
+  onAdd: () => void;
+  onSendTo: (peer: string) => void;
+  notify: (msg: string, bad?: boolean) => void;
+}) {
+  const [addressFor, setAddressFor] = useState<PeerInfo | null>(null);
+  const [revokeFor, setRevokeFor] = useState<PeerInfo | null>(null);
+  const [renameFor, setRenameFor] = useState<PeerInfo | null>(null);
+
+  return (
+    <section>
+      <div className="section-head">
+        <h1>Devices</h1>
+        <button className="primary" onClick={onAdd}>
+          Add a device
+        </button>
+      </div>
+      {peers.length === 0 ? (
+        <div className="empty card">
+          <h2>No paired devices yet</h2>
+          <p>
+            Pair your other devices to send files between them. Both devices need QuantumShield and the same network. Choose
+            <strong> Add a device</strong> on one of them.
+          </p>
+        </div>
+      ) : (
+        <div className="list">
+          {peers.map((p) => (
+            <article key={p.device_id} className="card device">
+              <div className="device-main">
+                <div>
+                  <h2>{p.name}</h2>
+                  <p className="muted">
+                    {p.label && <>Calls itself “{p.own_name}” · </>}
+                    {p.platform} · paired {formatDate(p.paired_at)} · {p.suite}
+                  </p>
+                </div>
+                <StatusDot connected={p.connected} online={p.online} />
+              </div>
+              <details>
+                <summary>Fingerprint and address</summary>
+                <Fingerprint value={p.fingerprint} />
+                <p className="muted mono">Device ID {p.device_id}</p>
+                <p className="muted">Last known address: {p.address ?? "none yet"}</p>
+              </details>
+              <div className="row">
+                <button className="primary" onClick={() => onSendTo(p.device_id)}>
+                  Send files
+                </button>
+                <button
+                  onClick={() =>
+                    api.connect(p.device_id).then(
+                      () => notify(`Connecting to ${p.name}…`),
+                      (e) => notify(errorText(e), true),
+                    )
+                  }
+                  disabled={p.connected}
+                >
+                  Connect now
+                </button>
+                <button onClick={() => setRenameFor(p)}>Rename…</button>
+                <button onClick={() => setAddressFor(p)}>Set address…</button>
+                <span className="spacer" />
+                <button className="danger" onClick={() => setRevokeFor(p)}>
+                  Remove…
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+      {addressFor && <SetAddress peer={addressFor} onClose={() => setAddressFor(null)} notify={notify} />}
+      {revokeFor && <Revoke peer={revokeFor} onClose={() => setRevokeFor(null)} notify={notify} />}
+      {renameFor && <Rename peer={renameFor} onClose={() => setRenameFor(null)} notify={notify} />}
+    </section>
+  );
+}
+
+function Rename({ peer, onClose, notify }: { peer: PeerInfo; onClose: () => void; notify: (m: string, bad?: boolean) => void }) {
+  const [name, setName] = useState(peer.label ?? "");
+  const [error, setError] = useState("");
+  async function save() {
+    try {
+      await api.renamePeer(peer.device_id, name);
+      notify(name.trim() ? `Renamed to ${name.trim()}.` : `Back to the name ${peer.own_name} gave itself.`);
+      onClose();
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }
+  return (
+    <Modal title={`Rename ${peer.name}`} onClose={onClose}>
+      <form
+        className="stack"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save();
+        }}
+      >
+        <p className="muted">
+          The name is only for you and stays on this device. It calls itself “{peer.own_name}”; its fingerprint does not
+          change.
+        </p>
+        <label>
+          Name
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder={peer.own_name} maxLength={64} autoFocus />
+        </label>
+        {error && <p className="error">{error}</p>}
+        <div className="row end">
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="primary" type="submit">
+            {name.trim() ? "Save" : "Use its own name"}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function SetAddress({ peer, onClose, notify }: { peer: PeerInfo; onClose: () => void; notify: (m: string, bad?: boolean) => void }) {
+  const [addr, setAddr] = useState(peer.address ?? "");
+  const [error, setError] = useState("");
+  async function save() {
+    try {
+      await api.setPeerAddress(peer.device_id, addr);
+      // "Save and connect": try now, not only when there is something to send.
+      await api.connect(peer.device_id).catch(() => {});
+      notify(`Connecting to ${peer.name} at ${addr.trim()}.`);
+      onClose();
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }
+  return (
+    <Modal title={`Address of ${peer.name}`} onClose={onClose}>
+      <div className="stack">
+        <p className="muted">
+          Use this when the devices cannot find each other automatically (for example on networks that block discovery, or over
+          a VPN). The other device shows its address under <strong>This device</strong>.
+        </p>
+        <label>
+          IP address and port
+          <input
+            value={addr}
+            onChange={(e) => setAddr(e.target.value)}
+            placeholder="192.168.1.20:47801"
+            inputMode="url"
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            autoFocus
+          />
+        </label>
+        {error && <p className="error">{error}</p>}
+        <div className="row end">
+          <button onClick={onClose}>Cancel</button>
+          <button className="primary" onClick={save} disabled={!addr.trim()}>
+            Save and connect
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function Revoke({ peer, onClose, notify }: { peer: PeerInfo; onClose: () => void; notify: (m: string, bad?: boolean) => void }) {
+  const [reason, setReason] = useState<"removed" | "lost" | "compromised">("removed");
+  const [confirm, setConfirm] = useState(false);
+  async function revoke() {
+    try {
+      await api.revoke(peer.device_id, reason);
+      notify(`${peer.name} was removed. It can no longer connect to this device.`);
+      onClose();
+    } catch (e) {
+      notify(errorText(e), true);
+    }
+  }
+  return (
+    <Modal title={`Remove ${peer.name}?`} onClose={onClose}>
+      <div className="stack">
+        <p>
+          This device will refuse <strong>{peer.name}</strong> from now on. This is permanent: to use it again, it must create a
+          new identity and pair again. Transfers with it stop.
+        </p>
+        <label>
+          Reason (kept in this device's records)
+          <select value={reason} onChange={(e) => setReason(e.target.value as typeof reason)}>
+            <option value="removed">I no longer use it</option>
+            <option value="lost">It was lost or stolen</option>
+            <option value="compromised">I think it was compromised</option>
+          </select>
+        </label>
+        <label className="checkbox">
+          <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />
+          I understand this cannot be undone.
+        </label>
+        <div className="row end">
+          <button onClick={onClose}>Cancel</button>
+          <button className="danger" onClick={revoke} disabled={!confirm}>
+            Remove device
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}

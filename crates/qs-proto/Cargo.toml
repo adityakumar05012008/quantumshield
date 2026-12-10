@@ -1,0 +1,19 @@
+[package]
+name = "qs-proto"
+description = "QuantumShield sans-IO session protocol: QSH handshake, record layer, rekey (QS-DOC-03 §4-10)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+qs-crypto.workspace = true
+qs-wire.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+hex.workspace = true
+
+[lints]
+workspace = true

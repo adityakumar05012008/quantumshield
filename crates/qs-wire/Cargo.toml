@@ -1,0 +1,15 @@
+[package]
+name = "qs-wire"
+description = "Strict TLS-presentation-language encoding for QuantumShield (QS-DOC-03 §0)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

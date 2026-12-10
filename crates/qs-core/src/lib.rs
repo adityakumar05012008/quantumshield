@@ -1,0 +1,298 @@
+//! The QuantumShield service: one running device.
+//!
+//! [`Core`] owns the unlocked identity and trust store, the QUIC endpoint, LAN presence, the
+//! pairing flows and one transfer [`Engine`](qs_transfer::Engine) per paired device. The desktop
+//! app and the CLI drive it through its methods and observe it through [`CoreEvent`]s. Nothing
+//! it returns or emits contains key material.
+
+mod addr;
+#[doc(hidden)]
+pub mod fuzzing;
+mod history;
+mod pairing;
+mod pending;
+mod presence;
+mod process;
+mod service;
+mod session;
+
+pub use addr::local_ipv4s;
+pub use process::disable_core_dumps;
+pub use qs_net::invite::InviteAddress;
+pub use service::Core;
+
+use std::net::IpAddr;
+use std::path::PathBuf;
+
+use serde::Serialize;
+
+/// How a [`Core`] runs.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Where the identity, keys and trust store live (owner-only files).
+    pub data_dir: PathBuf,
+    /// Default folder for received files.
+    pub download_dir: PathBuf,
+    /// UDP port for QUIC; 0 picks a free port. Default [`qs_net::quic::DEFAULT_PORT`], falling
+    /// back to a free port if taken.
+    pub port: Option<u16>,
+    /// Bind address for QUIC (default: all IPv4 interfaces).
+    pub bind_ip: IpAddr,
+    /// LAN presence on/off, and its UDP port.
+    pub presence: Option<u16>,
+    /// Send presence beacons to these addresses instead of the multicast group, from a socket
+    /// bound to `bind_ip` and the presence port. For networks that filter multicast, and tests.
+    pub presence_unicast: Vec<std::net::SocketAddr>,
+    /// Addresses written into invitations. Empty: this machine's private IPv4 addresses.
+    pub advertise: Vec<IpAddr>,
+    /// Argon2id at the floor parameters (64 MiB) instead of the default, for small machines.
+    pub low_memory_kdf: bool,
+    /// Limits on incoming connections (QS-DOC-05 §2.1).
+    pub admission: qs_net::admission::Limits,
+    /// Free space to leave on the disk a transfer is saved to. Accepting needs the rest of the
+    /// transfer plus this much; a transfer still running stops when less than half is left.
+    pub keep_free_bytes: u64,
+}
+
+impl Config {
+    /// Defaults for a data folder and a download folder.
+    #[must_use]
+    pub fn new(data_dir: PathBuf, download_dir: PathBuf) -> Self {
+        Self {
+            data_dir,
+            download_dir,
+            port: None,
+            bind_ip: IpAddr::from([0, 0, 0, 0]),
+            presence: Some(qs_net::lan::PRESENCE_PORT),
+            presence_unicast: Vec::new(),
+            advertise: Vec::new(),
+            low_memory_kdf: false,
+            admission: qs_net::admission::Limits::default(),
+            keep_free_bytes: 256 << 20,
+        }
+    }
+}
+
+/// An error from the service, phrased for the user. Never carries secrets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoreError(pub String);
+
+impl core::fmt::Display for CoreError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CoreError {}
+
+impl CoreError {
+    pub(crate) fn new(msg: impl Into<String>) -> Self {
+        Self(msg.into())
+    }
+}
+
+/// This device.
+#[derive(Debug, Clone, Serialize)]
+pub struct MeInfo {
+    /// Device ID, hex.
+    pub device_id: String,
+    /// Display name.
+    pub name: String,
+    /// Fingerprint, grouped for reading aloud.
+    pub fingerprint: String,
+    /// Security profile.
+    pub profile: String,
+    /// Signature algorithm.
+    pub signature: String,
+    /// QUIC listening address (the socket's own, possibly `0.0.0.0:port`).
+    pub listen: String,
+    /// Addresses other devices can use to reach this one (`ip:port`, private IPv4 first).
+    pub addresses: Vec<String>,
+    /// Whether LAN presence is running.
+    pub discovery: bool,
+}
+
+/// A paired device.
+#[derive(Debug, Clone, Serialize)]
+pub struct PeerInfo {
+    /// Device ID, hex.
+    pub device_id: String,
+    /// The name to show: the user's label if set, otherwise the name it gave itself.
+    pub name: String,
+    /// The name it gave itself.
+    pub own_name: String,
+    /// The user's label for it, if any.
+    pub label: Option<String>,
+    /// Its platform.
+    pub platform: String,
+    /// Fingerprint, grouped.
+    pub fingerprint: String,
+    /// The pinned suite.
+    pub suite: String,
+    /// When it was paired (Unix seconds).
+    pub paired_at: u64,
+    /// A session is up, or it announced itself on the LAN in the last 10 seconds.
+    pub online: bool,
+    /// A session is up.
+    pub connected: bool,
+    /// Last known address.
+    pub address: Option<String>,
+}
+
+/// Where a transfer stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum TransferState {
+    /// Waiting until the other device is reachable.
+    WaitingForPeer,
+    /// Offered; waiting for the recipient to accept.
+    Offered,
+    /// Incoming; waiting for this user to accept or decline.
+    AwaitingDecision,
+    /// Moving data.
+    Running,
+    /// Every file verified at the receiver.
+    Completed,
+    /// Stopped.
+    Failed {
+        /// Why, in plain language.
+        reason: String,
+    },
+}
+
+/// A file that arrived and verified.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReceivedFile {
+    /// Where it was saved.
+    pub path: String,
+    /// Its SHA-384, hex.
+    pub sha384: String,
+}
+
+/// One transfer, in either direction.
+#[derive(Debug, Clone, Serialize)]
+pub struct TransferInfo {
+    /// Transfer ID, hex.
+    pub id: String,
+    /// The other device, hex.
+    pub peer: String,
+    /// The other device's name.
+    pub peer_name: String,
+    /// `"send"` or `"receive"`.
+    pub direction: &'static str,
+    /// State.
+    pub state: TransferState,
+    /// Top-level names (at most 50).
+    pub names: Vec<String>,
+    /// Number of files.
+    pub files: u32,
+    /// Total bytes.
+    pub total_bytes: u64,
+    /// Bytes done.
+    pub done_bytes: u64,
+    /// The sender's note.
+    pub note: String,
+    /// Destination folder (receiving).
+    pub dest: Option<String>,
+    /// Incoming: entries that can run code when opened (apps, installers, scripts), at most 20.
+    pub runnable: Vec<String>,
+    /// Incoming: how many entries can run code when opened.
+    pub runnable_count: u32,
+    /// Files received so far.
+    pub received: Vec<ReceivedFile>,
+    /// When the offer expires (ms since the Unix epoch).
+    pub expires_at: u64,
+    /// Created (ms since the Unix epoch).
+    pub created_ms: u64,
+    /// Last change (ms since the Unix epoch).
+    pub updated_ms: u64,
+}
+
+/// A security or activity log line (kept in memory, newest last).
+#[derive(Debug, Clone, Serialize)]
+pub struct LogEntry {
+    /// Time (ms since the Unix epoch).
+    pub time_ms: u64,
+    /// `"info"`, `"warning"` or `"security"`.
+    pub level: &'static str,
+    /// What happened.
+    pub message: String,
+}
+
+/// A live invitation.
+#[derive(Debug, Clone, Serialize)]
+pub struct InviteInfo {
+    /// The `QS1INV:` text. Secret: share it only with the device being added.
+    pub text: String,
+    /// Expiry (Unix seconds).
+    pub expires_at: u64,
+}
+
+/// The security log on disk (QS-DOC-03 §14).
+#[derive(Debug, Clone, Serialize)]
+pub struct SecurityLogInfo {
+    /// Whether the log could be opened at all.
+    pub available: bool,
+    /// Entries recorded since the log began.
+    pub recorded: u64,
+    /// Entries still kept on disk (older files are dropped past about 2 MiB).
+    pub kept: u64,
+    /// What the check just now found wrong, if anything.
+    pub problem: Option<String>,
+    /// What was found wrong when the log was opened at unlock (a new log then started).
+    pub earlier_problem: Option<String>,
+}
+
+/// An open window for pairing by address (fingerprint comparison, no invitation).
+#[derive(Debug, Clone, Serialize)]
+pub struct ManualPairingInfo {
+    /// What to enter on the other device: this device's addresses (`ip`, or `ip:port` when
+    /// the port is not the default).
+    pub addresses: Vec<String>,
+    /// Expiry (Unix seconds).
+    pub expires_at: u64,
+}
+
+/// What the service tells the UI.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "snake_case", tag = "type")]
+pub enum CoreEvent {
+    /// The list of paired devices or their status changed.
+    PeersChanged,
+    /// A pairing reached the confirmation step: show the other device's name and fingerprint,
+    /// then call [`Core::decide_pairing`].
+    PairingConfirm {
+        /// Pass to [`Core::decide_pairing`].
+        pairing_id: u64,
+        /// The other device's name.
+        peer_name: String,
+        /// Its platform.
+        platform: String,
+        /// Its fingerprint, grouped.
+        fingerprint: String,
+        /// Its device ID, hex.
+        device_id: String,
+        /// Set when pairing cannot succeed (the user can only cancel).
+        problem: Option<String>,
+        /// Paired by address, without an invitation: comparing the fingerprints is the only
+        /// check (QS-DOC-03 §5.2).
+        manual: bool,
+    },
+    /// A pairing ended.
+    PairingFinished {
+        /// The pairing.
+        pairing_id: u64,
+        /// Whether a trust record was stored.
+        ok: bool,
+        /// What happened.
+        message: String,
+    },
+    /// The invitation was used, expired or cancelled.
+    InvitationClosed,
+    /// The window for pairing by address was used, expired or cancelled.
+    ManualPairingClosed,
+    /// A transfer changed.
+    Transfer(TransferInfo),
+    /// A log line.
+    Log(LogEntry),
+}

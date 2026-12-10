@@ -1,0 +1,461 @@
+/*
+ * QSH v1: symbolic model (Tamarin) of the QuantumShield handshake, QS-DOC-03 §4–§5.
+ *
+ * STATUS: run with Tamarin 1.12.0 / Maude 3.5.1 on 2026-12-10. Results, per lemma, are in
+ * formal/README.md, with the fixes the first run needed. "Verified" means Tamarin found no
+ * counterexample in THIS symbolic model, for unboundedly many sessions; it is not a
+ * computational proof and covers only what is modelled (see Abstractions and Not modelled).
+ * Lemmas marked [reuse] are used as proven facts by the lemmas after them, so a [reuse]
+ * lemma that is not verified makes every later result that relies on it conditional.
+ *
+ * Abstractions
+ *  - ML-DSA: Tamarin's `signing` builtin (perfect EUF-CMA signatures).
+ *  - ML-KEM: kpk/kenc/kdec with kdec(kenc(s, kpk(dk)), dk) = s. Honest roles decapsulate by
+ *    pattern matching, so a received ciphertext must be a well-formed kenc term (implicit
+ *    rejection is not modelled).
+ *  - X25519: `diffie-hellman` builtin. The hybrid combiner is kdf(DH, ss): the model asks
+ *    whether secrecy survives the loss of either component.
+ *  - HKDF/HMAC/transcript hash: free function symbols kdf/2, mac/2 and h/1.
+ *  - AEAD record protection: `symmetric-encryption` (senc/sdec).
+ *  - Channel binding CB: a public value chosen by each side ($cb); agreement on it is part of
+ *    the agreement lemmas.
+ *  - The transcript is abbreviated to the security-relevant elements in order: CB, ClientHello,
+ *    ServerHello, R identity, R signature, R Finished, I identity, I signature, [PairProof],
+ *    I Finished. Version/suite/mode are inside ClientHello.
+ *
+ * Adversary (Dolev-Yao) capabilities beyond the network
+ *  - Reveal_ltk: identity-key compromise at any time (forward secrecy, KCI are then visible).
+ *  - Reveal_DH_ephemeral: X25519 secret recovered (models a quantum adversary).
+ *  - Reveal_KEM_ephemeral: ML-KEM decapsulation key recovered (models a break of ML-KEM).
+ *  - Reveal_invitation: the invitation secret PS leaks (photographed QR code).
+ *
+ * Pairing by address (fingerprints compared, §5.2) was added on 2026-12-10; see its section.
+ *
+ * Not modelled yet (QS-DOC-03 §18 plan): KeyUpdate and PQ rekey
+ * (PCS), identity hiding (needs observational equivalence), suite downgrade across multiple
+ * offered suites, session-state compromise, signaling envelopes, groups.
+ */
+
+theory QSH_v1
+begin
+
+builtins: diffie-hellman, hashing, signing, symmetric-encryption
+
+functions: kpk/1, kenc/2, kdec/2, kdf/2, mac/2
+equations: kdec(kenc(s, kpk(dk)), dk) = s
+
+/* ============================== Restrictions ============================== */
+
+restriction Equality:
+  "All x y #i. Eq(x, y) @ #i ==> x = y"
+
+restriction OneIdentityPerDevice:
+  "All A #i #j. Register(A) @ #i & Register(A) @ #j ==> #i = #j"
+
+// The inviter accepts each invitation at most once (QS-DOC-03 §5.1).
+restriction InvitationSingleUse:
+  "All iid #i #j. InviteUsed(iid) @ #i & InviteUsed(iid) @ #j ==> #i = #j"
+
+/* ============================== Identities ============================== */
+
+rule Register_identity:
+    [ Fr(~ltk) ]
+  --[ Register($A) ]->
+    [ !Ltk($A, ~ltk), !Pk($A, pk(~ltk)), Out(pk(~ltk)) ]
+
+rule Reveal_ltk:
+    [ !Ltk(A, ltk) ] --[ RevealLtk(A) ]-> [ Out(ltk) ]
+
+rule Reveal_DH_ephemeral:
+    [ !EphDH(pubE, secE) ] --[ RevealDH(pubE) ]-> [ Out(secE) ]
+
+rule Reveal_KEM_ephemeral:
+    [ !EphKem(EK, dk) ] --[ RevealKem(EK) ]-> [ Out(dk) ]
+
+/* ======================= Session mode (both pinned) ======================= */
+/* In session mode each side already holds the other's authentic key (`!Pk` stands for the
+   pinned trust record) and the responder knows which peer to expect from signaling. */
+
+rule I_1_ClientHello:
+    let X  = 'g'^~x
+        EK = kpk(~dk)
+        CH = <'CH', 'session', $suite, ~ni, X, EK>
+    in
+    [ Fr(~x), Fr(~dk), Fr(~ni), !Pk($R, pkR) ]
+  --[ IStart($I, $R) ]->
+    [ I_1($I, $R, pkR, $cb, ~x, ~dk, CH), Out(CH), !EphDH(X, ~x), !EphKem(EK, ~dk) ]
+
+rule R_1_ServerHello:
+    let CH   = <'CH', 'session', suite, ni, X, EK>
+        Y    = 'g'^~y
+        SH   = <'SH', ~nr, Y, kenc(~ss, EK)>
+        SS   = kdf(X^~y, ~ss)
+        TH1  = h(<$cb, CH, SH>)
+        kI   = kdf(SS, <'i hs', TH1>)
+        kR   = kdf(SS, <'r hs', TH1>)
+        TH2  = h(<TH1, pkR>)
+        sigR = sign(<'hs responder', TH2>, ltkR)
+        TH3  = h(<TH2, sigR>)
+        finR = mac(kdf(kR, 'finished'), TH3)
+        TH4  = h(<TH3, finR>)
+    in
+    [ In(CH), Fr(~y), Fr(~ss), Fr(~nr), !Ltk($R, ltkR), !Pk($R, pkR), !Pk($I, pkI) ]
+  --[ RRunning($R, <$cb, CH, SH>) ]->     // R cannot name I yet: I's identity comes later, encrypted
+    [ R_1($R, $I, pkI, $cb, SS, kI, TH4, CH, SH, X, Y, EK),
+      Out(<SH, senc(<pkR, sigR, finR>, kR)>),
+      !EphDH(Y, ~y) ]
+
+rule I_2_ServerHello:
+    let SH  = <'SH', nr, Y, kenc(ss, kpk(~dk))>
+        SS  = kdf(Y^~x, ss)
+        TH1 = h(<cb, CH, SH>)
+        kI  = kdf(SS, <'i hs', TH1>)
+        kR  = kdf(SS, <'r hs', TH1>)
+    in
+    [ I_1(I, R, pkR, cb, ~x, ~dk, CH), In(SH) ]
+  -->
+    [ I_2(I, R, pkR, cb, SS, kI, kR, TH1, CH, SH, 'g'^~x, Y, kpk(~dk)) ]
+
+rule I_3_Finished:
+    let TH2  = h(<TH1, pkR>)
+        TH3  = h(<TH2, sigR>)
+        TH4  = h(<TH3, finR>)
+        TH5  = h(<TH4, pkI>)
+        sigI = sign(<'hs initiator', TH5>, ltkI)
+        TH6  = h(<TH5, sigI>)
+        finI = mac(kdf(kI, 'finished'), TH6)
+        TH7  = h(<TH6, finI>)
+        ak   = kdf(SS, <'app', TH7>)
+    in
+    [ I_2(I, R, pkR, cb, SS, kI, kR, TH1, CH, SH, X, Y, EK),
+      In(senc(<pkR, sigR, finR>, kR)), !Ltk(I, ltkI), !Pk(I, pkI) ]
+  --[ Eq(verify(sigR, <'hs responder', TH2>, pkR), true),
+      Eq(finR, mac(kdf(kR, 'finished'), TH3)),
+      ICommit(I, R, <cb, CH, SH>),
+      IRunning(I, R, <cb, CH, SH, ak>),
+      ISessionKey(I, R, ak, X, Y, EK) ]->
+    [ Out(senc(<pkI, sigI, finI>, kI)) ]
+
+rule R_2_Finished:
+    let TH5 = h(<TH4, pkI>)
+        TH6 = h(<TH5, sigI>)
+        TH7 = h(<TH6, finI>)
+        ak  = kdf(SS, <'app', TH7>)
+    in
+    [ R_1(R, I, pkI, cb, SS, kI, TH4, CH, SH, X, Y, EK), In(senc(<pkI, sigI, finI>, kI)) ]
+  --[ Eq(verify(sigI, <'hs initiator', TH5>, pkI), true),
+      Eq(finI, mac(kdf(kI, 'finished'), TH6)),
+      RCommit(R, I, <cb, CH, SH, ak>),
+      RSessionKey(R, I, ak, X, Y, EK) ]->
+    [ ]
+
+/* ===================== Pairing by invitation (§5.1) ===================== */
+/* The QR code is an authentic and confidential out-of-band channel from the inviter's screen
+   to the joiner's camera: modelled by the linear fact InviteScanned. The joiner pins the
+   inviter by DeviceId = h(<'device id', pk>); the inviter authenticates the joiner only
+   through PairProof, a MAC under a key derived from the invitation secret PS. */
+
+rule Invite_create:
+    [ Fr(~iid), Fr(~ps), !Pk($R, pkR) ]
+  --[ InviteCreated($R, $J, ~iid), InviteSecret(~iid, ~ps) ]->
+    [ !Invite($R, ~iid, ~ps), InviteScanned($J, $R, h(<'device id', pkR>), ~iid, ~ps) ]
+
+rule Reveal_invitation:
+    [ !Invite(R, iid, ps) ] --[ RevealInvite(iid) ]-> [ Out(ps) ]
+
+rule J_1_ClientHello:
+    let X  = 'g'^~x
+        EK = kpk(~dk)
+        CH = <'CH', 'pairing_invite', $suite, iid, ~ni, X, EK>
+    in
+    [ InviteScanned(J, R, devR, iid, ps), Fr(~x), Fr(~dk), Fr(~ni) ]
+  -->
+    [ J_1(J, R, devR, iid, ps, $cb, ~x, ~dk, CH), Out(CH), !EphDH(X, ~x), !EphKem(EK, ~dk) ]
+
+rule V_1_ServerHello:   // the inviter
+    let CH   = <'CH', 'pairing_invite', suite, iid, ni, X, EK>
+        Y    = 'g'^~y
+        SH   = <'SH', ~nr, Y, kenc(~ss, EK)>
+        SS   = kdf(X^~y, ~ss)
+        TH1  = h(<$cb, CH, SH>)
+        kI   = kdf(SS, <'i hs', TH1>)
+        kR   = kdf(SS, <'r hs', TH1>)
+        TH2  = h(<TH1, pkR>)
+        sigR = sign(<'hs responder', TH2>, ltkR)
+        TH3  = h(<TH2, sigR>)
+        finR = mac(kdf(kR, 'finished'), TH3)
+        TH4  = h(<TH3, finR>)
+    in
+    [ In(CH), !Invite($R, iid, ps), Fr(~y), Fr(~ss), Fr(~nr), !Ltk($R, ltkR), !Pk($R, pkR) ]
+  --[ VRunning($R, iid, <$cb, CH, SH>) ]->
+    [ V_1($R, iid, ps, $cb, SS, kI, TH4, CH, SH),
+      Out(<SH, senc(<pkR, sigR, finR>, kR)>),
+      !EphDH(Y, ~y) ]
+
+rule J_2_ServerHello:
+    let SH  = <'SH', nr, Y, kenc(ss, kpk(~dk))>
+        SS  = kdf(Y^~x, ss)
+        TH1 = h(<cb, CH, SH>)
+        kI  = kdf(SS, <'i hs', TH1>)
+        kR  = kdf(SS, <'r hs', TH1>)
+    in
+    [ J_1(J, R, devR, iid, ps, cb, ~x, ~dk, CH), In(SH) ]
+  -->
+    [ J_2(J, R, devR, iid, ps, cb, SS, kI, kR, TH1, CH, SH) ]
+
+rule J_3_Finished:
+    let TH2   = h(<TH1, pkR>)
+        TH3   = h(<TH2, sigR>)
+        TH4   = h(<TH3, finR>)
+        TH5   = h(<TH4, pkJ>)
+        sigJ  = sign(<'hs initiator', TH5>, ltkJ)
+        TH6   = h(<TH5, sigJ>)
+        proof = mac(kdf(kdf(iid, ps), 'pair proof'), TH6)
+        TH7   = h(<TH6, proof>)
+        finJ  = mac(kdf(kI, 'finished'), TH7)
+        TH8   = h(<TH7, finJ>)
+        ak    = kdf(SS, <'app', TH8>)
+    in
+    [ J_2(J, R, devR, iid, ps, cb, SS, kI, kR, TH1, CH, SH),
+      In(senc(<pkR, sigR, finR>, kR)), !Ltk(J, ltkJ), !Pk(J, pkJ) ]
+  --[ Eq(h(<'device id', pkR>), devR),
+      Eq(verify(sigR, <'hs responder', TH2>, pkR), true),
+      Eq(finR, mac(kdf(kR, 'finished'), TH3)),
+      JPaired(J, R, pkR, iid, <cb, CH, SH>),
+      JProof(J, iid, TH6),
+      JRunning(J, pkJ, iid, <cb, CH, SH, ak>),
+      JKey(J, R, ak, iid) ]->
+    [ Out(senc(<pkJ, sigJ, proof, finJ>, kI)) ]
+
+rule V_2_Finished:
+    let TH5 = h(<TH4, pkJ>)
+        TH6 = h(<TH5, sigJ>)
+        TH7 = h(<TH6, proof>)
+        TH8 = h(<TH7, finJ>)
+        ak  = kdf(SS, <'app', TH8>)
+    in
+    [ V_1(R, iid, ps, cb, SS, kI, TH4, CH, SH), In(senc(<pkJ, sigJ, proof, finJ>, kI)) ]
+  --[ Eq(verify(sigJ, <'hs initiator', TH5>, pkJ), true),
+      Eq(proof, mac(kdf(kdf(iid, ps), 'pair proof'), TH6)),
+      VProofOk(R, iid, TH6),
+      Eq(finJ, mac(kdf(kI, 'finished'), TH7)),
+      InviteUsed(iid),
+      VPaired(R, pkJ, iid, <cb, CH, SH, ak>) ]->
+    [ ]
+
+/* ============ Pairing by address, fingerprints compared (§5.2) ============ */
+/* No invitation: the joiner dials an address that is not secret (left to the adversary), pins
+   nothing, and sends no PairProof. Each user compares the fingerprint their device shows for
+   the other with the fingerprint the other device shows for itself, and approves only if every
+   group matches (the app refuses to approve without that confirmation). The comparison is an
+   authentic channel from each screen, modelled by reading the peer's registered key (!Pk) in
+   the approving rule: the received key must be that key. The fingerprint is h(<'device id',
+   pk>) here; a symbolic model has no collisions, so the 40-digit length is not modelled. */
+
+rule JM_1_ClientHello:
+    let X  = 'g'^~x
+        EK = kpk(~dk)
+        CH = <'CH', 'pairing_manual', $suite, ~ni, X, EK>
+    in
+    [ Fr(~x), Fr(~dk), Fr(~ni) ]
+  -->
+    [ JM_1($J, $R, $cb, ~x, ~dk, CH), Out(CH), !EphDH(X, ~x), !EphKem(EK, ~dk) ]
+
+rule VM_1_ServerHello:   // the device whose pairing window is open
+    let CH   = <'CH', 'pairing_manual', suite, ni, X, EK>
+        Y    = 'g'^~y
+        SH   = <'SH', ~nr, Y, kenc(~ss, EK)>
+        SS   = kdf(X^~y, ~ss)
+        TH1  = h(<$cb, CH, SH>)
+        kI   = kdf(SS, <'i hs', TH1>)
+        kR   = kdf(SS, <'r hs', TH1>)
+        TH2  = h(<TH1, pkR>)
+        sigR = sign(<'hs responder', TH2>, ltkR)
+        TH3  = h(<TH2, sigR>)
+        finR = mac(kdf(kR, 'finished'), TH3)
+        TH4  = h(<TH3, finR>)
+    in
+    [ In(CH), Fr(~y), Fr(~ss), Fr(~nr), !Ltk($R, ltkR), !Pk($R, pkR) ]
+  --[ VMRunning($R, <$cb, CH, SH>) ]->
+    [ VM_1($R, $cb, SS, kI, TH4, CH, SH),
+      Out(<SH, senc(<pkR, sigR, finR>, kR)>),
+      !EphDH(Y, ~y) ]
+
+rule JM_2_ServerHello:
+    let SH  = <'SH', nr, Y, kenc(ss, kpk(~dk))>
+        SS  = kdf(Y^~x, ss)
+        TH1 = h(<cb, CH, SH>)
+        kI  = kdf(SS, <'i hs', TH1>)
+        kR  = kdf(SS, <'r hs', TH1>)
+    in
+    [ JM_1(J, R, cb, ~x, ~dk, CH), In(SH) ]
+  -->
+    [ JM_2(J, R, cb, SS, kI, kR, TH1, CH, SH) ]
+
+// The joiner's user compares: the key received must be the one R's own screen shows.
+rule JM_3_Finished:
+    let TH2   = h(<TH1, pkR>)
+        TH3   = h(<TH2, sigR>)
+        TH4   = h(<TH3, finR>)
+        TH5   = h(<TH4, pkJ>)
+        sigJ  = sign(<'hs initiator', TH5>, ltkJ)
+        TH6   = h(<TH5, sigJ>)
+        finJ  = mac(kdf(kI, 'finished'), TH6)
+        TH7   = h(<TH6, finJ>)
+        ak    = kdf(SS, <'app', TH7>)
+    in
+    [ JM_2(J, R, cb, SS, kI, kR, TH1, CH, SH),
+      In(senc(<pkR, sigR, finR>, kR)), !Pk(R, pkR), !Ltk(J, ltkJ), !Pk(J, pkJ) ]
+  --[ Eq(verify(sigR, <'hs responder', TH2>, pkR), true),
+      Eq(finR, mac(kdf(kR, 'finished'), TH3)),
+      JMPaired(J, R, pkR, <cb, CH, SH>),
+      JMRunning(J, pkJ, <cb, CH, SH, ak>),
+      JMKey(J, R, ak) ]->
+    [ Out(senc(<pkJ, sigJ, finJ>, kI)) ]
+
+// The inviter's user compares: the key received must be the one device J's screen shows.
+rule VM_2_Finished:
+    let TH5 = h(<TH4, pkJ>)
+        TH6 = h(<TH5, sigJ>)
+        TH7 = h(<TH6, finJ>)
+        ak  = kdf(SS, <'app', TH7>)
+    in
+    [ VM_1(R, cb, SS, kI, TH4, CH, SH), In(senc(<pkJ, sigJ, finJ>, kI)), !Pk($J, pkJ) ]
+  --[ Eq(verify(sigJ, <'hs initiator', TH5>, pkJ), true),
+      Eq(finJ, mac(kdf(kI, 'finished'), TH6)),
+      VMPaired(R, $J, pkJ, <cb, CH, SH, ak>) ]->
+    [ ]
+
+/* ================================ Lemmas ================================ */
+
+lemma executable_session:
+  exists-trace
+  "Ex I R ak X Y EK #i #j.
+       ISessionKey(I, R, ak, X, Y, EK) @ #i & RSessionKey(R, I, ak, X, Y, EK) @ #j
+     & not (Ex A #r. RevealLtk(A) @ #r)
+     & not (Ex E #r. RevealDH(E) @ #r)
+     & not (Ex E #r. RevealKem(E) @ #r)"
+
+lemma executable_pairing:
+  exists-trace
+  "Ex J R pkR pkJ iid t t2 #i #j.
+       JPaired(J, R, pkR, iid, t) @ #i & VPaired(R, pkJ, iid, t2) @ #j
+     & not (Ex A #r. RevealLtk(A) @ #r)
+     & not (Ex x #r. RevealInvite(x) @ #r)"
+
+// Initiator → responder: injective agreement on CB, ClientHello (incl. suite, mode) and
+// ServerHello. The responder's signature cannot name the initiator (identity hiding, §7.4), so
+// this does not say R expects I: R's view of I is confirmed only when R accepts I's flight
+// (next lemma), and I learns that R accepted from R's first application record.
+// A first version required RRunning(R, I, t) and was falsified by exactly that gap (12 steps).
+lemma session_initiator_agreement:
+  "All I R t #i. ICommit(I, R, t) @ #i ==>
+       (Ex #j. RRunning(R, t) @ #j & #j < #i
+          & not (Ex I2 R2 #i2. ICommit(I2, R2, t) @ #i2 & not (#i2 = #i)))
+     | (Ex #r. RevealLtk(R) @ #r & #r < #i)"
+
+// Responder → initiator: injective agreement including the application key.
+// [reuse]: the responder-view secrecy lemma below builds on it.
+lemma session_responder_agreement [reuse]:
+  "All R I t #i. RCommit(R, I, t) @ #i ==>
+       (Ex #j. IRunning(I, R, t) @ #j & #j < #i
+          & not (Ex R2 I2 #i2. RCommit(R2, I2, t) @ #i2 & not (#i2 = #i)))
+     | (Ex #r. RevealLtk(I) @ #r & #r < #i)"
+
+// Hybrid, half 1: secrecy against an adversary that recovers every X25519 secret (quantum),
+// as long as ML-KEM holds for this session. Identity keys may leak after the session
+// (forward secrecy) and the initiator's own key may leak at any time (KCI).
+lemma session_key_secret_if_mlkem_holds:
+  "All I R ak X Y EK #i. ISessionKey(I, R, ak, X, Y, EK) @ #i
+       & not (Ex #r. RevealLtk(R) @ #r & #r < #i)
+       & not (Ex #r. RevealKem(EK) @ #r)
+     ==> not (Ex #k. K(ak) @ #k)"
+
+// Hybrid, half 2: secrecy against an adversary that breaks ML-KEM, as long as X25519 holds.
+lemma session_key_secret_if_x25519_holds:
+  "All I R ak X Y EK #i. ISessionKey(I, R, ak, X, Y, EK) @ #i
+       & not (Ex #r. RevealLtk(R) @ #r & #r < #i)
+       & not (Ex #r. RevealDH(X) @ #r)
+       & not (Ex #r. RevealDH(Y) @ #r)
+     ==> not (Ex #k. K(ak) @ #k)"
+
+// The responder's view of the key, under the same assumptions.
+lemma session_key_secret_responder_view:
+  "All R I ak X Y EK #i. RSessionKey(R, I, ak, X, Y, EK) @ #i
+       & not (Ex #r. RevealLtk(I) @ #r & #r < #i)
+       & not (Ex #r. RevealKem(EK) @ #r)
+     ==> not (Ex #k. K(ak) @ #k)"
+
+// Helper: the invitation secret PS stays secret unless revealed.
+lemma invitation_secret [reuse]:
+  "All iid ps #i #k. InviteSecret(iid, ps) @ #i & K(ps) @ #k ==>
+       Ex #r. RevealInvite(iid) @ #r & #r < #k"
+
+// Helper: the adversary knows a PairProof MAC only if the joiner computed it, or PS leaked.
+lemma pair_proof_secret [reuse]:
+  "All iid ps th #i #k. InviteSecret(iid, ps) @ #i
+       & K(mac(kdf(kdf(iid, ps), 'pair proof'), th)) @ #k ==>
+       (Ex J #j. JProof(J, iid, th) @ #j & #j < #k)
+     | (Ex #r. RevealInvite(iid) @ #r & #r < #k)"
+
+// Helper: a PairProof that verifies at the inviter was computed by the joiner that scanned
+// the invitation, over the same transcript hash TH6, unless PS leaked first.
+lemma pair_proof_origin [reuse]:
+  "All R iid th #i. VProofOk(R, iid, th) @ #i ==>
+       (Ex J #j. JProof(J, iid, th) @ #j & #j < #i)
+     | (Ex #r. RevealInvite(iid) @ #r & #r < #i)"
+
+// Pairing, joiner's view: the device it pairs with holds the key committed to by the QR code
+// and ran this exact handshake (unless the inviter's identity key leaked first).
+lemma pairing_joiner_agreement:
+  "All J R pkR iid t #i. JPaired(J, R, pkR, iid, t) @ #i ==>
+       (Ex #j. VRunning(R, iid, t) @ #j & #j < #i)
+     | (Ex #r. RevealLtk(R) @ #r & #r < #i)"
+
+// Pairing, inviter's view: the key it is about to trust belongs to the device that scanned
+// this invitation, in this exact handshake, unless the invitation secret leaked first.
+// The joiner's identity key leaking does not help: PairProof needs PS.
+lemma pairing_inviter_agreement:
+  "All R pkJ iid t #i. VPaired(R, pkJ, iid, t) @ #i ==>
+       (Ex J #j #c. JRunning(J, pkJ, iid, t) @ #j & InviteCreated(R, J, iid) @ #c & #j < #i)
+     | (Ex #r. RevealInvite(iid) @ #r & #r < #i)"
+
+// Pairing key secrecy (K_sig_0 and the pairing session derive from it).
+lemma pairing_key_secret:
+  "All J R ak iid #i. JKey(J, R, ak, iid) @ #i
+       & not (Ex #r. RevealLtk(R) @ #r & #r < #i)
+       & not (Ex E #r. RevealKem(E) @ #r)
+     ==> not (Ex #k. K(ak) @ #k)"
+
+/* ------------------ Pairing by address (fingerprints compared) ------------------ */
+
+lemma executable_pairing_manual:
+  exists-trace
+  "Ex J R pkR pkJ t t2 #i #j.
+       JMPaired(J, R, pkR, t) @ #i & VMPaired(R, J, pkJ, t2) @ #j
+     & not (Ex A #r. RevealLtk(A) @ #r)"
+
+// Joiner's view: the device it pairs with is the one whose screen its user compared, and that
+// device ran this exact handshake, unless its identity key leaked first.
+lemma pairing_manual_joiner_agreement:
+  "All J R pkR t #i. JMPaired(J, R, pkR, t) @ #i ==>
+       (Ex #j. VMRunning(R, t) @ #j & #j < #i)
+     | (Ex #r. RevealLtk(R) @ #r & #r < #i)"
+
+// Inviter's view: the key it is about to trust belongs to the device whose screen its user
+// compared, which ran this exact handshake, unless that device's identity key leaked first.
+// Unlike an invitation, nothing else protects this side: there is no PairProof.
+lemma pairing_manual_inviter_agreement:
+  "All R J pkJ t #i. VMPaired(R, J, pkJ, t) @ #i ==>
+       (Ex #j. JMRunning(J, pkJ, t) @ #j & #j < #i)
+     | (Ex #r. RevealLtk(J) @ #r & #r < #i)"
+
+// The pairing session key stays secret unless the inviter's identity key leaked first or an
+// ML-KEM key leaked (as for invitation pairing).
+lemma pairing_manual_key_secret:
+  "All J R ak #i. JMKey(J, R, ak) @ #i
+       & not (Ex #r. RevealLtk(R) @ #r & #r < #i)
+       & not (Ex E #r. RevealKem(E) @ #r)
+     ==> not (Ex #k. K(ak) @ #k)"
+
+end

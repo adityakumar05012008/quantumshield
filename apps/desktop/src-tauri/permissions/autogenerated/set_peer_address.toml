@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-peer-address"
+description = "Enables the set_peer_address command without any pre-configured scope."
+commands.allow = ["set_peer_address"]
+
+[[permission]]
+identifier = "deny-set-peer-address"
+description = "Denies the set_peer_address command without any pre-configured scope."
+commands.deny = ["set_peer_address"]

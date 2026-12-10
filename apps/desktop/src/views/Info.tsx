@@ -1,0 +1,239 @@
+import { useCallback, useEffect, useState } from "react";
+import { api, errorText, type LogEntry, type MeInfo, type SecurityLogInfo } from "../api";
+import { Fingerprint, formatTime } from "../ui";
+import { isMobile, osName, shownFolder } from "../platform";
+
+/** The tamper-evident log on disk: checked when Activity opens, and on request. */
+function SecurityLogStatus() {
+  const [info, setInfo] = useState<SecurityLogInfo | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [checkedAt, setCheckedAt] = useState(0);
+  const check = useCallback(async () => {
+    setBusy(true);
+    try {
+      setInfo(await api.securityLog());
+      setError("");
+      setCheckedAt(Date.now());
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+  useEffect(() => {
+    void check();
+  }, [check]);
+
+  const bad = !!info && (!info.available || !!info.problem);
+  return (
+    <div className={bad ? "card stack seclog bad" : "card stack seclog"}>
+      <div className="row">
+        <div className="grow">
+          <h3>Security log</h3>
+          {!info && !error && <p className="muted">Checking…</p>}
+          {info && !bad && (
+            <p>
+              Checked {formatTime(checkedAt)}: no changes found.{" "}
+              <span className="muted">
+                {info.kept} {info.kept === 1 ? "entry" : "entries"} kept
+                {info.recorded > info.kept ? ` (${info.recorded - info.kept} older ones were dropped to save space)` : ""}.
+              </span>
+            </p>
+          )}
+          {info?.problem && <p className="error">The log on disk was changed: {info.problem}.</p>}
+          {error && <p className="error">{error}</p>}
+          {info?.earlier_problem && (
+            <p className="error">
+              When this device was unlocked, the log had been changed outside QuantumShield: {info.earlier_problem}. The files
+              found were kept with the extension .damaged, and a new log started.
+            </p>
+          )}
+        </div>
+        <button onClick={() => void check()} disabled={busy}>
+          Check again
+        </button>
+      </div>
+      <p className="muted small">
+        Pairings, refusals, revocations and failed checks are kept on disk, encrypted and chained, so a changed or removed
+        entry shows. This makes tampering evident; it cannot stop malware running on this device.
+      </p>
+    </div>
+  );
+}
+
+export function Activity({ log }: { log: LogEntry[] }) {
+  const [onlySecurity, setOnlySecurity] = useState(false);
+  const shown = [...log].reverse().filter((l) => !onlySecurity || l.level === "security");
+  return (
+    <section>
+      <div className="section-head">
+        <h1>Activity</h1>
+        <label className="checkbox inline">
+          <input type="checkbox" checked={onlySecurity} onChange={(e) => setOnlySecurity(e.target.checked)} />
+          Security events only
+        </label>
+      </div>
+      <SecurityLogStatus />
+      <p className="muted small">
+        Connections, pairings, refusals and verification results. Security events include earlier sessions; the rest are since
+        the app started. It never contains keys or passphrases.
+      </p>
+      <div className="card log">
+        {shown.length === 0 ? (
+          <p className="muted">Nothing yet.</p>
+        ) : (
+          <table>
+            <tbody>
+              {shown.map((l, i) => (
+                <tr key={`${l.time_ms}-${i}`}>
+                  <td className="mono muted">{formatTime(l.time_ms)}</td>
+                  <td>
+                    <span className={`badge ${l.level}`}>{l.level}</span>
+                  </td>
+                  <td>{l.message}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </section>
+  );
+}
+
+const AUTO_LOCK_CHOICES: [number, string][] = [
+  [5, "After 5 minutes without use"],
+  [15, "After 15 minutes without use"],
+  [30, "After 30 minutes without use"],
+  [60, "After 1 hour without use"],
+  [240, "After 4 hours without use"],
+  [0, "Never"],
+];
+
+/** How long the app waits, unused, before it locks itself. */
+function AutoLockSetting() {
+  const [minutes, setMinutes] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    api.autoLock().then(setMinutes, (e) => setError(errorText(e)));
+  }, []);
+  const change = async (m: number) => {
+    try {
+      await api.setAutoLock(m);
+      setMinutes(m);
+      setError("");
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+  return (
+    <div>
+      <h3>Lock automatically</h3>
+      {minutes !== null && (
+        <select className="narrow" value={minutes} onChange={(e) => void change(Number(e.target.value))}>
+          {AUTO_LOCK_CHOICES.map(([m, label]) => (
+            <option key={m} value={m}>
+              {label}
+            </option>
+          ))}
+        </select>
+      )}
+      {error && <p className="error">{error}</p>}
+      <p className="hint">
+        Locking forgets the keys, so nobody using this device can send, accept or pair in your name. While locked, your
+        devices cannot reach this one and offers cannot arrive. A transfer that is running holds it off; time asleep counts.
+      </p>
+    </div>
+  );
+}
+
+export function ThisDevice({ me, downloadDir, onLock }: { me: MeInfo; downloadDir: string; onLock: () => void }) {
+  const isMac = navigator.userAgent.includes("Mac");
+  return (
+    <section>
+      <div className="section-head">
+        <h1>This device</h1>
+        <button onClick={onLock}>Lock</button>
+      </div>
+      <div className="card stack">
+        <div>
+          <h3>Name</h3>
+          <p>{me.name}</p>
+        </div>
+        <div>
+          <h3>Fingerprint</h3>
+          <Fingerprint value={me.fingerprint} large />
+          <p className="hint">Other devices show this when you pair. Compare it out loud or side by side.</p>
+        </div>
+        <div className="grid2">
+          <div>
+            <h3>Security profile</h3>
+            <p>{me.profile}</p>
+          </div>
+          <div>
+            <h3>Signature algorithm</h3>
+            <p>{me.signature}</p>
+          </div>
+          <div>
+            <h3>Reachable at</h3>
+            {me.addresses.length > 0 ? (
+              me.addresses.map((a) => (
+                <p key={a} className="mono">
+                  {a}
+                </p>
+              ))
+            ) : (
+              <p className="mono">{me.listen}</p>
+            )}
+            <p className="hint">
+              QUIC over UDP, TLS 1.3 with X25519MLKEM768. If another device cannot find this one, enter one of these under its
+              Devices → Set address.
+            </p>
+          </div>
+          <div>
+            <h3>Discovery on this network</h3>
+            <p>{me.discovery ? "On" : "Off"}</p>
+            {isMac && (
+              <p className="hint">
+                macOS asks to allow "Local Network" access. If you declined, enable QuantumShield in System Settings → Privacy &amp;
+                Security → Local Network.
+              </p>
+            )}
+          </div>
+        </div>
+        <div>
+          <h3>Received files go to</h3>
+          <p className="mono">{shownFolder(downloadDir)}</p>
+        </div>
+        {isMobile() ? (
+          <div>
+            <h3>When you leave the app</h3>
+            <p>
+              {osName()} may pause QuantumShield while it is in the background, so keep it open while you send or receive. Back on
+              the Devices screen closes it and locks it; so does Lock, above.
+            </p>
+          </div>
+        ) : (
+          <div>
+            <h3>When you close the window</h3>
+            <p>
+              QuantumShield keeps running {isMac ? "in the menu bar" : "in the system tray"}, so your devices can still reach
+              this one, until it locks itself (below). Offers and pairing requests bring the window back. To stop it, choose Quit from
+              its {isMac ? "menu-bar icon" : "tray icon"}, or Lock to close the connections and forget the keys.
+            </p>
+          </div>
+        )}
+        <AutoLockSetting />
+        <div>
+          <h3>Device ID</h3>
+          <p className="mono muted">{me.device_id}</p>
+        </div>
+      </div>
+      <p className="muted small">
+        QuantumShield 0.1 (development version). Not audited. Hybrid post-quantum design: an attacker has to break both ML-KEM and
+        X25519 (Standard profile). No software is "unbreakable".
+      </p>
+    </section>
+  );
+}

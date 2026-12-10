@@ -1,0 +1,22 @@
+[package]
+name = "qs-cli"
+description = "QuantumShield command-line client: pairing and verified file transfers over QUIC + QSH"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "qs"
+path = "src/main.rs"
+
+[dependencies]
+qs-crypto.workspace = true
+qs-proto.workspace = true
+qs-identity.workspace = true
+qs-core.workspace = true
+zeroize.workspace = true
+tokio = { workspace = true, features = ["signal", "io-std"] }
+
+[lints]
+workspace = true

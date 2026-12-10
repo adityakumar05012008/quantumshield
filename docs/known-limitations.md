@@ -1,0 +1,107 @@
+# QuantumShield: Known Limitations
+
+| | |
+|---|---|
+| Document | Known limitations (required document, QS-DOC-04 §6) |
+| Date | 2026-12-11 |
+| Applies to | Version 0.1 (development): `qs` CLI, the desktop app and the Android app (in development) |
+
+This list is meant to be complete and plain. If something is not here and you think it should be, it is a documentation bug.
+
+## 1. Assurance
+
+* **Not audited.** No external cryptographic or security review has taken place (QS-DOC-04 Stage 8).
+  - All evidence so far is internal: known-answer, differential, property, adversarial and end-to-end tests, fuzzing, and a symbolic Tamarin model of the handshake.
+  - Internal testing is not an audit.
+* **The formal model is symbolic.**
+  - Tamarin verifies agreement and hybrid key secrecy for QSH session mode, invitation pairing and pairing by address, under perfect-cryptography assumptions.
+  - It says nothing about implementation bugs, side channels or computational security.
+  - Rekeying, transfers and the network layer are not modelled.
+* **Not "quantum-proof".** The design uses NIST's post-quantum standards (ML-KEM, ML-DSA) in hybrid with X25519, so an attacker must break both. That is the claim, and the only one.
+* **Unsigned builds.**
+  - Release binaries are not signed with a developer certificate or notarized (QS-DOC-04 Stage 9 needs Apple and Windows signing certificates). macOS builds are signed ad hoc, which keeps the bundle intact and lets **Open Anyway** work, but proves nothing about who built it.
+  - macOS Gatekeeper and Windows SmartScreen will warn. Verify what you run, for example by building from source.
+
+## 2. Connectivity
+
+* **Same network only.** There is no rendezvous server, NAT traversal or relay yet (QS-DOC-05 §9).
+  - Two devices can connect when they are on the same local network, or when one is reachable at a routable address (for example over a VPN such as WireGuard or Tailscale).
+  - Internet connectivity needs a server with a public address and a domain.
+* **IPv4 only.**
+* **LAN discovery uses multicast.**
+  - Some Wi-Fi networks (guest networks, "client isolation", some mesh systems) block multicast or traffic between devices. Then devices are not found automatically.
+  - In that case, give the other device's address by hand: the CLI's `--connect` and `address`, or the desktop app's "Set address".
+* **macOS Local Network permission.**
+  - On macOS 15 and later, the app must be allowed to use the local network (System Settings → Privacy & Security → Local Network).
+  - Without it, discovery and direct connections to other computers fail. Connections on the same machine still work.
+* **Floods can still make connections fail.** Incoming connections are limited per address and in total before any handshake, so one sender cannot use up the CPU. Many senders, or a flood that fills your network link, can still stop devices connecting until it ends. A peer-to-peer app cannot prevent that by itself.
+* **Firewalls.** The app listens on UDP port 47801 (QUIC) and 47802 (presence). A host firewall may need to allow them. On Windows, the system asks the first time.
+* **Pairing needs both devices at once.** An invitation is valid for 10 minutes, single use, and closes after 3 failed attempts.
+* **Pairing by address relies on you.** Without an invitation nothing secret is exchanged, so the fingerprint comparison is the only protection against another device on the network answering in place of yours. Pairing by address works on a local network only; the short lookup code of the design needs the rendezvous server, which is not built.
+* **The model of pairing by address assumes you compared.** Tamarin verifies pairing by address only on the assumption that both people really compared every group of the fingerprint. With that comparison left out, it finds an attack on both devices (`formal/README.md`).
+
+## 3. Transfers
+
+* **Resuming after a restart has limits.** Unfinished transfers continue after either app restarts, until they expire (7 days after they were sent). They do not resume if the files being sent were moved, changed or deleted, or if the folder they were saving to is gone; the transfer list says why. An offer still waiting for your decision is not kept: the sender offers it again when the devices reconnect. Progress is saved every 10 seconds and on quit, so after a crash the last few seconds of data are sent again.
+* **Most of the activity log is not kept.** Security events are kept in the security log on disk and listed again after a restart; other entries (connections, progress) live in memory and are gone after a restart. The transfer history is kept, encrypted, and holds the last 500 finished transfers (with up to 200 saved files listed per transfer).
+* **Clearing history does not scrub the disk.** **Clear history…** replaces the encrypted file. Old copies of encrypted blocks may remain on the disk until overwritten; they cannot be read without this device's keys.
+* **Large transfers.**
+  - At most 100 000 entries per transfer.
+  - Hashing happens before sending, so a very large selection takes a while to prepare.
+  - Free space is checked when you accept and every 5 seconds while receiving. The check counts only this transfer: several large transfers accepted together can each pass alone and still not all fit. The one that runs out stops cleanly and its partial data is removed.
+* **Symbolic links and special files are skipped**, and the sender is told which ones.
+* **The app-and-script warning goes by name only.** An offer names its apps, installers and scripts from their extensions, not by looking inside them: a harmful file under an ordinary name is not flagged, and most flagged files are harmless. QuantumShield does not scan for malware.
+* **Some file names cannot be sent.** Names containing characters that reorder how text displays (used to make an `.exe` look like a `.pdf`) are refused, both when sending and when receiving. Rename the file first. Letters of right-to-left scripts such as Arabic and Hebrew are fine.
+* **File metadata.** Received files get their names and contents only. The sender's modification time is carried in the signed manifest but not applied. Permissions, owners, extended attributes and resource forks are not carried. On macOS, received files get the "downloaded from the internet" quarantine marking.
+
+## 4. Identity and keys
+
+* **Passphrase only on desktop.**
+  - The key-wrapping key comes from your passphrase (Argon2id).
+  - Storing it in the OS keychain (ADR-0003) is not offered yet, so you type the passphrase at each start.
+* **No recovery.** If you forget the passphrase, the identity cannot be opened. Create a new one and pair your devices again. This is deliberate: there is no back door.
+* **No backup or multi-device identity.** Each installation is its own device with its own keys.
+* **Revocation is local.** Revoking a device stops your device from talking to it. The revoked device is not told, and devices that are paired with it but not with you are not affected.
+* **Groups are not implemented** (QS-DOC-03 §12).
+* **The security log shows tampering; it cannot prevent it.**
+  - A changed, removed or reordered entry is detected, and so are entries cut from the end, up to the last few seconds before the app last saved the log.
+  - Not detected: restoring all the log files together to an earlier copy, or changes made by malware running as you while the app is unlocked.
+  - Failed passphrase attempts are not logged: the log can only be written once the keys are unlocked.
+  - At most 30 events a minute are recorded one by one; the rest are counted in one entry.
+
+## 5. Privacy
+
+* **Metadata on the local network.**
+  - Presence beacons reveal that a QuantumShield device is at an IP address, and roughly how many pairings it has (one beacon per paired device every 3 seconds).
+  - Tags change every minute and do not identify the paired devices.
+* **Traffic analysis.** File sizes are padded only to the chunk size, and timing is not hidden.
+* **Compromised endpoints.** Malware on your computer can read your files before encryption and after decryption, and can capture your passphrase. No protocol can prevent that (QS-DOC-02 §7).
+
+## 6. Desktop app
+
+* **The passphrase passes through the web view.** You type it into the app's page, which hands it to the Rust side over IPC. The Rust side wipes its copy after use, but JavaScript strings cannot be wiped, so a copy may stay in the web view's memory until it is reused.
+* **Running in the background keeps the keys unlocked (macOS).** Closing the window hides it and leaves the service running with its keys in memory, until you lock or quit from the menu-bar icon, or it locks itself after a time without use (30 minutes by default; a running transfer holds it off). Choosing **Never** keeps the keys unlocked for as long as the app runs.
+* **Locking is a trade-off with receiving.** A locked device cannot be reached, so offers cannot arrive. The app does not lock when the screen locks; that needs operating-system hooks not built yet. A paired device that keeps a transfer running can keep the app from locking itself.
+* **Background mode is macOS-only.** On Windows and Linux, closing the window quits the app, and transfers and discovery stop until you open it again. A tray icon there needs more work: GNOME hides tray icons by default, the Linux tray library is loaded at run time and stops the app if it is missing, and launching the app a second time would start a second copy instead of showing the first.
+* **No start at login.** After a restart, open the app and unlock it yourself; until then other devices cannot reach this one.
+* **No automatic updates.** Install new versions yourself.
+* **No QR codes yet.** Invitations are copied as text.
+* **Core dumps are off on macOS and Linux only.** On Windows, a crash while unlocked could leave the keys in a crash dump if Windows Error Reporting has been set up to keep local dumps (QS-VR-009).
+* **Keys are not locked in memory.** The operating system can write them to swap or a hibernation file; full-disk encryption protects those (QS-VR-023).
+
+## 7. Platforms
+
+* **Tested platforms.**
+  - Developed and tested on macOS (Apple silicon).
+  - CI runs the whole test suite on Linux, macOS and Windows, and passed on commit `8f56851` (QS-VR-018).
+  - Windows installers are built by CI and published as development pre-releases. The project has not tried the desktop app by hand on Windows or Linux.
+* **The Android app is new and lightly tested.**
+  - It has been tried only on the Android emulator (Android 16, arm64): creating an identity, pairing with a Mac by invitation, and sending and receiving files in both directions. It has not been tried on a real phone, on other Android versions, or over Wi-Fi discovery (the emulator's network cannot carry it).
+  - Scanning an invitation's QR code has not been tried with a real camera. The QR codes the app shows were checked with a separate decoder.
+  - Builds are for arm64 phones only (nearly all current phones). There is no store release, and no build signed with a release key: a build signed with a development key cannot be updated by one signed with another key.
+  - Android may pause the app in the background, and there is no background service: keep the app open while sending or receiving.
+  - Other devices list an Android phone as "Linux": the identity format has no code for Android yet, and adding one would stop the phone pairing with builds already installed.
+  - Received files go to the shared Download/QuantumShield folder. Android's shared storage has no Unix permissions, so the partial data of a transfer in progress (in the hidden `.qs-partial` folder) is protected by Android's own rules instead: other apps cannot open it unless you gave them "All files access", and such apps can read every received file anyway.
+  - Files you send are first copied into the app's private storage (Android gives apps links, not files). The copies are deleted 7 days later, when the app starts.
+* **An address set by hand is forgotten when the app restarts** (all platforms). Set it again, or rely on discovery where the network allows it.
+* **No iOS app.** The code has the hooks for it, but there is no iOS build.

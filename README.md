@@ -2,7 +2,38 @@
 
 A post-quantum, end-to-end encrypted, peer-to-peer file-sharing application for macOS, Windows and Linux.
 
-> **Status: Gate 0, design review.** Stage 1 (research) and Stage 2 (architecture) are drafted. **No application code exists yet**, by design: implementation starts only after the threat model and cryptographic architecture have been reviewed and the decisions in the roadmap (§2) are signed off.
+> **Status: development version 0.1. Not audited. Unsigned builds.**
+>
+> Two computers on the same network can pair (with an invitation, or by address with fingerprint comparison) and send each other files and folders. Unfinished transfers resume after a restart, and security events go to an encrypted, hash-chained log. Transport is QUIC with hybrid post-quantum TLS. QSH sessions use ML-KEM-768 + X25519 and ML-DSA identities. Every file is verified against a signed manifest. This works from the **desktop app** (Tauri; built and tested on macOS), from the `qs` command-line client, and from an early **Android app** (the same app with a phone layout and QR-code pairing; tried on the emulator only). See the [user guide](docs/user-guide.md).
+>
+> **Not yet built:**
+> - the rendezvous server and relays, so connections over the internet without a VPN;
+> - groups;
+> - an external audit and signed releases.
+>
+> See [Known limitations](docs/known-limitations.md).
+>
+> **Assurance so far is internal only:** tests (run in CI on Linux, macOS and Windows), fuzzing (which found two bugs, both fixed: one in rekeying, one in reading the transfer-history file), and a symbolic Tamarin model of the handshake. None of this is an audit or a computational proof. The [V4 security assessment](docs/v4-assessment.md) gives the gate status: **not ready for production**.
+
+## Status at a glance
+
+Updated 2026-12-11. Every entry is the project's own assessment; nothing here has been checked by an outside reviewer.
+
+| Area | Status | Evidence |
+|---|---|---|
+| Application code | **Working development version (0.1):** the `qs` command-line client, the desktop app (tested on macOS; Windows installers built by CI) and an Android app (tried on the emulator only) | [`crates/`](crates), [`apps/desktop`](apps/desktop), [test records](#documents) |
+| Design and security documents | Design, threat model, cryptographic architecture, protocol specifications, decision records, user guide, known limitations | [Documents](#documents) |
+| V4 security requirements | **Assessed one by one; the applicable ones are implemented and covered by tests and CI.** Internal verification only | [V4 assessment](docs/v4-assessment.md) |
+| Automated security testing | **In place:** tests on Linux, macOS and Windows; clippy with warnings as errors; fuzzing (a short run in every CI run, 1-hour libFuzzer runs on demand); CodeQL code scanning; cargo-deny and npm audit for dependencies; Dependabot; a bill of materials per run | [CI workflows](.github/workflows), QS-VR-022 |
+| Formal verification | **Symbolic only:** a Tamarin model of the QSH handshake, 17 lemmas verified. No computational proof | [formal/](formal/README.md) |
+| Custom QSH protocol | Specified and symbolically verified. **Independent cryptographic review: not done** | QS-VR-011 |
+| Denial of service | **Partial.** Connection admission limits before any handshake, with stateless Retry; single-use, time-limited invitations; disk-space and log-flood limits. Floods of discovery beacons are not assessed. There is no internet-facing service yet: devices talk directly on a local network | [Threat model](docs/02-threat-model.md) §6 (rows marked D) |
+| Endpoint protection | **Limited, by design.** Keys encrypted at rest under the passphrase (Argon2id), automatic lock, core dumps off, owner-only data folder. Not built: OS keystore (QS-VR-008), memory locking (QS-VR-023). Nothing can protect files from malware on the device itself | [Known limitations](docs/known-limitations.md) |
+| Group security | Designed (QS-DOC-03 §12). **Not built** | [Known limitations](docs/known-limitations.md) |
+| Vulnerability management | **Process in place:** a reporting policy, a public vulnerability register, dependency advisories checked in CI, Dependabot. No signed releases or automatic updates yet, so a fix reaches users only when they reinstall (QS-VR-012) | [SECURITY.md](SECURITY.md), [vulnerability register](docs/vulnerability-register.md) |
+| Independent audit | **Not done** | QS-VR-011 |
+| Independent penetration test | **Not done** | QS-VR-011 |
+| Production readiness | **Not ready** | [V4 assessment](docs/v4-assessment.md) |
 
 ## Design in one paragraph
 
@@ -14,10 +45,104 @@ Each device has an **ML-DSA-65** identity (FIPS 204). Devices are paired by QR c
 |---|---|---|
 | QS-DOC-01 | [Research Report](docs/01-research-report.md) | Draft v0.1 |
 | QS-DOC-02 | [Threat Model](docs/02-threat-model.md) | Draft v0.1 |
-| QS-DOC-03 | [Cryptographic Architecture & Protocol Design](docs/03-cryptographic-architecture.md) | Draft v0.1 (not yet formally analysed) |
+| QS-DOC-03 | [Cryptographic Architecture & Protocol Design](docs/03-cryptographic-architecture.md) | Draft v0.1 (handshake modelled in Tamarin; not externally reviewed) |
 | QS-DOC-04 | [Development Roadmap](docs/04-development-roadmap.md) | Draft v0.1 |
+| QS-DOC-05 | [Network Protocol](docs/05-network-protocol.md) | Draft v0.1 (direct connections and LAN presence; no server yet) |
+| QS-DOC-06 | [File Transfer Protocol](docs/06-file-transfer-protocol.md) | Draft v0.1 |
+| | [Installation and user guide](docs/user-guide.md) | 2026-12-10 |
+| | [Known limitations](docs/known-limitations.md) | 2026-12-11 |
+| | [Dependency audit and bill of materials](docs/dependency-audit.md) | 2026-12-10 |
+| | [Vulnerability register](docs/vulnerability-register.md) | 2026-12-11 |
+| | [V4 security assessment](docs/v4-assessment.md): what the V4 directive needs, what is done, gate status | 2026-12-11 |
+| | [Incident response](docs/incident-response.md) | 2026-12-10 |
+| | [Security policy: how to report a vulnerability](SECURITY.md) | 2026-12-10 |
+| ADR-0001 | [aws-lc-rs API verification](docs/adr/0001-aws-lc-rs-api-verification.md) | Accepted |
+| ADR-0002 | [Hand-written strict wire codec](docs/adr/0002-hand-written-wire-codec.md) | Accepted |
+| ADR-0003 | [OS keystore access for the KWK](docs/adr/0003-os-keystore-adapter.md) | Proposed |
+| Formal | [Tamarin model of QSH](formal/README.md) | Run with Tamarin 1.12.0: all 17 lemmas verified (symbolic model) |
+| Test record | [Stage 3 cryptographic prototype](docs/test-reports/stage3-crypto-prototype.md) | 2026-12-10 |
+| Test record | [Stage 4 direct networking](docs/test-reports/stage4-network.md) | 2026-12-10 |
+| Test record | [Stage 5 file transfer](docs/test-reports/stage5-file-transfer.md) | 2026-12-10 |
+| Test record | [Stage 7 desktop app](docs/test-reports/stage7-desktop.md) | 2026-12-10 |
+| Test record | [Android app on the emulator](docs/test-reports/android-emulator.md) | 2026-12-11 |
+| Test record | [Security hardening](docs/test-reports/security-hardening.md) | 2026-12-10; §9 2026-12-11 |
 
-The remaining required documents (network protocol, file-transfer protocol, key management, API, installation, security testing report, known limitations) are scheduled in QS-DOC-04 §6.
+The remaining required documents (key management, API, security testing report) are scheduled in QS-DOC-04 §6.
+
+## Code
+
+| Crate | Purpose |
+|---|---|
+| [`crates/qs-crypto`](crates/qs-crypto) | Typed primitives over aws-lc-rs: no caller-supplied nonces, labelled KDF and signatures, startup self-tests |
+| [`crates/qs-wire`](crates/qs-wire) | Strict, dependency-free TLS-presentation-language codec |
+| [`crates/qs-proto`](crates/qs-proto) | Sans-IO QSH handshake, identity documents, record layer, KeyUpdate, PQ rekey, close, pairing (invitations, `PairingDecision`) |
+| [`crates/qs-identity`](crates/qs-identity) | KWK (OS keystore boundary or Argon2id passphrase), sealed key files, trust records and revocation tombstones |
+| [`crates/qs-transfer`](crates/qs-transfer) | File transfer: signed manifests, chunk encryption, verification, quarantine and release, the per-peer engine |
+| [`crates/qs-net`](crates/qs-net) | QUIC transport (X25519MLKEM768-only TLS 1.3, certificate pinning, channel binding), signaling envelopes, LAN presence |
+| [`crates/qs-core`](crates/qs-core) | The service shared by the CLI and the desktop app: pairing, sessions, presence, transfers, events |
+| [`crates/qs-cli`](crates/qs-cli) | `qs`, the command-line client |
+| [`apps/desktop`](apps/desktop) | The desktop and Android app: Tauri 2 shell (`src-tauri`, its own Cargo workspace; the Android project is in `src-tauri/gen/android`) and React UI (`src`) |
+| [`crates/qs-fuzz`](crates/qs-fuzz), [`fuzz/`](fuzz) | Fuzz targets with oracles: a stable mutation runner, plus cargo-fuzz targets for libFuzzer |
+
+Build and test (the Rust toolchain is pinned in `rust-toolchain.toml`):
+
+```bash
+cargo test --workspace
+```
+
+```bash
+cargo clippy --workspace --all-targets && ./scripts/check-policy.sh
+```
+
+Build the desktop app (Node.js 20+; see the [user guide](docs/user-guide.md) for platform prerequisites). The app bundle and installer land in `apps/desktop/src-tauri/target/release/bundle/`:
+
+```bash
+cd apps/desktop && npm ci && npx tauri build
+```
+
+The Android app builds from the same folder (`npx tauri android build --apk --target aarch64`); the [user guide](docs/user-guide.md) §1.3 lists what it needs.
+
+Pair two local installations and send files between them (throwaway directories, demo passphrases, loopback only):
+
+```bash
+./scripts/demo-loopback.sh
+```
+
+### Using the command-line client on two computers
+
+Build it with `cargo build --release --bin qs`. The binary is `target/release/qs`. `qs` reads the passphrase from the `QS_PASSPHRASE` environment variable (or, with `--passphrase-stdin`, from standard input). To keep it out of your shell history, read it without echo once per terminal:
+
+```bash
+read -rs QS_PASSPHRASE && export QS_PASSPHRASE
+```
+
+On each computer, create an identity (use four or more random words):
+
+```bash
+qs init --dir ~/.quantumshield --name "My laptop"
+```
+
+On the first computer, show an invitation. On the second, join with the text it prints. Both screens show the other device's fingerprint: compare them before you answer.
+
+```bash
+qs invite --dir ~/.quantumshield
+```
+
+```bash
+qs join --dir ~/.quantumshield --invite 'QS1INV:…'
+```
+
+Then receive on one side and send from the other. `PEER` is the start of a device ID from `qs peers`.
+
+```bash
+qs receive --dir ~/.quantumshield
+```
+
+```bash
+qs send --dir ~/.quantumshield PEER ~/Documents/report.pdf ~/Pictures/trip
+```
+
+`qs run --dir ~/.quantumshield` opens an interactive console that does all of this in one place (type `help`).
 
 ## What QuantumShield does not claim
 

@@ -1,0 +1,45 @@
+# Static analysis with CodeQL (QS-V4 assessment, docs/v4-assessment.md). Results appear under the
+# repository's Security → Code scanning. Scans the Rust crates and the desktop app's Rust side,
+# the desktop app's TypeScript, and these workflow files themselves.
+# Actions are pinned to full commit SHAs, as in ci.yml (scripts/check-policy.sh enforces it).
+name: codeql
+
+on:
+  push:
+    branches: [main, stage7]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "17 4 * * 1" # weekly, for new queries against unchanged code
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      security-events: write # upload the results
+    strategy:
+      fail-fast: false
+      matrix:
+        # No build needed: CodeQL reads the source of all three directly.
+        language: [rust, javascript-typescript, actions]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: /language:${{ matrix.language }}

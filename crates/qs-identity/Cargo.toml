@@ -1,0 +1,21 @@
+[package]
+name = "qs-identity"
+description = "QuantumShield device identity at rest: KWK, encrypted key files, trust records, tombstones (QS-DOC-03 §4.4, §13, §14)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+qs-crypto.workspace = true
+qs-wire.workspace = true
+qs-proto.workspace = true
+zeroize.workspace = true
+argon2.workspace = true
+zxcvbn.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true
