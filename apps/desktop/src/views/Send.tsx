@@ -15,6 +15,9 @@ export function Send({
   setTarget: (id: string) => void;
   onSent: () => void;
 }) {
+  const [selected, setSelected] = useState<string[]>(() =>
+    target ? [target] : peers.length === 1 && peers[0] ? [peers[0].device_id] : [],
+  );
   const [paths, setPaths] = useState<string[]>([]);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -44,12 +47,20 @@ export function Send({
     if (r) add(Array.isArray(r) ? r : [r]);
   }
 
+  // Only devices that are still paired count.
+  const chosen = selected.filter((id) => peers.some((p) => p.device_id === id));
+
+  function toggle(id: string) {
+    setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
+    if (id === target) setTarget("");
+  }
+
   async function send() {
-    if (!target || paths.length === 0) return;
+    if (chosen.length === 0 || paths.length === 0) return;
     setBusy(true);
     setError("");
     try {
-      await api.send(target, paths, note);
+      await api.send(chosen, paths, note);
       setPaths([]);
       setNote("");
       onSent();
@@ -59,8 +70,6 @@ export function Send({
       setBusy(false);
     }
   }
-
-  const peer = peers.find((p) => p.device_id === target);
 
   if (peers.length === 0) {
     return (
@@ -78,23 +87,29 @@ export function Send({
     <section>
       <h1>Send</h1>
       <div className="card stack">
-        <label>
-          To
-          <select value={target} onChange={(e) => setTarget(e.target.value)}>
-            <option value="">Choose a device…</option>
-            {peers.map((p) => (
-              <option key={p.device_id} value={p.device_id}>
-                {p.name} ({p.platform})
-              </option>
-            ))}
-          </select>
-        </label>
-        {peer && (
-          <p className="muted">
-            <StatusDot connected={peer.connected} online={peer.online} />
-            {!peer.online && " It will be sent when the device is reachable while this app is open."}
-          </p>
-        )}
+        <fieldset className="profile">
+          <legend>To</legend>
+          {peers.map((p) => (
+            <label key={p.device_id} className="checkbox inline">
+              <input type="checkbox" checked={chosen.includes(p.device_id)} onChange={() => toggle(p.device_id)} />
+              <span className="grow">
+                {p.name} <span className="muted">({p.platform})</span>
+              </span>
+              <StatusDot connected={p.connected} online={p.online} />
+            </label>
+          ))}
+          {chosen.some((id) => !peers.find((p) => p.device_id === id)?.online) && (
+            <p className="muted small">
+              Devices that are not reachable now get the files when they are, as long as this app stays open.
+            </p>
+          )}
+          {chosen.length > 1 && (
+            <p className="muted small">
+              Each device gets its own transfer, signed for it alone, and decides on its own. The files are hashed
+              once.
+            </p>
+          )}
+        </fieldset>
         <div className={dragging ? "dropzone active" : "dropzone"}>
           {paths.length === 0 ? (
             <p>Drop files or folders here, or add them below.</p>
@@ -122,8 +137,14 @@ export function Send({
         </label>
         {error && <p className="error">{error}</p>}
         <div className="row end">
-          <button className="primary" onClick={send} disabled={busy || !target || paths.length === 0}>
-            {busy ? <Spinner label="Preparing (hashing every file)…" /> : "Send"}
+          <button className="primary" onClick={send} disabled={busy || chosen.length === 0 || paths.length === 0}>
+            {busy ? (
+              <Spinner label="Preparing (hashing every file)…" />
+            ) : chosen.length > 1 ? (
+              `Send to ${chosen.length} devices`
+            ) : (
+              "Send"
+            )}
           </button>
         </div>
       </div>

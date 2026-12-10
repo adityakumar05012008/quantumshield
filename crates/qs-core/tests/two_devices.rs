@@ -245,6 +245,61 @@ async fn pairing_survives_a_restart_and_a_wrong_passphrase_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_send_to_two_devices_makes_independent_transfers() {
+    let d = Dir::new("fanout");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "Bob").await;
+    let c = device(&d.0, "c", "Carol").await;
+    pair(&a, &b).await;
+    pair(&a, &c).await;
+    let f = d.0.join("for-both.bin");
+    std::fs::write(&f, pattern(300_000, 5)).unwrap();
+    let (mut ea, mut eb, mut ec) = (a.subscribe(), b.subscribe(), c.subscribe());
+    let (bid, cid) = (b.me().device_id, c.me().device_id);
+    // The same device twice counts once; an unknown device stops the whole send.
+    assert!(a.send_to(&[bid.clone(), "ffffffff".into()], vec![f.clone()], String::new()).await.is_err());
+    assert!(a.transfers().is_empty());
+    let ids = a.send_to(&[bid.clone(), cid.clone(), bid.clone()], vec![f], "to both".into()).await.unwrap();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+    for (rx, id) in [(&mut eb, ids[0].clone()), (&mut ec, ids[1].clone())] {
+        wait_for(rx, "offer", |e| match e {
+            CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::AwaitingDecision => Some(()),
+            _ => None,
+        })
+        .await;
+    }
+    b.accept(&ids[0], None).unwrap();
+    c.decline(&ids[1]).unwrap();
+    let mut outcomes = std::collections::HashMap::new();
+    while outcomes.len() < 2 {
+        let (id, st) = wait_for(&mut ea, "both outcomes", |e| match e {
+            CoreEvent::Transfer(t) if ids.contains(&t.id) && qs_core_final(&t.state) => {
+                Some((t.id.clone(), t.state.clone()))
+            }
+            _ => None,
+        })
+        .await;
+        outcomes.insert(id, st);
+    }
+    assert_eq!(outcomes[&ids[0]], TransferState::Completed);
+    assert!(matches!(&outcomes[&ids[1]], TransferState::Failed { .. }));
+    assert_eq!(std::fs::read(d.0.join("b/downloads/for-both.bin")).unwrap(), pattern(300_000, 5));
+    assert!(!d.0.join("c/downloads/for-both.bin").exists());
+    for t in a.transfers() {
+        assert_eq!(t.note, "to both");
+        assert_eq!(t.files, 1);
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+    c.shutdown().await;
+}
+
+fn qs_core_final(s: &TransferState) -> bool {
+    matches!(s, TransferState::Completed | TransferState::Failed { .. })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_survives_a_restart_and_can_be_cleared() {
     let d = Dir::new("history");
     let a = device(&d.0, "a", "Alice").await;

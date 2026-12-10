@@ -217,7 +217,9 @@ enum Finished {
     Cancelled,
 }
 
-/// The result of the sending pre-pass (QS-DOC-03 §11.6 step 1): every file hashed.
+/// The result of the sending pre-pass (QS-DOC-03 §11.6 step 1): every file hashed. Cloning it
+/// lets one pre-pass serve several recipients (pairwise fan-out: each gets its own transfer).
+#[derive(Clone)]
 pub struct Prepared {
     scan: crate::scan::Scan,
     note: String,

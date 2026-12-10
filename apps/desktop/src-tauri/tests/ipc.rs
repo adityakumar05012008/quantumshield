@@ -60,7 +60,9 @@ fn commands_work_through_the_capability_and_refuse_other_windows() {
     assert!(call(&main, "set_peer_address", json!({ "peer": "abcd", "address": "nonsense" })).is_err());
     assert!(call(&main, "accept", json!({ "id": "00", "dest": null })).is_err());
     assert!(call(&main, "join", json!({ "text": "QS1INV:AAAA" })).is_err());
-    assert!(call(&main, "send", json!({ "peer": "abcd", "paths": [], "note": "" })).is_err());
+    assert!(call(&main, "send", json!({ "peers": ["abcd"], "paths": [], "note": "" })).is_err());
+    assert!(call(&main, "send", json!({ "peers": [], "paths": ["/tmp"], "note": "" })).is_err());
+    assert!(call(&main, "send", json!({ "peers": ["abcd"], "paths": ["/tmp"], "note": "" })).is_err());
 
     call(&main, "lock", json!({})).unwrap();
     let s = call(&main, "status", json!({})).unwrap();

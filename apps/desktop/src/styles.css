@@ -167,6 +167,9 @@ label.inline {
 label.inline input {
   margin-top: 0;
 }
+.grow {
+  flex: 1;
+}
 fieldset.profile {
   border: 1px solid var(--line);
   border-radius: var(--radius);

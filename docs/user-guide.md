@@ -76,7 +76,8 @@ The CLI equivalent: `qs invite` on A, `qs join --invite 'QS1INV:…'` on B. It s
 
 ## 4. Send and receive files
 
-* **Send.** Choose **Send** or a device's **Send files**. Pick the device, then add files and folders (or drop them on the window), add a note if you like, and choose **Send**.
+* **Send.** Choose **Send** or a device's **Send files**. Tick one or more devices, then add files and folders (or drop them on the window), add a note if you like, and choose **Send**.
+  - Sending to several devices hashes the files once, then gives each device a transfer of its own, signed for it alone. Each device accepts or declines on its own.
   - QuantumShield first hashes every file and signs a list of them.
   - If the other device is not reachable, the transfer waits until it is, as long as both apps stay open.
 * **Receive.** An incoming offer appears under **Transfers → Needs your decision**, with the sender, file names, size and note. Choose **Accept** (saves to `Downloads/QuantumShield`), **Accept to folder…**, or **Decline**. Nothing is saved without your approval.

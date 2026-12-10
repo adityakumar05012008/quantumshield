@@ -703,20 +703,42 @@ impl Core {
         tx.send(approve).map_err(|_| CoreError::new("That pairing has ended."))
     }
 
-    /// Sends files or folders to a paired device (by device-ID prefix). Hashes everything first,
-    /// which takes a while for large files. Returns the transfer ID.
+    /// Sends files and folders to one paired device. Returns the transfer ID.
     ///
     /// # Errors
-    /// Unknown device, unreadable files, or nothing to send.
+    /// Unknown device, nothing to send, unreadable files or a manifest that cannot be built.
     pub async fn send(&self, peer: &str, paths: Vec<PathBuf>, note: String) -> Result<String, CoreError> {
-        let peer = self.resolve(peer)?;
+        let ids = self.send_to(&[peer.to_owned()], paths, note).await?;
+        ids.into_iter().next().ok_or_else(|| CoreError::new("internal error"))
+    }
+
+    /// Sends the same files and folders to several paired devices. The files are hashed once;
+    /// each device then gets a transfer of its own (a manifest signed for it alone and its own
+    /// transfer key), so one device's answer or failure does not affect the others. Returns the
+    /// transfer IDs in the order of `peers` (duplicates removed).
+    ///
+    /// # Errors
+    /// No device, an unknown device, nothing to send, unreadable files or a manifest that cannot
+    /// be built. Nothing is queued unless every device is known.
+    pub async fn send_to(&self, peers: &[String], paths: Vec<PathBuf>, note: String) -> Result<Vec<String>, CoreError> {
+        if peers.is_empty() {
+            return Err(CoreError::new("Choose at least one device."));
+        }
         if paths.is_empty() {
             return Err(CoreError::new("Choose at least one file or folder."));
         }
-        let shared = lock(&self.inner.peers)
-            .get(&peer)
-            .map(|s| s.shared.clone())
-            .ok_or_else(|| CoreError::new("Unknown device."))?;
+        let mut targets: Vec<(DeviceId, Arc<PeerShared>)> = Vec::new();
+        for p in peers {
+            let id = self.resolve(p)?;
+            if targets.iter().any(|(t, _)| *t == id) {
+                continue;
+            }
+            let shared = lock(&self.inner.peers)
+                .get(&id)
+                .map(|s| s.shared.clone())
+                .ok_or_else(|| CoreError::new("Unknown device."))?;
+            targets.push((id, shared));
+        }
         let chunk_size = qs_transfer::manifest::DEFAULT_CHUNK_SIZE;
         let prepared = tokio::task::spawn_blocking(move || Prepared::new(&paths, &note, chunk_size))
             .await
@@ -727,38 +749,47 @@ impl Core {
         }
         let (total, count) = (prepared.total_bytes(), prepared.files());
         let identity = self.inner.identity.clone();
-        let (id, skipped, note, names) = {
-            let mut e = lock(&shared.engine);
-            let (id, skipped) = e.send_prepared(&identity, prepared).map_err(|e| CoreError::new(e.to_string()))?;
-            let (note, names) = e.outgoing_summary(&id).unwrap_or_default();
-            (id, skipped, note, names)
-        };
-        let connected = lock(&self.inner.peers).get(&peer).is_some_and(|s| s.session.is_some());
-        let now = qs_net::now_ms();
-        let info = TransferInfo {
-            id: hex(&id),
-            peer: hex(&peer),
-            peer_name: self.inner.peer_name(&peer),
-            direction: "send",
-            state: if connected { TransferState::Offered } else { TransferState::WaitingForPeer },
-            names,
-            files: u32::try_from(count).unwrap_or(u32::MAX),
-            total_bytes: total,
-            done_bytes: 0,
-            note,
-            dest: None,
-            received: Vec::new(),
-            expires_at: now + qs_transfer::manifest::DEFAULT_LIFETIME_MS,
-            created_ms: now,
-            updated_ms: now,
-        };
-        lock(&self.inner.transfers).insert(id, (info.clone(), now));
-        self.inner.emit(CoreEvent::Transfer(info));
-        for s in skipped {
+        let mut ids = Vec::with_capacity(targets.len());
+        let mut skipped_all = Vec::new();
+        for (peer, shared) in targets {
+            let (id, skipped, note, names) = {
+                let mut e = lock(&shared.engine);
+                let (id, skipped) =
+                    e.send_prepared(&identity, prepared.clone()).map_err(|e| CoreError::new(e.to_string()))?;
+                let (note, names) = e.outgoing_summary(&id).unwrap_or_default();
+                (id, skipped, note, names)
+            };
+            if skipped_all.is_empty() {
+                skipped_all = skipped;
+            }
+            let connected = lock(&self.inner.peers).get(&peer).is_some_and(|s| s.session.is_some());
+            let now = qs_net::now_ms();
+            let info = TransferInfo {
+                id: hex(&id),
+                peer: hex(&peer),
+                peer_name: self.inner.peer_name(&peer),
+                direction: "send",
+                state: if connected { TransferState::Offered } else { TransferState::WaitingForPeer },
+                names,
+                files: u32::try_from(count).unwrap_or(u32::MAX),
+                total_bytes: total,
+                done_bytes: 0,
+                note,
+                dest: None,
+                received: Vec::new(),
+                expires_at: now + qs_transfer::manifest::DEFAULT_LIFETIME_MS,
+                created_ms: now,
+                updated_ms: now,
+            };
+            lock(&self.inner.transfers).insert(id, (info.clone(), now));
+            self.inner.emit(CoreEvent::Transfer(info));
+            self.inner.after_engine_call(&peer);
+            ids.push(hex(&id));
+        }
+        for s in skipped_all {
             self.inner.log("warning", format!("Skipped {} (links and special files are not sent).", s.display()));
         }
-        self.inner.after_engine_call(&peer);
-        Ok(hex(&id))
+        Ok(ids)
     }
 
     fn transfer(&self, id: &str) -> Result<([u8; 32], DeviceId), CoreError> {

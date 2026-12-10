@@ -153,7 +153,7 @@ mockIPC(
       case "revoke":
         return null;
       case "send":
-        return "ee55";
+        return ["ee55"];
       case "plugin:dialog|open":
         return ["/Users/me/Documents/report.pdf"];
       default:

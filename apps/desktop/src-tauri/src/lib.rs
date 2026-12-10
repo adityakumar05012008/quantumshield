@@ -197,12 +197,17 @@ async fn decide_pairing(state: State<'_, AppState>, pairing_id: u64, approve: bo
 }
 
 #[tauri::command]
-async fn send(state: State<'_, AppState>, peer: String, paths: Vec<String>, note: String) -> CmdResult<String> {
+async fn send(
+    state: State<'_, AppState>,
+    peers: Vec<String>,
+    paths: Vec<String>,
+    note: String,
+) -> CmdResult<Vec<String>> {
     if paths.is_empty() {
         return Err("Choose at least one file or folder.".into());
     }
     let paths = paths.into_iter().map(PathBuf::from).collect();
-    state.core().await?.send(&peer, paths, note).await.map_err(|e| e.0)
+    state.core().await?.send_to(&peers, paths, note).await.map_err(|e| e.0)
 }
 
 #[tauri::command]
