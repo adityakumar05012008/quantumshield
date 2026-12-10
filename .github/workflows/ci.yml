@@ -70,7 +70,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -99,7 +99,7 @@ jobs:
       # One file per crate (<crate>.cdx.json): the workspace crates, then the desktop app.
       - run: cargo cyclonedx --format json --spec-version 1.5 --no-build-deps
       - run: cargo cyclonedx --format json --spec-version 1.5 --no-build-deps --manifest-path apps/desktop/src-tauri/Cargo.toml
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       # The web view's runtime packages, from the lockfile.
