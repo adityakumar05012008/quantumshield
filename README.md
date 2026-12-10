@@ -25,22 +25,25 @@ Each device has an **ML-DSA-65** identity (FIPS 204). Devices are paired by QR c
 |---|---|---|
 | QS-DOC-01 | [Research Report](docs/01-research-report.md) | Draft v0.1 |
 | QS-DOC-02 | [Threat Model](docs/02-threat-model.md) | Draft v0.1 |
-| QS-DOC-03 | [Cryptographic Architecture & Protocol Design](docs/03-cryptographic-architecture.md) | Draft v0.1 (not yet formally analysed) |
+| QS-DOC-03 | [Cryptographic Architecture & Protocol Design](docs/03-cryptographic-architecture.md) | Draft v0.1 (handshake modelled in Tamarin; not externally reviewed) |
 | QS-DOC-04 | [Development Roadmap](docs/04-development-roadmap.md) | Draft v0.1 |
 | QS-DOC-05 | [Network Protocol](docs/05-network-protocol.md) | Draft v0.1 (direct connections and LAN presence; no server yet) |
 | QS-DOC-06 | [File Transfer Protocol](docs/06-file-transfer-protocol.md) | Draft v0.1 |
 | | [Installation and user guide](docs/user-guide.md) | 2026-12-10 |
 | | [Known limitations](docs/known-limitations.md) | 2026-12-10 |
 | | [Dependency audit and bill of materials](docs/dependency-audit.md) | 2026-12-10 |
-
+| | [Vulnerability register](docs/vulnerability-register.md) | 2026-12-10 |
+| | [Incident response](docs/incident-response.md) | 2026-12-10 |
+| | [Security policy: how to report a vulnerability](SECURITY.md) | 2026-12-10 |
 | ADR-0001 | [aws-lc-rs API verification](docs/adr/0001-aws-lc-rs-api-verification.md) | Accepted |
 | ADR-0002 | [Hand-written strict wire codec](docs/adr/0002-hand-written-wire-codec.md) | Accepted |
 | ADR-0003 | [OS keystore access for the KWK](docs/adr/0003-os-keystore-adapter.md) | Proposed |
-| Formal | [Tamarin model of QSH](formal/README.md) | Run with Tamarin 1.12.0: all lemmas verified (symbolic model) |
+| Formal | [Tamarin model of QSH](formal/README.md) | Run with Tamarin 1.12.0: all 17 lemmas verified (symbolic model) |
 | Test record | [Stage 3 cryptographic prototype](docs/test-reports/stage3-crypto-prototype.md) | 2026-12-10 |
 | Test record | [Stage 4 direct networking](docs/test-reports/stage4-network.md) | 2026-12-10 |
 | Test record | [Stage 5 file transfer](docs/test-reports/stage5-file-transfer.md) | 2026-12-10 |
 | Test record | [Stage 7 desktop app](docs/test-reports/stage7-desktop.md) | 2026-12-10 |
+| Test record | [Security hardening](docs/test-reports/security-hardening.md) | 2026-12-10 |
 
 The remaining required documents (key management, API, security testing report) are scheduled in QS-DOC-04 §6.
 

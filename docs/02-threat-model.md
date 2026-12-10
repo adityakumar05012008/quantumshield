@@ -173,6 +173,83 @@ STRIDE category in brackets: **S**poofing, **T**ampering, **R**epudiation, **I**
 | T-26 | Compromised update channel or CDN | Ed25519 (Tauri) **and** ML-DSA-87 release signature, chained to an offline SLH-DSA root. Version monotonicity (no rollback). | Compromise of both signing keys. Keys are kept offline, with a documented ceremony. |
 | T-27 | Compromised build machine | Reproducible builds (Stage 9). Independent rebuild verification. Signed provenance (SLSA-style attestations). | Partial until reproducibility is achieved on all three platforms |
 
+### 6.4 STRIDE by entry point, with implementation status (2026-12-10)
+
+§6.1–§6.3 list threats as the design meets them. This section goes the other way. It takes each place where an attacker can reach QuantumShield, gives the STRIDE threats there, and says what is actually built:
+
+| Mark | Meaning |
+|---|---|
+| ✓ | Built and tested locally |
+| ◐ | Partly built |
+| ✗ | Designed but not built |
+| ? | Not assessed |
+| — | Not applicable |
+
+Evidence names a test, a document or an entry in the [vulnerability register](vulnerability-register.md) (QS-VR-n). Nothing here has been reviewed externally.
+
+**Entry points**
+
+| ID | Entry point | Who can reach it |
+|---|---|---|
+| EP-1 | QUIC listener, UDP 47801 | Anyone who can send packets to the device (TB-3) |
+| EP-2 | Presence beacons, UDP 47802 (local multicast) | Anyone on the local network |
+| EP-3 | Pairing, by invitation or by address | Anyone on the network while a pairing window is open |
+| EP-4 | Session with a paired device: handshake, records, rekey | Paired, non-revoked devices (TB-5), and the network between them |
+| EP-5 | Offers and file data | Paired devices |
+| EP-6 | IPC from the web view to the Rust core | The app's own web view (TB-2) |
+| EP-7 | Stored state: identity, trust store, `history.db`, `pending.db`, security log | Anyone with access to the disk (TB-1) |
+| EP-8 | The received-files folder | The user and other programs |
+| EP-9 | Dependencies, CI and builds | Upstream maintainers, GitHub, the build machine (TB-6) |
+
+**Threats and status**
+
+| Entry | STRIDE | Threat | What is built | Status | Evidence |
+|---|---|---|---|---|---|
+| EP-1 | S | A stranger connects directly (T-12) | QSH accepts only pinned, non-revoked identities. There is no signaling server yet, so the port is open to anyone, not only after an authenticated signal as T-12 plans. | ◐ | `qs-core` two-device tests; QS-DOC-05 |
+| EP-1 | T | Packets changed or injected (T-3) | QUIC with TLS 1.3, key exchange X25519MLKEM768 only; no session tickets, resumption or early data | ✓ | `no_resumption_no_tickets_no_early_data` |
+| EP-1 | D | Connection flood makes the device run handshakes (T-11) | Admission before any handshake: 128 at once, 8 per address, a rate per address, and stateless Retry for unproven addresses | ✓ | QS-VR-001; flood test |
+| EP-1 | E | A malformed message exploits a parser (T-18) | Memory-safe Rust with `unsafe_code = "forbid"` for the workspace; length-checked decoders | ✓ | fuzz targets `decoders`, `handshake`, `network` |
+| EP-1 | I | A port scan shows something listens (T-12) | Nothing beyond the port | ◐ | accepted (minor) |
+| EP-2 | S/T | Forged or replayed beacons | A beacon only says where to try; the session that follows must authenticate (EP-4) | ◐ | QS-DOC-05 |
+| EP-2 | I | Beacons reveal that a device is there and roughly how many pairings it has | Tags change every minute and do not name the paired devices | ◐ | known limitations §5 |
+| EP-2 | D | Beacon flood | Not assessed | ? | (none) |
+| EP-3 | S | Man in the middle at pairing (T-9) | An invitation carries the inviter's device ID and a 256-bit secret. Without one, both users compare fingerprints, and the app refuses to approve without that confirmation. | ✓ | Tamarin: agreement both ways and key secrecy for both pairing modes, plus a negative check showing the attack without the comparison (`formal/README.md`); QS-VR-015 |
+| EP-3 | S | The visual identicon of §9 item 2 | Not built: the full fingerprint is shown in groups instead | ✗ | (none) |
+| EP-3 | D | Guessing or tying up a pairing | An invitation is single-use, lasts 10 minutes and closes after 3 failures | ✓ | `qs-core` pairing tests |
+| EP-3 | R | A pairing later denied | Pairings are recorded in the security log | ✓ | security log tests |
+| EP-4 | S | Impersonation of a paired device (T-2, T-21) | Keys pinned at pairing; the transcript is signed and MAC'd | ✓ | Tamarin session agreement lemmas |
+| EP-4 | T | Replay or reordering (T-4, T-5) | Fresh ephemerals and nonces; AEAD with implicit sequence numbers | ✓ | `qs-proto` adversarial tests; fuzz target `session` |
+| EP-4 | I | Harvest now, decrypt later (T-1) | Hybrid ML-KEM-768 + X25519 for both TLS and QSH | ✓ | Tamarin: key secret if *either* holds |
+| EP-4 | I | Stolen session state reads later traffic (T-22) | Rekey every 30 minutes | ◐ | Rekey not modelled in Tamarin |
+| EP-4 | D | A session fails under load | A rekey liveness bug was found by fuzzing and fixed | ✓ | QS-VR-007 |
+| EP-5 | S | A file forged as if from another device (T-16) | Manifests signed with the sender's ML-DSA key | ✓ | `qs-transfer` tests |
+| EP-5 | T | Changed chunks or files (T-19) | Per-chunk AEAD, a Merkle root and a whole-file SHA-384 checked before release | ✓ | `qs-transfer` tests |
+| EP-5 | D | An offer fills the disk | Free space checked at accept and every 5 s while receiving; at most 100 000 entries | ✓ | QS-VR-002 |
+| EP-5 | E | Path traversal, links, device names (T-17) | Path sanitiser; links and special files skipped; files written 0644 into a quarantine folder, then renamed | ✓ | fuzz target `transfer`; `fsops` tests |
+| EP-5 | E | A harmful app or script is received (T-24) | Never opened automatically. OS quarantine marking (macOS, Windows). The offer names its apps and scripts, and characters that reorder names are made visible. | ✓ | QS-VR-005 |
+| EP-6 | E | A compromised web view calls what it should not | Commands allow-listed per window; strict CSP; no global Tauri object | ✓ | `tests/ipc.rs` |
+| EP-6 | I | Secrets reach the web view (T-20) | No key crosses IPC; replies are checked for planted passphrases | ✓ | QS-VR-004 |
+| EP-6 | I | The passphrase stays in the web view's memory | JavaScript strings cannot be wiped | ◐ | QS-VR-013 |
+| EP-7 | T | Stored files changed or swapped | Sealed tables bound to device, table and seal count; the security log is MAC-chained | ✓ | fuzz target `storage`; QS-VR-006 |
+| EP-7 | R | Events denied or erased | Security log: changes, removals and reordering are detected. It is tamper-evident, not tamper-proof: restoring every log file together is not detected. | ◐ | known limitations §4 |
+| EP-7 | I | Disk theft (T-13, T-14) | Everything encrypted under a key from the passphrase (Argon2id, 256 MiB, t=3, p=4). Folder 0700 and files 0600 on macOS and Linux. | ✓ | `no_secret_is_stored_in_the_clear` |
+| EP-7 | I | The KWK in the OS keystore (T-13) | Not built: the passphrase only | ✗ | QS-VR-008 |
+| EP-7 | I | Core dumps disabled (T-20) | Not built | ✗ | QS-VR-009 |
+| EP-7 | I | Physical access to an unlocked app (§7) | Locks itself after a time without use (30 min by default), and by hand | ✓ | QS-VR-003 |
+| EP-7 | D | Log flood fills the disk | 30 security events a minute, the rest summed up; about 2 MiB kept | ✓ | `floods_are_summed_up_and_files_rotate_without_breaking_the_chain` |
+| EP-8 | I | Received files on disk (T-13) | Plaintext by design; full-disk encryption is the protection | — | known limitations §3 |
+| EP-9 | T | Malicious dependency update (T-25) | Lockfiles; cargo-deny (advisories, bans, sources; licences for the workspace); npm audit; Dependabot weekly; actions pinned to commit SHAs; a CycloneDX bill of materials per CI run | ◐ | [dependency audit](dependency-audit.md) |
+| EP-9 | T | Unvetted crates | `cargo-vet` not set up | ✗ | QS-VR-010 |
+| EP-9 | S/T | Compromised build or update (T-26, T-27) | No signed releases, notarization, reproducible builds or updater yet | ✗ | QS-VR-012 |
+
+**Designed, not applicable until built:**
+- The signaling server, TURN relay and NAT traversal (T-6, T-8, T-10, and the server side of T-11).
+- Groups (T-15).
+- Identity rotation (T-21).
+- Recovery keys (T-14).
+
+None of them exists, so none of them can be attacked yet. Each needs its own row here when it is built.
+
 ---
 
 ## 7. What QuantumShield **cannot** protect against (non-goals)
@@ -181,7 +258,7 @@ STRIDE category in brackets: **S**poofing, **T**ampering, **R**epudiation, **I**
 |---|---|---|
 | **Malware on an endpoint**, compromised OS or kernel, malicious admin | Such code can read files before encryption or after decryption, read keys from memory, and drive the UI. | Minimize secret lifetime. Encourage OS updates and full-disk encryption. Revocation once detected. |
 | **Keyloggers** | Capture passphrases and approvals. | Prefer OS keystore over passphrases. Offer generated recovery keys. |
-| **Physical access to an unlocked device** | The user's session is the trust anchor. | Optional app lock (re-authenticate to open the app) is on the roadmap. |
+| **Physical access to an unlocked device** | The user's session is the trust anchor. | The desktop app locks itself after a time without use (30 minutes by default) and can be locked by hand; the passphrase is needed again. It does not lock when the screen locks. |
 | **Screen capture / shoulder surfing** | Displays are outside our control. | Fingerprints shown only on demand. Invitations expire in 10 min. |
 | **User-authorized disclosure** (the recipient shares the file onward) | E2E ends at the recipient. | none (by definition) |
 | **Traffic analysis**: who talks to whom, when, how much, and approximate file sizes | Padding and cover traffic are costly, and the server and relay see IPs and timing. | Final chunks and control messages are padded (Padmé, ≤ 12% overhead), so observers learn only approximate sizes. Mailbox IDs rotate. No accounts. Self-hosting. |
@@ -223,4 +300,4 @@ The design is only as strong as pairing, so these are **requirements**, not sugg
 
 ## 10. Maintenance
 
-This threat model is reviewed at the end of each stage, after any protocol change, and before any release. Each change to QS-DOC-03 must state which threats (T-n) and goals (G-n) it affects. The Stage 8 Security Testing Report maps every T-n to at least one test or analysis artifact.
+This threat model is reviewed at the end of each stage, after any protocol change, and before any release. Each change to QS-DOC-03 must state which threats (T-n) and goals (G-n) it affects. The Stage 8 Security Testing Report maps every T-n to at least one test or analysis artifact. §6.4 and the [vulnerability register](vulnerability-register.md) are updated with every change that affects a threat; the latest local results are in [the security test record](test-reports/security-hardening.md).
