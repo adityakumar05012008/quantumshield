@@ -13,7 +13,7 @@ A post-quantum, end-to-end encrypted, peer-to-peer file-sharing application for 
 >
 > See [Known limitations](docs/known-limitations.md).
 >
-> **Assurance so far is internal only:** tests, fuzzing (which found two bugs, both fixed: one in rekeying, one in reading the transfer-history file), and a symbolic Tamarin model of the handshake. None of this is an audit or a computational proof.
+> **Assurance so far is internal only:** tests (run in CI on Linux, macOS and Windows), fuzzing (which found two bugs, both fixed: one in rekeying, one in reading the transfer-history file), and a symbolic Tamarin model of the handshake. None of this is an audit or a computational proof. The [V4 security assessment](docs/v4-assessment.md) gives the gate status: **not ready for production**.
 
 ## Design in one paragraph
 
@@ -30,9 +30,10 @@ Each device has an **ML-DSA-65** identity (FIPS 204). Devices are paired by QR c
 | QS-DOC-05 | [Network Protocol](docs/05-network-protocol.md) | Draft v0.1 (direct connections and LAN presence; no server yet) |
 | QS-DOC-06 | [File Transfer Protocol](docs/06-file-transfer-protocol.md) | Draft v0.1 |
 | | [Installation and user guide](docs/user-guide.md) | 2026-12-10 |
-| | [Known limitations](docs/known-limitations.md) | 2026-12-10 |
+| | [Known limitations](docs/known-limitations.md) | 2026-12-11 |
 | | [Dependency audit and bill of materials](docs/dependency-audit.md) | 2026-12-10 |
-| | [Vulnerability register](docs/vulnerability-register.md) | 2026-12-10 |
+| | [Vulnerability register](docs/vulnerability-register.md) | 2026-12-11 |
+| | [V4 security assessment](docs/v4-assessment.md): what the V4 directive needs, what is done, gate status | 2026-12-11 |
 | | [Incident response](docs/incident-response.md) | 2026-12-10 |
 | | [Security policy: how to report a vulnerability](SECURITY.md) | 2026-12-10 |
 | ADR-0001 | [aws-lc-rs API verification](docs/adr/0001-aws-lc-rs-api-verification.md) | Accepted |
@@ -43,7 +44,7 @@ Each device has an **ML-DSA-65** identity (FIPS 204). Devices are paired by QR c
 | Test record | [Stage 4 direct networking](docs/test-reports/stage4-network.md) | 2026-12-10 |
 | Test record | [Stage 5 file transfer](docs/test-reports/stage5-file-transfer.md) | 2026-12-10 |
 | Test record | [Stage 7 desktop app](docs/test-reports/stage7-desktop.md) | 2026-12-10 |
-| Test record | [Security hardening](docs/test-reports/security-hardening.md) | 2026-12-10 |
+| Test record | [Security hardening](docs/test-reports/security-hardening.md) | 2026-12-10; §9 2026-12-11 |
 
 The remaining required documents (key management, API, security testing report) are scheduled in QS-DOC-04 §6.
 

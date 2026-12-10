@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Document | Known limitations (required document, QS-DOC-04 §6) |
-| Date | 2026-12-10 |
+| Date | 2026-12-11 |
 | Applies to | Version 0.1 (development): `qs` CLI and the desktop app |
 
 This list is meant to be complete and plain. If something is not here and you think it should be, it is a documentation bug.
@@ -50,7 +50,8 @@ This list is meant to be complete and plain. If something is not here and you th
   - Hashing happens before sending, so a very large selection takes a while to prepare.
   - Free space is checked when you accept and every 5 seconds while receiving. The check counts only this transfer: several large transfers accepted together can each pass alone and still not all fit. The one that runs out stops cleanly and its partial data is removed.
 * **Symbolic links and special files are skipped**, and the sender is told which ones.
-* **The app-and-script warning goes by name only.** An offer names its apps, installers and scripts from their extensions, not by looking inside them: a harmful file under an ordinary name is not flagged, and most flagged files are harmless. Names with characters that reorder how they display are flagged and shown with those characters replaced by "�". QuantumShield does not scan for malware.
+* **The app-and-script warning goes by name only.** An offer names its apps, installers and scripts from their extensions, not by looking inside them: a harmful file under an ordinary name is not flagged, and most flagged files are harmless. QuantumShield does not scan for malware.
+* **Some file names cannot be sent.** Names containing characters that reorder how text displays (used to make an `.exe` look like a `.pdf`) are refused, both when sending and when receiving. Rename the file first. Letters of right-to-left scripts such as Arabic and Hebrew are fine.
 * **File metadata.** Received files get their names and contents only. The sender's modification time is carried in the signed manifest but not applied. Permissions, owners, extended attributes and resource forks are not carried. On macOS, received files get the "downloaded from the internet" quarantine marking.
 
 ## 4. Identity and keys
@@ -85,11 +86,13 @@ This list is meant to be complete and plain. If something is not here and you th
 * **No start at login.** After a restart, open the app and unlock it yourself; until then other devices cannot reach this one.
 * **No automatic updates.** Install new versions yourself.
 * **No QR codes yet.** Invitations are copied as text.
+* **Core dumps are off on macOS and Linux only.** On Windows, a crash while unlocked could leave the keys in a crash dump if Windows Error Reporting has been set up to keep local dumps (QS-VR-009).
+* **Keys are not locked in memory.** The operating system can write them to swap or a hibernation file; full-disk encryption protects those (QS-VR-023).
 
 ## 7. Platforms
 
 * **Tested platforms.**
   - Developed and tested on macOS (Apple silicon).
-  - CI is configured for Linux, macOS and Windows but has not yet run on the current branches; see the README.
-  - Windows and Linux builds of the desktop app have not been tried.
+  - CI runs the whole test suite on Linux, macOS and Windows, and passed on commit `8f56851` (QS-VR-018).
+  - Windows installers are built by CI and published as development pre-releases. The project has not tried the desktop app by hand on Windows or Linux.
 * **No mobile apps.**

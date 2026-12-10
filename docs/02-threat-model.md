@@ -215,6 +215,7 @@ Evidence names a test, a document or an entry in the [vulnerability register](vu
 | EP-2 | D | Beacon flood | Not assessed | ? | (none) |
 | EP-3 | S | Man in the middle at pairing (T-9) | An invitation carries the inviter's device ID and a 256-bit secret. Without one, both users compare fingerprints, and the app refuses to approve without that confirmation. | ✓ | Tamarin: agreement both ways and key secrecy for both pairing modes, plus a negative check showing the attack without the comparison (`formal/README.md`); QS-VR-015 |
 | EP-3 | S | The visual identicon of §9 item 2 | Not built: the full fingerprint is shown in groups instead | ✗ | (none) |
+| EP-3 | S | A device name that reads like another one, using text-direction characters (CWE-451) | Refused in names and labels typed here; shown as U+FFFD when they come from a paired device or from storage | ✓ | QS-VR-019 |
 | EP-3 | D | Guessing or tying up a pairing | An invitation is single-use, lasts 10 minutes and closes after 3 failures | ✓ | `qs-core` pairing tests |
 | EP-3 | R | A pairing later denied | Pairings are recorded in the security log | ✓ | security log tests |
 | EP-4 | S | Impersonation of a paired device (T-2, T-21) | Keys pinned at pairing; the transcript is signed and MAC'd | ✓ | Tamarin session agreement lemmas |
@@ -227,20 +228,25 @@ Evidence names a test, a document or an entry in the [vulnerability register](vu
 | EP-5 | D | An offer fills the disk | Free space checked at accept and every 5 s while receiving; at most 100 000 entries | ✓ | QS-VR-002 |
 | EP-5 | E | Path traversal, links, device names (T-17) | Path sanitiser; links and special files skipped; files written 0644 into a quarantine folder, then renamed | ✓ | fuzz target `transfer`; `fsops` tests |
 | EP-5 | E | A harmful app or script is received (T-24) | Never opened automatically. OS quarantine marking (macOS, Windows). The offer names its apps and scripts, and characters that reorder names are made visible. | ✓ | QS-VR-005 |
+| EP-5 | S | A received file disguised by text-direction characters, such as `.exe` shown as `.pdf` (T-24) | An offer whose paths contain one is refused; the sender cannot send such a name either | ✓ | QS-VR-019 |
 | EP-6 | E | A compromised web view calls what it should not | Commands allow-listed per window; strict CSP; no global Tauri object | ✓ | `tests/ipc.rs` |
 | EP-6 | I | Secrets reach the web view (T-20) | No key crosses IPC; replies are checked for planted passphrases | ✓ | QS-VR-004 |
 | EP-6 | I | The passphrase stays in the web view's memory | JavaScript strings cannot be wiped | ◐ | QS-VR-013 |
+| EP-6 | S | The window is navigated to a remote page that imitates the app, for example to ask for the passphrase | The window may show only the app's own pages (navigation guard); CSP; commands only for the app's own pages | ✓ | QS-VR-021 |
 | EP-7 | T | Stored files changed or swapped | Sealed tables bound to device, table and seal count; the security log is MAC-chained | ✓ | fuzz target `storage`; QS-VR-006 |
 | EP-7 | R | Events denied or erased | Security log: changes, removals and reordering are detected. It is tamper-evident, not tamper-proof: restoring every log file together is not detected. | ◐ | known limitations §4 |
 | EP-7 | I | Disk theft (T-13, T-14) | Everything encrypted under a key from the passphrase (Argon2id, 256 MiB, t=3, p=4). Folder 0700 and files 0600 on macOS and Linux. | ✓ | `no_secret_is_stored_in_the_clear` |
 | EP-7 | I | The KWK in the OS keystore (T-13) | Not built: the passphrase only | ✗ | QS-VR-008 |
-| EP-7 | I | Core dumps disabled (T-20) | Not built | ✗ | QS-VR-009 |
+| EP-7 | I | Keys written to disk in a core dump after a crash (T-20) | Core-file limit 0 (soft and hard) at start-up; not dumpable on Linux and Android. Not on Windows. | ◐ | QS-VR-009 |
+| EP-7 | I | Other accounts on the computer list the data folder | Folder created 0700, and tightened at each unlock if an older build made it 0755 | ✓ | QS-VR-020 |
+| EP-7 | I | Keys paged to swap | Not built: no memory locking (`mlock`) | ✗ | QS-VR-023 |
 | EP-7 | I | Physical access to an unlocked app (§7) | Locks itself after a time without use (30 min by default), and by hand | ✓ | QS-VR-003 |
 | EP-7 | D | Log flood fills the disk | 30 security events a minute, the rest summed up; about 2 MiB kept | ✓ | `floods_are_summed_up_and_files_rotate_without_breaking_the_chain` |
 | EP-8 | I | Received files on disk (T-13) | Plaintext by design; full-disk encryption is the protection | — | known limitations §3 |
 | EP-9 | T | Malicious dependency update (T-25) | Lockfiles; cargo-deny (advisories, bans, sources; licences for the workspace); npm audit; Dependabot weekly; actions pinned to commit SHAs; a CycloneDX bill of materials per CI run | ◐ | [dependency audit](dependency-audit.md) |
 | EP-9 | T | Unvetted crates | `cargo-vet` not set up | ✗ | QS-VR-010 |
-| EP-9 | S/T | Compromised build or update (T-26, T-27) | No signed releases, notarization, reproducible builds or updater yet | ✗ | QS-VR-012 |
+| EP-9 | T | A vulnerable pattern merged unnoticed | CodeQL (Rust, TypeScript, workflows) on each push to `main` and `stage7`, each pull request and weekly; clippy with `-D warnings`; fuzzing | ◐ | QS-VR-022 (CodeQL has not run yet) |
+| EP-9 | S/T | Compromised build or update (T-26, T-27) | No signed releases, notarization, reproducible builds or updater yet. Released Windows installers get a build-provenance attestation (from the next tag on). | ✗ | QS-VR-012 |
 
 **Designed, not applicable until built:**
 - The signaling server, TURN relay and NAT traversal (T-6, T-8, T-10, and the server side of T-11).

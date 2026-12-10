@@ -4,10 +4,12 @@
 |---|---|
 | Document | QS-DOC-04 |
 | Status | **Draft v0.1, for review** |
-| Date | 2026-12-10 |
+| Date | 2026-12-10; status updated 2026-12-11 |
 | Depends on | QS-DOC-01, -02, -03 |
 
-> The project moves through **gated stages**. Each stage has deliverables, exit criteria that can be checked, and a review gate. No stage starts until the previous gate is passed. **We are at Gate 0**: research, threat model and cryptographic architecture are drafted and awaiting review. No application code has been written.
+> The project moves through **gated stages**. Each stage has deliverables, exit criteria that can be checked, and a review gate. No stage starts until the previous gate is passed.
+>
+> **Where the project is (2026-12-11).** Stages 3, 5 and 7 have been built as development code, and Stage 4 for direct connections only (no signaling server, relay or NAT traversal). This went ahead under the owner's general instruction to proceed, not after a formal gate review. The Gate 0 decisions (§2) are implemented as recommended but have not been signed off one by one, and no gate has had an independent review. The [V4 security assessment](v4-assessment.md) maps the V4 security gates A–G onto these stages and states what each still needs.
 
 ---
 
@@ -39,7 +41,7 @@ These are the choices that shape everything else. The recommended option is firs
 | D9 | Identity backup | **None by default.** Optional encrypted trust-list backup. Opt-in identity restore, recovery-key only. | Always back up identity | DOC-03 §13.6 |
 | D10 | Platforms (v1) | **macOS 12+ (Apple Silicon + Intel), Windows 10 22H2+/11 (x64), Ubuntu 22.04+/Fedora 40+ (x64)**. ARM Linux/Windows later. | Broader matrix from day one | §5 |
 
-The architecture's open questions Q1–Q10 (QS-DOC-03 §18) are part of this review. Each one already has a stated current position, so silence means acceptance.
+The architecture's open questions Q1–Q10 (QS-DOC-03 §18) are part of this review. Each one already has a stated current position. A position counts as accepted only when the owner approves it explicitly: silence is not approval.
 
 ---
 

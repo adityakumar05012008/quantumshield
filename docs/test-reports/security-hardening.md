@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| Date | 2026-12-10 |
+| Date | 2026-12-10; §9 added 2026-12-11 |
 | Branch | `stage7`. The suite was re-run on commit `bb1962b`, after every code change in this record. |
-| Covers | Fixes and checks QS-VR-001 to QS-VR-007 of the [vulnerability register](../vulnerability-register.md); fuzzing of stored files; the Tamarin model of pairing by address; the supply-chain checks |
-| Status | **Internal tests only, on one Mac.** Not audited. Linux and Windows were not tested locally, and CI's only run on them failed (§7). |
+| Covers | Fixes and checks QS-VR-001 to QS-VR-007 of the [vulnerability register](../vulnerability-register.md); fuzzing of stored files; the Tamarin model of pairing by address; the supply-chain checks. §9: the V4 review's changes (QS-VR-009, QS-VR-019 to QS-VR-022) |
+| Status | **Internal tests only, on one Mac.** Not audited. Linux and Windows were not tested locally. CI's first run on them failed (§7); its run on commit `8f56851` passed (§9). |
 
 Every number below was measured on the date above, on the machine in §1. Nothing is estimated.
 
@@ -123,9 +123,44 @@ None of the CI changes has run on GitHub yet, because nothing was pushed. That c
 
 ## 8. Not covered
 
-- **Linux and Windows.** No local runs; CI failed there (§7).
+- **Linux and Windows.** No local runs. CI passed there later (§9).
 - **Long fuzzing.** None of at least 24 hours.
 - **Load beyond the bounded flood.** No sustained or multi-sender load, network throughput or recovery test.
 - **The real keychain.** The OS keychain is not used (QS-VR-008), and tests do not touch it.
 - **Signed or reproducible builds.** None exist (QS-VR-012).
 - **External review.** None of any kind (QS-VR-011).
+
+## 9. V4 review changes (2026-12-11)
+
+Commit `01f04d0`, on the machine in §1. Each change and its checks are described in the register.
+
+**Suite**, run on that commit:
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check`, workspace and desktop shell | Clean |
+| `cargo clippy --all-targets` with `-D warnings`, workspace and desktop shell | Clean |
+| `cargo test --workspace --no-fail-fast` | **273 passed, 0 failed**, 0 ignored; 60 s including the build |
+| Desktop shell `cargo test` | 8 passed, 0 failed (7 unit tests, 1 IPC test) |
+| `tsc --noEmit` (desktop web view) | Clean |
+| `scripts/check-policy.sh` | Pass: also covers the new CodeQL workflow and the attestation step, both pinned to commit SHAs |
+| `cargo deny check`, workspace; `advisories bans sources`, desktop shell | All ok |
+| `npm audit` | 0 vulnerabilities |
+| `qs-core` and its tests, `cargo check --target aarch64-linux-android` | Builds (the Linux and Android branch of the core-dump code) |
+
+**Tests for each change:**
+
+| Issue | Tests | Result |
+|---|---|---|
+| QS-VR-009 core dumps | `core_dumps_are_off_and_cannot_be_turned_back_on`: the limit reads 0/0 and cannot be raised | Pass (macOS) |
+| QS-VR-019 text-direction characters | `rejects_text_direction_characters`; 2 tests in `qs_proto::text`; `new_labels_refuse_text_direction_characters_but_stored_ones_still_load`; `a_device_name_with_a_text_direction_character_is_refused`; `a_peer_name_with_a_text_direction_character_is_shown_neutralised` (two devices) | All pass |
+| QS-VR-020 data folder | `the_identity_folder_is_owner_only` | Pass |
+| QS-VR-021 navigation | `only_the_apps_own_pages_are_allowed`, `the_development_server_only_when_configured`; a debug build with the bundled interface started and logged no blocked navigation | All pass |
+
+**The test can fail.** With the neutralising removed from `qs-core`, `a_peer_name_with_a_text_direction_character_is_shown_neutralised` failed: the name came back with U+202E in it. It passed again once the code was restored.
+
+**On this Mac.** The desktop app's data folder was `drwxr-xr-x` before the change, with every file in it `-rw-------`. It and the folder set aside on 2026-12-10 were set to `drwx------` by hand.
+
+**CI on GitHub.** Run 48597198411, push of commit `8f56851` (before this change): every job passed, including the tests on Linux, macOS and Windows (QS-VR-018). The CodeQL workflow and the attestation step have not run yet: nothing has been pushed since.
+
+**Not covered:** the core-dump test on Linux (CI will run it) and Windows (nothing is done there); the navigation guard against a real malicious page (there is no way to inject one, so only the predicate and a normal start were tested).
