@@ -12,6 +12,7 @@ qs-proto.workspace = true
 qs-identity.workspace = true
 qs-transfer.workspace = true
 qs-net.workspace = true
+qs-wire.workspace = true
 zeroize.workspace = true
 tokio.workspace = true
 quinn.workspace = true

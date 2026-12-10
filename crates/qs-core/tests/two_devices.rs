@@ -244,6 +244,61 @@ async fn pairing_survives_a_restart_and_a_wrong_passphrase_is_refused() {
     b.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn history_survives_a_restart_and_can_be_cleared() {
+    let d = Dir::new("history");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "Bob").await;
+    pair(&a, &b).await;
+    let f = d.0.join("kept-file.txt");
+    std::fs::write(&f, b"remember me").unwrap();
+    let done = transfer(&a, &b, vec![f]).await;
+    assert_eq!(done.received.len(), 1);
+
+    // An offer B never answers: still open when B closes, so it is recorded as stopped.
+    let g = d.0.join("unanswered.txt");
+    std::fs::write(&g, b"no answer").unwrap();
+    let mut eb = b.subscribe();
+    let pending = a.send(&b.me().device_id, vec![g], String::new()).await.unwrap();
+    wait_for(&mut eb, "second offer", |e| match e {
+        CoreEvent::Transfer(t) if t.id == pending && t.state == TransferState::AwaitingDecision => Some(()),
+        _ => None,
+    })
+    .await;
+    b.shutdown().await;
+    drop(b);
+
+    let b = Core::unlock(cfg(&d.0, "b"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    let h = b.transfers();
+    assert_eq!(h.len(), 2);
+    let kept = h.iter().find(|t| t.id == done.id).expect("the completed transfer is kept");
+    assert_eq!(kept.state, TransferState::Completed);
+    assert_eq!((kept.direction, kept.peer_name.as_str()), ("receive", "Alice"));
+    assert_eq!(kept.received, done.received);
+    assert_eq!(kept.names, done.names);
+    let stopped = h.iter().find(|t| t.id == pending).expect("the unfinished transfer is recorded");
+    assert!(matches!(&stopped.state, TransferState::Failed { reason } if reason.contains("closed")));
+    // On disk it is sealed: no file name in the clear.
+    let raw = std::fs::read(d.0.join("b/data/history.db")).unwrap();
+    assert!(!raw.windows(13).any(|w| w == b"kept-file.txt"));
+    // The sender keeps its side too.
+    a.shutdown().await;
+    drop(a);
+    let a = Core::unlock(cfg(&d.0, "a"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    let sent = a.transfers();
+    assert!(sent.iter().any(|t| t.id == done.id && t.direction == "send" && t.state == TransferState::Completed));
+
+    b.clear_history().unwrap();
+    assert!(b.transfers().is_empty());
+    b.shutdown().await;
+    drop(b);
+    let b = Core::unlock(cfg(&d.0, "b"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    assert!(b.transfers().is_empty());
+    assert!(!b.log().iter().any(|l| l.level == "warning"), "{:?}", b.log());
+    b.shutdown().await;
+    a.shutdown().await;
+}
+
 fn free_udp_port() -> u16 {
     std::net::UdpSocket::bind((LOOPBACK, 0)).unwrap().local_addr().unwrap().port()
 }

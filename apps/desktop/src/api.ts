@@ -102,6 +102,7 @@ export const api = {
   me: () => invoke<MeInfo>("me"),
   peers: () => invoke<PeerInfo[]>("peers"),
   transfers: () => invoke<TransferInfo[]>("transfers"),
+  clearHistory: () => invoke<void>("clear_history"),
   log: () => invoke<LogEntry[]>("log"),
   invite: () => invoke<InviteInfo>("invite"),
   cancelInvite: () => invoke<void>("cancel_invite"),

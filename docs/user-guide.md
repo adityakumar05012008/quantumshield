@@ -110,7 +110,8 @@ The CLI equivalent: `qs invite` on A, `qs join --invite 'QS1INV:…'` on B. It s
 | Received files (default) | `~/Downloads/QuantumShield/` | `Downloads\QuantumShield\` | `~/Downloads/QuantumShield/` |
 
 * The key files are encrypted under your passphrase. The trust store (paired devices) is encrypted and authenticated with a storage key, which is itself kept encrypted under your passphrase.
-* Nothing else is stored: no history, no logs on disk.
+* The transfer history (`history.db`) is encrypted the same way. It holds the last 500 finished transfers: device names, file names, sizes, notes, where received files were saved and their SHA-384 hashes. **Transfers → Clear history…** empties it.
+* Nothing else is stored. The activity log stays in memory only.
 * To remove QuantumShield completely, delete the app and the identity folder. Deleting the identity is permanent: you would pair again with a new one.
 
 ## 8. Good practice

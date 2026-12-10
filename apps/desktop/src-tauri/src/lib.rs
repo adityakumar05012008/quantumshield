@@ -166,6 +166,11 @@ async fn transfers(state: State<'_, AppState>) -> CmdResult<Vec<TransferInfo>> {
 }
 
 #[tauri::command]
+async fn clear_history(state: State<'_, AppState>) -> CmdResult<()> {
+    state.core().await?.clear_history().map_err(|e| e.0)
+}
+
+#[tauri::command]
 async fn log(state: State<'_, AppState>) -> CmdResult<Vec<LogEntry>> {
     Ok(state.core().await?.log())
 }
@@ -262,6 +267,7 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>, dirs: Option<Dirs>) -> Build
         me,
         peers,
         transfers,
+        clear_history,
         log,
         invite,
         cancel_invite,

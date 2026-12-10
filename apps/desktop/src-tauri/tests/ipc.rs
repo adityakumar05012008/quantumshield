@@ -53,6 +53,7 @@ fn commands_work_through_the_capability_and_refuse_other_windows() {
     call(&main, "cancel_invite", json!({})).unwrap();
     assert_eq!(call(&main, "peers", json!({})).unwrap(), json!([]));
     assert_eq!(call(&main, "transfers", json!({})).unwrap(), json!([]));
+    assert_eq!(call(&main, "clear_history", json!({})).unwrap(), json!(null));
     assert!(!call(&main, "log", json!({})).unwrap().as_array().unwrap().is_empty());
     // camelCase arguments reach the handlers; unknown IDs are errors, not panics.
     assert!(call(&main, "decide_pairing", json!({ "pairingId": 12345, "approve": true })).is_err());
@@ -71,7 +72,7 @@ fn commands_work_through_the_capability_and_refuse_other_windows() {
 
     // The capability names the "main" window only: another window gets nothing.
     let other = WebviewWindowBuilder::new(&app, "other", Default::default()).build().unwrap();
-    for cmd in ["status", "me", "invite", "unlock"] {
+    for cmd in ["status", "me", "invite", "unlock", "clear_history"] {
         let r = call(&other, cmd, json!({ "passphrase": PASS }));
         assert!(r.is_err(), "{cmd} must be refused for a window without the capability");
     }

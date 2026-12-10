@@ -176,6 +176,21 @@ impl Inner {
         self.emit(CoreEvent::PeersChanged);
     }
 
+    /// Seals the finished transfers into `history.db`.
+    pub(crate) fn save_history(&self) {
+        let records: Vec<TransferInfo> = lock(&self.transfers)
+            .values()
+            .filter(|(t, _)| crate::history::is_final(&t.state))
+            .map(|(t, _)| t.clone())
+            .collect();
+        let saved = crate::history::encode(&records)
+            .map_err(|e| e.to_string())
+            .and_then(|b| lock(&self.install).save_history(&b).map_err(|e| e.to_string()));
+        if let Err(e) = saved {
+            self.log("warning", format!("Could not save the transfer history: {e}"));
+        }
+    }
+
     /// Saves the trust store (after K_sig changes or pairing).
     pub(crate) fn save_trust(&self, install: &mut Install) {
         if let Err(e) = install.save_trust() {
@@ -276,21 +291,25 @@ impl Inner {
 
     pub(crate) fn update_transfer(&self, id: &[u8; 32], force: bool, f: impl FnOnce(&mut TransferInfo)) {
         let now = qs_net::now_ms();
-        let emit = {
+        let (emit, finished) = {
             let mut map = lock(&self.transfers);
             let Some((t, last)) = map.get_mut(id) else { return };
             let before = t.state.clone();
             f(t);
             t.updated_ms = now;
+            let finished = !crate::history::is_final(&before) && crate::history::is_final(&t.state);
             if force || t.state != before || now.saturating_sub(*last) >= PROGRESS_EVERY_MS {
                 *last = now;
-                Some(t.clone())
+                (Some(t.clone()), finished)
             } else {
-                None
+                (None, finished)
             }
         };
         if let Some(t) = emit {
             self.emit(CoreEvent::Transfer(t));
+        }
+        if finished {
+            self.save_history();
         }
     }
 
@@ -448,7 +467,7 @@ impl Core {
         Self::start(cfg, install).await
     }
 
-    async fn start(cfg: Config, install: Install) -> Result<Self, CoreError> {
+    async fn start(cfg: Config, mut install: Install) -> Result<Self, CoreError> {
         std::fs::create_dir_all(&cfg.download_dir)
             .map_err(|e| CoreError::new(format!("Cannot create {}: {e}", cfg.download_dir.display())))?;
         let removed = remove_stale_quarantine(&cfg.download_dir);
@@ -466,6 +485,21 @@ impl Core {
                 peers.insert(*r.device_id(), PeerSlot::new(&cfg, me, r.peer().clone()));
             }
         }
+        let (history, history_problem) = match install
+            .load_history()
+            .map_err(|e| e.to_string())
+            .and_then(|b| crate::history::decode(&b).map_err(|e| e.to_string()))
+        {
+            Ok(h) => (h, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        let transfers: BTreeMap<[u8; 32], (TransferInfo, u64)> = history
+            .into_iter()
+            .filter_map(|t| {
+                let key = hex_decode(&t.id).and_then(|v| <[u8; 32]>::try_from(v).ok())?;
+                Some((key, (t, 0)))
+            })
+            .collect();
         let (events, _) = broadcast::channel(4096);
         let (shutdown, _) = watch::channel(false);
         let inner = Arc::new(Inner {
@@ -478,7 +512,7 @@ impl Core {
             peers: Mutex::new(peers),
             invitation: Mutex::new(None),
             pairings: Mutex::new(HashMap::new()),
-            transfers: Mutex::new(BTreeMap::new()),
+            transfers: Mutex::new(transfers),
             log: Mutex::new(VecDeque::new()),
             counter: Counter::default(),
             replay: Mutex::new(HashMap::new()),
@@ -488,6 +522,12 @@ impl Core {
         });
         let addr = inner.node.local_addr().map(|a| a.to_string()).unwrap_or_default();
         inner.log("info", format!("Started. Listening on UDP {addr} (QUIC, TLS 1.3 with X25519MLKEM768)."));
+        if let Some(e) = history_problem {
+            inner.log(
+                "warning",
+                format!("The transfer history could not be read ({e}). A new one is kept from now on."),
+            );
+        }
         if removed > 0 {
             inner.log(
                 "info",
@@ -781,12 +821,25 @@ impl Core {
         Ok(())
     }
 
-    /// All transfers since the service started, newest first.
+    /// Transfers: those of this run, plus the finished ones kept in the encrypted history; newest
+    /// first.
     #[must_use]
     pub fn transfers(&self) -> Vec<TransferInfo> {
         let mut v: Vec<TransferInfo> = lock(&self.inner.transfers).values().map(|(t, _)| t.clone()).collect();
         v.sort_by_key(|a| std::cmp::Reverse(a.created_ms));
         v
+    }
+
+    /// Forgets every finished transfer, here and in the history file. Unfinished transfers stay.
+    ///
+    /// # Errors
+    /// The history file cannot be written.
+    pub fn clear_history(&self) -> Result<(), CoreError> {
+        lock(&self.inner.transfers).retain(|_, (t, _)| !crate::history::is_final(&t.state));
+        let empty = crate::history::encode(&[]).map_err(|e| CoreError::new(e.to_string()))?;
+        lock(&self.inner.install).save_history(&empty).map_err(|e| CoreError::new(e.to_string()))?;
+        self.inner.log("info", "Cleared the transfer history.");
+        Ok(())
     }
 
     /// The activity and security log, oldest first.
@@ -872,6 +925,15 @@ impl Core {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        // Transfers cannot resume after a restart: record the unfinished ones as stopped.
+        let now = qs_net::now_ms();
+        for (t, _) in lock(&self.inner.transfers).values_mut() {
+            if !crate::history::is_final(&t.state) {
+                t.state = TransferState::Failed { reason: "QuantumShield was closed before it finished".into() };
+                t.updated_ms = now;
+            }
+        }
+        self.inner.save_history();
         self.inner.node.close();
     }
 }

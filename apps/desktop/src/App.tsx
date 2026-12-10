@@ -211,7 +211,9 @@ function Main({ initialMe, downloadDir, onLock }: { initialMe: MeInfo; downloadD
           />
         )}
         {tab === "send" && <Send peers={peers} target={target} setTarget={setTarget} onSent={() => setTab("transfers")} />}
-        {tab === "transfers" && <Transfers transfers={transfers} notify={notify} />}
+        {tab === "transfers" && (
+          <Transfers transfers={transfers} notify={notify} onCleared={() => api.transfers().then(setTransfers, () => {})} />
+        )}
         {tab === "activity" && <Activity log={log} />}
         {tab === "device" && <ThisDevice me={me} downloadDir={downloadDir} onLock={onLock} />}
       </main>

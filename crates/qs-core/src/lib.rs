@@ -6,6 +6,7 @@
 //! it returns or emits contains key material.
 
 mod addr;
+mod history;
 mod pairing;
 mod presence;
 mod service;

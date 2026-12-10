@@ -4,14 +4,17 @@
 //! <dir>/kwk.header    where the KWK comes from (plaintext, authenticated as AAD)
 //! <dir>/identity.key  WrappedFile: IdentitySecret under the KWK
 //! <dir>/dsk.key       WrappedFile: DSK (32 bytes) under the KWK
-//! <dir>/trust.db      TrustFile: TrustDb under K_tbl("trust")
+//! <dir>/trust.db      TableFile: TrustDb under K_tbl("trust")
+//! <dir>/history.db    TableFile: transfer history (opaque to this crate) under K_tbl("history");
+//!                     absent until the first save
 //!
 //! struct { uint16 sig_alg; opaque seed[32]; IdentityDocument doc; } IdentitySecret;
 //!
 //! PRK_DSK = HKDF-Extract(0^48, DSK)
 //! K_tbl   = HKDF-Expand-Label(PRK_DSK, "db table", table_name, 32)
-//! struct { uint16 version = 1; uint64 seal_count; opaque sealed<28..2^32-1>; } TrustFile;
-//! AAD     = "qs1 trust store" ‖ 0x00 ‖ device_id ‖ u16 version ‖ u64 seal_count
+//! struct { uint16 version = 1; uint64 seal_count; opaque sealed<28..2^32-1>; } TableFile;
+//! AAD     = domain ‖ 0x00 ‖ device_id ‖ u16 version ‖ u64 seal_count
+//!           (domain "qs1 trust store" or "qs1 history")
 //! ```
 //!
 //! `kwk.header` is written last, so an interrupted `create` leaves no usable half-installation.
@@ -35,7 +38,8 @@ use zeroize::Zeroizing;
 const IDENTITY_DOMAIN: &str = "qs1 identity file";
 const DSK_DOMAIN: &str = "qs1 dsk file";
 const TRUST_DOMAIN: &str = "qs1 trust store";
-const TRUST_VERSION: u16 = 1;
+const HISTORY_DOMAIN: &str = "qs1 history";
+const TABLE_VERSION: u16 = 1;
 const DSK_LEN: usize = 32;
 /// OS keystore service name.
 pub const KEYSTORE_SERVICE: &str = "QuantumShield";
@@ -68,6 +72,8 @@ pub struct Install {
     trust_key: StorageKey,
     trust_seals: u64,
     trust: TrustStore,
+    history_key: StorageKey,
+    history_seals: u64,
 }
 
 fn table_key(dsk: &[u8], table: &str) -> Result<StorageKey, IdentityError> {
@@ -134,8 +140,45 @@ fn unwrap(
     Ok((w.device_id, pt))
 }
 
-fn trust_aad(device_id: &DeviceId, seals: u64) -> Vec<u8> {
-    [TRUST_DOMAIN.as_bytes(), &[0x00], device_id, &TRUST_VERSION.to_be_bytes(), &seals.to_be_bytes()].concat()
+fn table_aad(domain: &str, device_id: &DeviceId, seals: u64) -> Vec<u8> {
+    [domain.as_bytes(), &[0x00], device_id, &TABLE_VERSION.to_be_bytes(), &seals.to_be_bytes()].concat()
+}
+
+/// Reads and opens a `TableFile`: its seal count and plaintext.
+fn read_table(
+    path: &Path,
+    key: &StorageKey,
+    domain: &str,
+    device_id: &DeviceId,
+) -> Result<(u64, Zeroizing<Vec<u8>>), IdentityError> {
+    let bytes = read_bounded(path)?;
+    let mut r = Reader::new(&bytes);
+    if r.u16()? != TABLE_VERSION {
+        return Err(IdentityError::Corrupt);
+    }
+    let seals = r.u64()?;
+    let sealed = r.vec(Prefix::U32, 28, usize::MAX)?;
+    r.finish()?;
+    let pt =
+        key.open(&table_aad(domain, device_id, seals), sealed).map_err(|_| IdentityError::WrongPassphraseOrCorrupt)?;
+    Ok((seals, pt))
+}
+
+/// Seals `pt` as the next `TableFile` after `seals` and writes it; returns the new seal count.
+fn write_table(
+    path: &Path,
+    key: &StorageKey,
+    domain: &str,
+    device_id: &DeviceId,
+    seals: u64,
+    pt: &[u8],
+) -> Result<u64, IdentityError> {
+    let seals = seals.checked_add(1).filter(|n| *n < MAX_STORAGE_SEALS).ok_or(IdentityError::KeyRotationRequired)?;
+    let sealed = key.seal(&table_aad(domain, device_id, seals), pt)?;
+    let mut w = Writer::with_capacity(sealed.len() + 14);
+    w.u16(TABLE_VERSION).u64(seals).vec(Prefix::U32, &sealed).map_err(|_: WireError| IdentityError::Corrupt)?;
+    write_private(path, &w.into_bytes())?;
+    Ok(seals)
 }
 
 fn hex_account() -> Result<String, IdentityError> {
@@ -200,6 +243,8 @@ impl Install {
             trust_key: table_key(dsk.as_ref(), "trust")?,
             trust_seals: 0,
             trust: TrustStore::default(),
+            history_key: table_key(dsk.as_ref(), "history")?,
+            history_seals: 0,
         };
         install.save_trust()?;
         write_private(&install.paths.header, &header_bytes)?;
@@ -250,23 +295,12 @@ impl Install {
             return Err(IdentityError::Corrupt);
         }
         let trust_key = table_key(&dsk, "trust")?;
+        let history_key = table_key(&dsk, "history")?;
         drop(dsk);
 
-        let (trust_seals, trust) = Self::load_trust(&paths, &trust_key, &device_id)?;
-        Ok(Self { paths, identity: Arc::new(identity), trust_key, trust_seals, trust })
-    }
-
-    fn load_trust(paths: &Paths, key: &StorageKey, device_id: &DeviceId) -> Result<(u64, TrustStore), IdentityError> {
-        let bytes = read_bounded(&paths.trust)?;
-        let mut r = Reader::new(&bytes);
-        if r.u16()? != TRUST_VERSION {
-            return Err(IdentityError::Corrupt);
-        }
-        let seals = r.u64()?;
-        let sealed = r.vec(Prefix::U32, 28, usize::MAX)?;
-        r.finish()?;
-        let pt = key.open(&trust_aad(device_id, seals), sealed).map_err(|_| IdentityError::WrongPassphraseOrCorrupt)?;
-        Ok((seals, TrustStore::decode(&pt)?))
+        let (trust_seals, pt) = read_table(&paths.trust, &trust_key, TRUST_DOMAIN, &device_id)?;
+        let trust = TrustStore::decode(&pt)?;
+        Ok(Self { paths, identity: Arc::new(identity), trust_key, trust_seals, trust, history_key, history_seals: 0 })
     }
 
     /// Encrypts and writes the trust store.
@@ -274,17 +308,36 @@ impl Install {
     /// # Errors
     /// [`IdentityError::KeyRotationRequired`] at the storage-key use limit; file errors.
     pub fn save_trust(&mut self) -> Result<(), IdentityError> {
-        let seals = self
-            .trust_seals
-            .checked_add(1)
-            .filter(|n| *n < MAX_STORAGE_SEALS)
-            .ok_or(IdentityError::KeyRotationRequired)?;
         let pt = self.trust.encode()?;
-        let sealed = self.trust_key.seal(&trust_aad(self.identity.doc().device_id(), seals), &pt)?;
-        let mut w = Writer::with_capacity(sealed.len() + 14);
-        w.u16(TRUST_VERSION).u64(seals).vec(Prefix::U32, &sealed).map_err(|_: WireError| IdentityError::Corrupt)?;
-        write_private(&self.paths.trust, &w.into_bytes())?;
-        self.trust_seals = seals;
+        let id = *self.identity.doc().device_id();
+        self.trust_seals = write_table(&self.paths.trust, &self.trust_key, TRUST_DOMAIN, &id, self.trust_seals, &pt)?;
+        Ok(())
+    }
+
+    /// Reads the saved transfer history (its encoding belongs to the caller). Empty if none has
+    /// been saved yet.
+    ///
+    /// # Errors
+    /// [`IdentityError::WrongPassphraseOrCorrupt`] if the file was modified or swapped in from
+    /// another table or device; file errors.
+    pub fn load_history(&mut self) -> Result<Zeroizing<Vec<u8>>, IdentityError> {
+        if !self.paths.history.exists() {
+            return Ok(Zeroizing::new(Vec::new()));
+        }
+        let id = *self.identity.doc().device_id();
+        let (seals, pt) = read_table(&self.paths.history, &self.history_key, HISTORY_DOMAIN, &id)?;
+        self.history_seals = self.history_seals.max(seals);
+        Ok(pt)
+    }
+
+    /// Encrypts and writes the transfer history, replacing the previous one.
+    ///
+    /// # Errors
+    /// [`IdentityError::KeyRotationRequired`] at the storage-key use limit; file errors.
+    pub fn save_history(&mut self, pt: &[u8]) -> Result<(), IdentityError> {
+        let id = *self.identity.doc().device_id();
+        self.history_seals =
+            write_table(&self.paths.history, &self.history_key, HISTORY_DOMAIN, &id, self.history_seals, pt)?;
         Ok(())
     }
 
@@ -432,6 +485,58 @@ mod tests {
             std::fs::write(path, &original).unwrap();
         }
         Install::unlock(&d.0, Unlock::OsKeystore(&store)).unwrap();
+    }
+
+    #[test]
+    fn history_is_sealed_and_survives_unlock() {
+        let d = TempDir::new("hist");
+        let store = MemorySecretStore::default();
+        let mut inst = Install::create(&d.0, KwkSource::OsKeystore(&store), SigAlg::MlDsa65, fields("A")).unwrap();
+        // None saved yet (also the state of installations made before history existed).
+        assert!(inst.load_history().unwrap().is_empty());
+        assert!(!Paths::new(&d.0).history.exists());
+        inst.save_history(b"first").unwrap();
+        inst.save_history(b"second record set").unwrap();
+        drop(inst);
+
+        let mut opened = Install::unlock(&d.0, Unlock::OsKeystore(&store)).unwrap();
+        assert_eq!(opened.load_history().unwrap().as_slice(), b"second record set");
+        // The plaintext is not on disk.
+        let raw = std::fs::read(Paths::new(&d.0).history).unwrap();
+        assert!(!raw.windows(6).any(|w| w == b"second"));
+        // Saving after a load continues the seal count.
+        opened.save_history(b"third").unwrap();
+        drop(opened);
+        let mut again = Install::unlock(&d.0, Unlock::OsKeystore(&store)).unwrap();
+        assert_eq!(again.load_history().unwrap().as_slice(), b"third");
+        assert_eq!(again.history_seals, 3);
+    }
+
+    #[test]
+    fn history_rejects_tampering_and_tables_cannot_be_swapped() {
+        let d = TempDir::new("hist-tamper");
+        let store = MemorySecretStore::default();
+        let mut inst = Install::create(&d.0, KwkSource::OsKeystore(&store), SigAlg::MlDsa65, fields("A")).unwrap();
+        inst.save_history(b"records").unwrap();
+        let paths = Paths::new(&d.0);
+        let original = std::fs::read(&paths.history).unwrap();
+        for pos in [0, 9, original.len() / 2, original.len() - 1] {
+            let mut t = original.clone();
+            t[pos] ^= 0x01;
+            std::fs::write(&paths.history, &t).unwrap();
+            assert!(inst.load_history().is_err(), "byte {pos}");
+        }
+        // The trust store in the history's place: same format, different key and domain.
+        std::fs::copy(&paths.trust, &paths.history).unwrap();
+        assert!(inst.load_history().is_err());
+        // Another installation's history (same keystore) does not open either.
+        let other = TempDir::new("hist-other");
+        let mut b = Install::create(&other.0, KwkSource::OsKeystore(&store), SigAlg::MlDsa65, fields("B")).unwrap();
+        b.save_history(b"records").unwrap();
+        std::fs::copy(Paths::new(&other.0).history, &paths.history).unwrap();
+        assert!(inst.load_history().is_err());
+        std::fs::write(&paths.history, &original).unwrap();
+        assert_eq!(inst.load_history().unwrap().as_slice(), b"records");
     }
 
     #[test]

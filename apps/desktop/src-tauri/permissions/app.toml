@@ -10,6 +10,7 @@ permissions = [
   "allow-me",
   "allow-peers",
   "allow-transfers",
+  "allow-clear-history",
   "allow-log",
   "allow-invite",
   "allow-cancel-invite",

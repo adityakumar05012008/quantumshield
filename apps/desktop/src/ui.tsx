@@ -15,6 +15,13 @@ export function formatTime(ms: number): string {
   return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
+/** The time for today, otherwise the date and time. */
+export function formatWhen(ms: number): string {
+  const d = new Date(ms);
+  if (d.toDateString() === new Date().toDateString()) return formatTime(ms);
+  return d.toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
 export function formatDate(seconds: number): string {
   return new Date(seconds * 1000).toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" });
 }

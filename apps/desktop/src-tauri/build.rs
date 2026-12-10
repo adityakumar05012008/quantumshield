@@ -10,6 +10,7 @@ fn main() {
         "me",
         "peers",
         "transfers",
+        "clear_history",
         "log",
         "invite",
         "cancel_invite",

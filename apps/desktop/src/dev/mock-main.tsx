@@ -98,7 +98,8 @@ const transfers: TransferInfo[] = [
     files: 1,
     total_bytes: 4_100,
     done_bytes: 0,
-    created_ms: now - 3_600_000,
+    created_ms: now - 2 * 86_400_000,
+    updated_ms: now - 2 * 86_400_000 + 60_000,
   },
 ];
 const log: LogEntry[] = [
@@ -131,6 +132,11 @@ mockIPC(
         return peers;
       case "transfers":
         return transfers;
+      case "clear_history": {
+        const keep = transfers.filter((t) => t.state.kind !== "completed" && t.state.kind !== "failed");
+        transfers.splice(0, transfers.length, ...keep);
+        return null;
+      }
       case "log":
         return log;
       case "invite":

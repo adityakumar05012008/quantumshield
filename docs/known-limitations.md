@@ -40,7 +40,8 @@ This list is meant to be complete and plain. If something is not here and you th
 ## 3. Transfers
 
 * **No resume across an app restart.** Transfers resume across disconnects while both apps keep running. After a restart, an unfinished transfer must be sent again (QS-DOC-06 §10). Partial data is in a hidden quarantine folder until then, and is removed at the next start.
-* **History is not kept.** The transfer list and the activity log live in memory and are empty after a restart. Files you received stay where they were saved.
+* **The activity log is not kept.** It lives in memory and is empty after a restart. The transfer history is kept, encrypted, and holds the last 500 finished transfers (with up to 200 saved files listed per transfer).
+* **Clearing history does not scrub the disk.** **Clear history…** replaces the encrypted file. Old copies of encrypted blocks may remain on the disk until overwritten; they cannot be read without this device's keys.
 * **Large transfers.**
   - At most 100 000 entries per transfer.
   - Hashing happens before sending, so a very large selection takes a while to prepare.

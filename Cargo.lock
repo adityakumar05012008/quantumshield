@@ -809,6 +809,7 @@ dependencies = [
  "qs-net",
  "qs-proto",
  "qs-transfer",
+ "qs-wire",
  "quinn",
  "serde",
  "tokio",

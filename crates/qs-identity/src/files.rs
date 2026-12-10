@@ -122,6 +122,7 @@ pub(crate) struct Paths {
     pub identity: PathBuf,
     pub dsk: PathBuf,
     pub trust: PathBuf,
+    pub history: PathBuf,
 }
 
 impl Paths {
@@ -131,6 +132,7 @@ impl Paths {
             identity: dir.join("identity.key"),
             dsk: dir.join("dsk.key"),
             trust: dir.join("trust.db"),
+            history: dir.join("history.db"),
         }
     }
 }
