@@ -29,11 +29,11 @@ pub fn disable_core_dumps() -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(test)]
+// Unix only: on Windows the function does nothing to check.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn core_dumps_are_off_and_cannot_be_turned_back_on() {
         use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
