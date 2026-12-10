@@ -113,6 +113,8 @@ const log: LogEntry[] = [
   { time_ms: now - 200_000, level: "warning", message: 'Could not reach "Office PC" at 192.168.1.40:47801: no answer' },
 ];
 
+let autoLock = 30;
+
 mockWindows("main");
 mockIPC(
   (cmd, args) => {
@@ -129,6 +131,14 @@ mockIPC(
         return me;
       case "lock":
         unlocked = false;
+        return null;
+      case "auto_lock":
+        return autoLock;
+      case "set_auto_lock":
+        if (!unlocked) throw "QuantumShield is locked.";
+        autoLock = Number(a.minutes);
+        return null;
+      case "note_activity":
         return null;
       case "me":
         return me;

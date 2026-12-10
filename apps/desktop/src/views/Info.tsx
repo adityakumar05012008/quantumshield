@@ -101,6 +101,52 @@ export function Activity({ log }: { log: LogEntry[] }) {
   );
 }
 
+const AUTO_LOCK_CHOICES: [number, string][] = [
+  [5, "After 5 minutes without use"],
+  [15, "After 15 minutes without use"],
+  [30, "After 30 minutes without use"],
+  [60, "After 1 hour without use"],
+  [240, "After 4 hours without use"],
+  [0, "Never"],
+];
+
+/** How long the app waits, unused, before it locks itself. */
+function AutoLockSetting() {
+  const [minutes, setMinutes] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    api.autoLock().then(setMinutes, (e) => setError(errorText(e)));
+  }, []);
+  const change = async (m: number) => {
+    try {
+      await api.setAutoLock(m);
+      setMinutes(m);
+      setError("");
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+  return (
+    <div>
+      <h3>Lock automatically</h3>
+      {minutes !== null && (
+        <select className="narrow" value={minutes} onChange={(e) => void change(Number(e.target.value))}>
+          {AUTO_LOCK_CHOICES.map(([m, label]) => (
+            <option key={m} value={m}>
+              {label}
+            </option>
+          ))}
+        </select>
+      )}
+      {error && <p className="error">{error}</p>}
+      <p className="hint">
+        Locking forgets the keys, so nobody using this computer can send, accept or pair in your name. While locked, your
+        devices cannot reach this one and offers cannot arrive. A transfer that is running holds it off; time asleep counts.
+      </p>
+    </div>
+  );
+}
+
 export function ThisDevice({ me, downloadDir, onLock }: { me: MeInfo; downloadDir: string; onLock: () => void }) {
   const isMac = navigator.userAgent.includes("Mac");
   return (
@@ -163,10 +209,11 @@ export function ThisDevice({ me, downloadDir, onLock }: { me: MeInfo; downloadDi
           <h3>When you close the window</h3>
           <p>
             QuantumShield keeps running {isMac ? "in the menu bar" : "in the system tray"}, so your devices can still reach
-            this one. Offers and pairing requests bring the window back. To stop it, choose Quit from its{" "}
+            this one, until it locks itself (below). Offers and pairing requests bring the window back. To stop it, choose Quit from its{" "}
             {isMac ? "menu-bar icon" : "tray icon"}, or Lock to close the connections and forget the keys.
           </p>
         </div>
+        <AutoLockSetting />
         <div>
           <h3>Device ID</h3>
           <p className="mono muted">{me.device_id}</p>

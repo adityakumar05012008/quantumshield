@@ -19,7 +19,11 @@ use tauri::{AppHandle, Builder, Emitter, Manager, RunEvent, Runtime, State};
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
+mod autolock;
 mod background;
+
+#[doc(hidden)]
+pub use autolock::lock_if_idle;
 
 /// Event channel to the web view.
 const EVENT: &str = "qs://event";
@@ -29,6 +33,7 @@ struct AppState {
     data_dir: PathBuf,
     download_dir: PathBuf,
     low_memory_kdf: bool,
+    autolock: autolock::AutoLock,
 }
 
 /// Where the app keeps its identity and saves received files.
@@ -48,6 +53,7 @@ impl AppState {
     fn new(d: Dirs) -> Self {
         Self {
             core: Mutex::new(None),
+            autolock: autolock::AutoLock::load(&d.data_dir),
             data_dir: d.data_dir,
             download_dir: d.download_dir,
             low_memory_kdf: d.low_memory_kdf,
@@ -149,6 +155,7 @@ async fn create<R: Runtime>(
     }
     let core = Core::create(state.config(), name.trim(), passphrase, high).await.map_err(|e| e.0)?;
     forward_events(&app, &core);
+    autolock::watch(&app);
     let me = core.me();
     background::refresh(&app, Some(&core), 0);
     *slot = Some(core);
@@ -164,6 +171,7 @@ async fn unlock<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, passp
     }
     let core = Core::unlock(state.config(), passphrase).await.map_err(|e| e.0)?;
     forward_events(&app, &core);
+    autolock::watch(&app);
     let me = core.me();
     background::refresh(&app, Some(&core), 0);
     *slot = Some(core);
@@ -179,6 +187,27 @@ async fn lock<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> CmdR
     }
     background::refresh(&app, None, 0);
     Ok(())
+}
+
+/// Minutes without use before the app locks itself; 0 is never.
+#[tauri::command]
+fn auto_lock(state: State<'_, AppState>) -> u32 {
+    state.autolock.minutes()
+}
+
+/// Changes the time before the app locks itself (one of the offered choices). Unlocked only.
+#[tauri::command]
+async fn set_auto_lock(state: State<'_, AppState>, minutes: u32) -> CmdResult<()> {
+    if state.core.lock().await.is_none() {
+        return Err("QuantumShield is locked.".into());
+    }
+    state.autolock.set(&state.data_dir, minutes)
+}
+
+/// The user is working in the window (sent at most every 15 seconds).
+#[tauri::command]
+fn note_activity(state: State<'_, AppState>) {
+    state.autolock.touch();
 }
 
 #[tauri::command]
@@ -339,6 +368,9 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>, dirs: Option<Dirs>) -> Build
         create,
         unlock,
         lock,
+        auto_lock,
+        set_auto_lock,
+        note_activity,
         me,
         peers,
         transfers,

@@ -718,3 +718,8 @@ details summary {
     transition: none;
   }
 }
+
+select.narrow {
+  width: auto;
+  min-width: 18rem;
+}

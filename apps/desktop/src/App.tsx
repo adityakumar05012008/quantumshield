@@ -184,12 +184,23 @@ function Main({
       else stop = f;
     });
     void reloadAll();
+    // Working in the window keeps it from locking itself (reported at most every 15 seconds).
+    let lastUse = 0;
+    const used = () => {
+      const t = Date.now();
+      if (t - lastUse < 15_000) return;
+      lastUse = t;
+      api.noteActivity().catch(() => {});
+    };
+    const kinds = ["pointerdown", "pointermove", "keydown", "wheel"] as const;
+    for (const k of kinds) window.addEventListener(k, used, { passive: true });
     // Online status also changes by timeout; refresh it now and then.
     const t = setInterval(() => api.peers().then(setPeers, () => {}), 5000);
     return () => {
       cancelled = true;
       stop?.();
       clearInterval(t);
+      for (const k of kinds) window.removeEventListener(k, used);
     };
   }, [notify, reloadAll]);
 

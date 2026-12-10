@@ -68,6 +68,8 @@ Creating the keys takes a few seconds. After that, the app asks for the passphra
 
 **On macOS, closing the window does not quit.** While the app is unlocked, closing its window leaves it running behind a shield icon in the menu bar, so your devices can still reach this one. The icon's menu shows how many devices are connected and how many offers or pairing requests wait for you; that number also appears next to the icon. An incoming offer or pairing request brings the window back. The menu has **Open QuantumShield**, **Lock** and **Quit QuantumShield**, and clicking the Dock icon also reopens the window. When the app is locked, closing the window quits it. On Windows and Linux, closing the window quits the app.
 
+**The app locks itself after 30 minutes without use.** Use means working in its window; a transfer that is running holds the lock off, and time the computer spends asleep counts. Choose another time, or **Never**, under **This device → Lock automatically**. While the app is locked your devices cannot reach this one and offers cannot arrive, so if you rely on receiving files while you are away, choose a longer time. Each automatic lock is recorded in the security log.
+
 ## 3. Pair two devices
 
 Both devices need QuantumShield and must be on the same network.
@@ -142,5 +144,5 @@ A's window closes after one device pairs, after 10 minutes, or after 3 attempts 
 ## 8. Good practice
 
 * Compare fingerprints every time you pair. It is the step that stops an attacker who can intercept the connection.
-* Keep the passphrase strong and unique. Lock the app (This device → Lock, or Lock in the menu-bar icon's menu) or quit it when you step away. On macOS, closing the window is not enough: the app keeps running with its keys unlocked. Locking stops the service, closes connections and releases the unlocked keys; the passphrase is needed again.
+* Keep the passphrase strong and unique. Lock the app (This device → Lock, or Lock in the menu-bar icon's menu) or quit it when you step away. On macOS, closing the window is not enough: the app keeps running with its keys unlocked until it locks itself (30 minutes without use by default). Locking stops the service, closes connections and releases the unlocked keys; the passphrase is needed again.
 * Keep your operating system updated. QuantumShield cannot protect files from malware on the computer itself.

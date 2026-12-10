@@ -115,7 +115,7 @@ export type CoreEvent =
   | ({ type: "transfer" } & TransferInfo)
   | ({ type: "log" } & LogEntry)
   | { type: "resync" }
-  /** Locked from the menu bar: show the unlock screen. */
+  /** Locked from the menu bar or after a time without use: show the unlock screen. */
   | { type: "locked" };
 
 export type PairingRequest = Extract<CoreEvent, { type: "pairing_confirm" }>;
@@ -126,6 +126,9 @@ export const api = {
   create: (name: string, passphrase: string, high: boolean) => invoke<MeInfo>("create", { name, passphrase, high }),
   unlock: (passphrase: string) => invoke<MeInfo>("unlock", { passphrase }),
   lock: () => invoke<void>("lock"),
+  autoLock: () => invoke<number>("auto_lock"),
+  setAutoLock: (minutes: number) => invoke<void>("set_auto_lock", { minutes }),
+  noteActivity: () => invoke<void>("note_activity"),
   me: () => invoke<MeInfo>("me"),
   peers: () => invoke<PeerInfo[]>("peers"),
   transfers: () => invoke<TransferInfo[]>("transfers"),

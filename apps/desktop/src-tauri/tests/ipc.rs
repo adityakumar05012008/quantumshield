@@ -3,7 +3,7 @@
 //! JavaScript side sends them (camelCase), and a real `qs-core` service behind them.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code
 
-use quantumshield_desktop_lib::{Dirs, app_builder, context};
+use quantumshield_desktop_lib::{Dirs, app_builder, context, lock_if_idle};
 use serde_json::{Value, json};
 use tauri::ipc::{CallbackFn, InvokeBody};
 use tauri::test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder};
@@ -77,13 +77,39 @@ fn commands_work_through_the_capability_and_refuse_other_windows() {
     assert_eq!((s["exists"].as_bool(), s["unlocked"].as_bool()), (Some(true), Some(false)));
     let wrong = call(&main, "unlock", json!({ "passphrase": "not the passphrase at all" }));
     assert!(wrong.unwrap_err().as_str().unwrap().contains("Wrong passphrase"));
+    // The auto-lock setting can only be changed while unlocked.
+    assert!(call(&main, "set_auto_lock", json!({ "minutes": 5 })).is_err());
     let again = call(&main, "unlock", json!({ "passphrase": PASS })).unwrap();
     assert_eq!(again["device_id"], me["device_id"]);
+
+    // Locking after a time without use: default 30 minutes, one of the offered choices only.
+    assert_eq!(call(&main, "auto_lock", json!({})).unwrap(), 30);
+    assert!(call(&main, "set_auto_lock", json!({ "minutes": 7 })).is_err());
+    call(&main, "set_auto_lock", json!({ "minutes": 5 })).unwrap();
+    assert_eq!(call(&main, "auto_lock", json!({})).unwrap(), 5);
+    call(&main, "note_activity", json!({})).unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let h = app.handle().clone();
+    assert!(!tauri::async_runtime::block_on(lock_if_idle(&h, now + 4 * 60_000)), "not yet");
+    assert!(tauri::async_runtime::block_on(lock_if_idle(&h, now + 6 * 60_000)), "locks after 5 minutes");
+    assert_eq!(call(&main, "status", json!({})).unwrap()["unlocked"], false);
+    call(&main, "unlock", json!({ "passphrase": PASS })).unwrap();
+    let kept = call(&main, "log", json!({})).unwrap();
+    assert!(
+        kept.as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["message"].as_str().unwrap().contains("Locked automatically after 5")),
+        "the automatic lock is in the security log: {kept}"
+    );
+    // Locked: nothing to lock; "never" never locks.
+    call(&main, "set_auto_lock", json!({ "minutes": 0 })).unwrap();
+    assert!(!tauri::async_runtime::block_on(lock_if_idle(&h, u64::MAX)));
 
     // The capability names the "main" window only: another window gets nothing.
     let other = WebviewWindowBuilder::new(&app, "other", Default::default()).build().unwrap();
     for cmd in
-        ["status", "me", "invite", "unlock", "clear_history", "rename_peer", "open_manual_pairing", "pair_with_address"]
+        ["status", "me", "invite", "unlock", "clear_history", "rename_peer", "pair_with_address", "set_auto_lock"]
     {
         let r = call(&other, cmd, json!({ "passphrase": PASS }));
         assert!(r.is_err(), "{cmd} must be refused for a window without the capability");

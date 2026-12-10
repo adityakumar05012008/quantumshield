@@ -1213,6 +1213,11 @@ impl Core {
         lock(&self.inner.log).iter().cloned().collect()
     }
 
+    /// Records a security event from the app around the service (kept in the security log).
+    pub fn security_event(&self, message: impl Into<String>) {
+        self.inner.log("security", message);
+    }
+
     /// Revokes a paired device: permanent; it can only come back by pairing a new identity.
     ///
     /// # Errors
