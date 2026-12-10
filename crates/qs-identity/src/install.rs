@@ -23,7 +23,9 @@
 
 use crate::{
     IdentityError,
-    files::{KwkHeader, Paths, WrappedFile, create_private_dir, read_bounded, wrapped_aad, write_private},
+    files::{
+        KwkHeader, Paths, WrappedFile, create_private_dir, make_dir_private, read_bounded, wrapped_aad, write_private,
+    },
     kwk::{KWK_LEN, KdfParams, SALT_LEN, SecretStore, kwk_from_passphrase, passphrase_is_strong},
     seclog::{LogKeys, OpenedLog, SecurityLog},
     trust::TrustStore,
@@ -298,6 +300,8 @@ impl Install {
         if !paths.header.exists() {
             return Err(IdentityError::NotInitialised);
         }
+        // Folders made by earlier builds could be listed by other accounts (QS-VR-020).
+        make_dir_private(dir);
         let header_bytes = read_bounded(&paths.header)?;
         let header = KwkHeader::from_bytes(&header_bytes)?;
         let kwk: Zeroizing<[u8; KWK_LEN]> = match (&header, unlock) {
@@ -673,6 +677,27 @@ mod tests {
     /// Canary check: after creating, using and reopening an installation, no file in it holds
     /// the passphrase, the key-wrapping key, the identity seed or the DSK in the clear, and a
     /// wrong passphrase is not echoed in the error.
+    /// QS-VR-020: the identity folder is owner-only, also when something created it beforehand
+    /// with the default permissions, and an existing readable one is tightened at unlock.
+    #[cfg(unix)]
+    #[test]
+    fn the_identity_folder_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let d = TempDir::new("perm");
+        std::fs::create_dir_all(&d.0).unwrap();
+        std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+        drop(Install::create(&d.0, pass_source(), SigAlg::MlDsa65, fields("Mac")).unwrap());
+        assert_eq!(mode(&d.0), 0o700, "created");
+        for f in std::fs::read_dir(&d.0).unwrap() {
+            let p = f.unwrap().path();
+            assert_eq!(mode(&p) & 0o077, 0, "{} is owner-only", p.display());
+        }
+        std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+        drop(Install::unlock(&d.0, Unlock::Passphrase(PASS)).unwrap());
+        assert_eq!(mode(&d.0), 0o700, "tightened at unlock");
+    }
+
     #[test]
     fn no_secret_is_stored_in_the_clear() {
         let d = TempDir::new("canary");

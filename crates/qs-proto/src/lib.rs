@@ -16,6 +16,7 @@ pub mod record;
 pub mod schedule;
 pub mod session;
 pub mod suite;
+pub mod text;
 
 pub use error::{ErrorCode, ProtocolError, Reason};
 pub use handshake::{Initiator, InitiatorConfig, Responder, ResponderConfig, Status, Target};

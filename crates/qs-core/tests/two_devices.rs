@@ -841,3 +841,68 @@ async fn offers_say_which_files_can_run_code() {
     a.shutdown().await;
     b.shutdown().await;
 }
+
+/// A device name with a text-direction character could make one device look like another on the
+/// pairing screen (qs_proto::text). It is refused before anything is created.
+#[tokio::test]
+async fn a_device_name_with_a_text_direction_character_is_refused() {
+    let base = Dir::new("bidi-name");
+    let c = cfg(&base.0, "a");
+    let data = c.data_dir.clone();
+    let err = Core::create(c, "Office\u{202E}CP", Zeroizing::new(PASS.to_owned()), false).await.err().expect("refused");
+    assert!(err.0.contains("text-direction"), "{}", err.0);
+    assert!(!Core::exists(&data), "nothing was created");
+}
+
+/// A device whose name holds a text-direction character (made by an older build, or by other
+/// software) can still pair, but the other side shows the character as U+FFFD everywhere: on the
+/// pairing screen, in the device list and after a restart. New labels with one are refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_name_with_a_text_direction_character_is_shown_neutralised() {
+    use qs_crypto::sig::SigAlg;
+    use qs_identity::{Install, KdfParams, KwkSource};
+    use qs_proto::{IdentityFields, Platform, Suite};
+
+    let base = Dir::new("bidi-peer");
+    let tricky = "Office\u{202E}CP";
+    let fields = IdentityFields {
+        created_at: 1_765_000_000,
+        display_name: tricky.to_owned(),
+        platform: Platform::Linux,
+        profile_suite: Suite::Standard,
+        supported_suites: Suite::ALL.to_vec(),
+        doc_serial: 1,
+    };
+    let cb = cfg(&base.0, "b");
+    drop(
+        Install::create(
+            &cb.data_dir,
+            KwkSource::Passphrase { passphrase: PASS, params: KdfParams::FLOOR },
+            SigAlg::MlDsa65,
+            fields,
+        )
+        .unwrap(),
+    );
+    let b = Core::unlock(cb, Zeroizing::new(PASS.to_owned())).await.unwrap();
+    assert_eq!(b.me().name, "Office\u{FFFD}CP", "its own name, as its own screen shows it");
+
+    let a = device(&base.0, "a", "Laptop").await;
+    let mut ea = a.subscribe();
+    pair(&a, &b).await;
+    let shown = wait_for(&mut ea, "confirm on A", |e| match e {
+        CoreEvent::PairingConfirm { peer_name, .. } => Some(peer_name.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(shown, "Office\u{FFFD}CP");
+    let p = a.peers().into_iter().next().unwrap();
+    assert_eq!((p.name.as_str(), p.own_name.as_str()), ("Office\u{FFFD}CP", "Office\u{FFFD}CP"));
+    assert!(a.rename_peer(&p.device_id, "Mac\u{2067}x").is_err(), "new labels refuse them");
+    a.shutdown().await;
+    b.shutdown().await;
+
+    // After a restart, the name comes from the trust store and is still neutralised.
+    let a = Core::unlock(cfg(&base.0, "a"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    assert_eq!(a.peers()[0].name, "Office\u{FFFD}CP");
+    a.shutdown().await;
+}

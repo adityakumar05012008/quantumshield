@@ -2,7 +2,9 @@
 # download on the run's page for 14 days (Actions → "windows installer" → the run → Artifacts).
 # In a public repository, anyone signed in to GitHub can download a run's artifacts.
 # Pushing a tag starting with "v" also publishes them as a GitHub pre-release (public, no sign-in
-# needed), marked as an unsigned, unaudited development build. Only that last job can write.
+# needed), marked as an unsigned, unaudited development build. Only that last job can write; it
+# also records a signed build-provenance attestation for each installer, so anyone can check that
+# a download was built by this workflow from this repository (`gh attestation verify`).
 # Actions are pinned to full commit SHAs, as in ci.yml (scripts/check-policy.sh enforces it).
 name: windows installer
 
@@ -78,12 +80,21 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: write # create the release
+      id-token: write # sign the attestation (Sigstore, through GitHub's OIDC token)
+      attestations: write # store the attestation with the repository
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: QuantumShield-windows-x64
           path: installers
+      # SLSA build provenance for each installer: which repository, workflow, commit and run made it.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            installers/*.exe
+            installers/*.msi
+          create-storage-record: false # only for organisation-owned repositories
       - name: Create the GitHub pre-release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -101,6 +112,7 @@ jobs:
           The `.msi` is the same app as a Windows Installer package, for those who prefer it.
 
           **Optional check:** in PowerShell, `Get-FileHash` on the installer must give the value listed for it in `SHA256SUMS.txt` (upper and lower case do not matter).
+          With the GitHub CLI, `gh attestation verify <installer> --repo ${{ github.repository }}` also checks that this repository's workflow built it. Neither check makes the build audited or signed by a publisher.
 
           On Windows, closing the window quits the app: other devices can reach this one only while it is open. See `docs/known-limitations.md` and `SECURITY.md`.
           NOTES

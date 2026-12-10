@@ -12,10 +12,12 @@ mod history;
 mod pairing;
 mod pending;
 mod presence;
+mod process;
 mod service;
 mod session;
 
 pub use addr::local_ipv4s;
+pub use process::disable_core_dumps;
 pub use qs_net::invite::InviteAddress;
 pub use service::Core;
 

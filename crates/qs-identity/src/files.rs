@@ -139,14 +139,34 @@ impl Paths {
     }
 }
 
-/// Creates the directory, readable only by the owner on Unix.
+/// Creates the directory, readable only by the owner on Unix, and makes an existing one private
+/// too (another program, or an older version, may have created it with the default permissions).
 pub(crate) fn create_private_dir(dir: &Path) -> Result<(), IdentityError> {
     let mut b = fs::DirBuilder::new();
     b.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
     b.create(dir)?;
+    make_dir_private(dir);
     Ok(())
+}
+
+/// Sets the directory to owner-only (0700) on Unix. Best effort: the files inside are owner-only
+/// already, so a folder on a disk without Unix permissions still works; it only lists names.
+/// On Windows the folder inherits the per-user profile directory's ACL.
+pub(crate) fn make_dir_private(dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(m) = fs::metadata(dir)
+            && m.is_dir()
+            && m.permissions().mode() & 0o077 != 0
+        {
+            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 /// Writes `bytes` to `path` atomically (temporary file, fsync, rename), readable only by the

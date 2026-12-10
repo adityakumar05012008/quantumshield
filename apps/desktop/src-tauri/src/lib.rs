@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 
 mod autolock;
 mod background;
+mod navigation;
 
 #[doc(hidden)]
 pub use autolock::lock_if_idle;
@@ -345,7 +346,8 @@ fn dev_data_dir() -> Option<PathBuf> {
 /// The app without its window system: plugins, state and commands. `dirs` overrides the
 /// platform folders (tests).
 pub fn app_builder<R: Runtime>(builder: Builder<R>, dirs: Option<Dirs>) -> Builder<R> {
-    let builder = builder.plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_opener::init());
+    let builder =
+        builder.plugin(navigation::guard()).plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_opener::init());
     let builder = match dirs {
         Some(d) => builder.manage(AppState::new(d)),
         None => builder.setup(|app| {
@@ -420,6 +422,10 @@ fn shutdown<R: Runtime>(handle: &AppHandle<R>) {
 /// If the window system cannot start (nothing useful can be done then).
 #[allow(clippy::expect_used)]
 pub fn run() {
+    // Unlocked keys must not end up in a core file (QS-VR-009).
+    if let Err(e) = qs_core::disable_core_dumps() {
+        eprintln!("QuantumShield: {e}; a crash could write memory to disk.");
+    }
     // Refuse to run on a machine where the primitives give wrong answers.
     if qs_crypto::selftest::run().is_err() {
         eprintln!("QuantumShield: cryptographic self-test failed; refusing to run.");

@@ -302,7 +302,9 @@ impl TrustStore {
             return Err(IdentityError::UnknownPeer);
         }
         let label = label.map(str::trim).filter(|l| !l.is_empty());
-        if label.is_some_and(|l| !valid_label(l)) {
+        // Text-direction characters are refused for new labels only: a stored one still loads, and
+        // is shown neutralised (qs_proto::text).
+        if label.is_some_and(|l| !valid_label(l) || qs_proto::text::has_bidi_control(l)) {
             return Err(IdentityError::InvalidLabel);
         }
         self.labels.retain(|(id, _)| id != device_id);
@@ -549,6 +551,21 @@ pub(crate) mod tests {
         for n in 0..bytes.len() {
             assert!(TrustStore::decode(&bytes[..n]).is_err());
         }
+    }
+
+    #[test]
+    fn new_labels_refuse_text_direction_characters_but_stored_ones_still_load() {
+        let mut s = TrustStore::default();
+        s.add(record("MacBook")).unwrap();
+        let a = *s.records()[0].device_id();
+        assert!(matches!(s.set_label(&a, Some("Office\u{202E}PC")), Err(IdentityError::InvalidLabel)));
+        assert!(matches!(s.set_label(&a, Some("\u{2067}Mac\u{2069}")), Err(IdentityError::InvalidLabel)));
+        assert_eq!(s.label(&a), None);
+        // A label stored before this rule existed keeps loading: refusing it would lock the
+        // owner out of the whole trust store. The interface shows it neutralised.
+        s.labels.push((a, "Old\u{202E}name".to_owned()));
+        let back = TrustStore::decode(&s.encode().unwrap()).unwrap();
+        assert_eq!(back.label(&a), Some("Old\u{202E}name"));
     }
 
     #[test]

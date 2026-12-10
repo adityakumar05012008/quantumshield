@@ -822,6 +822,7 @@ dependencies = [
  "qs-transfer",
  "qs-wire",
  "quinn",
+ "rustix",
  "serde",
  "tokio",
  "zeroize",

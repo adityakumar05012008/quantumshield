@@ -21,6 +21,10 @@ if-addrs = "0.13"
 # Free space on the destination volume (safe wrapper over statvfs / GetDiskFreeSpaceExW).
 fs4 = { version = "1", default-features = false, features = ["sync"] }
 
+# Core dumps off at start-up (setrlimit, PR_SET_DUMPABLE) through safe wrappers: QS-VR-009.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 

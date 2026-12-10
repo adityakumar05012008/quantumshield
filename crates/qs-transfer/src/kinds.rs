@@ -114,8 +114,9 @@ const RUNNABLE: &[&str] = &[
 
 /// Characters that change how a name is displayed without being visible (right-to-left
 /// overrides and the like), used to make "invoice\u{202E}fdp.exe" look like "invoiceexe.pdf".
+/// Received paths refuse them already (`path`); this covers names checked before that.
 fn hides_order(c: char) -> bool {
-    matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+    qs_proto::text::is_bidi_control(c)
 }
 
 fn flagged(part: &str) -> bool {
@@ -150,7 +151,7 @@ pub fn may_run_code(rel_path: &str) -> bool {
 /// The name as it should be shown: order-changing characters made visible.
 #[must_use]
 pub fn visible(rel_path: &str) -> String {
-    rel_path.chars().map(|c| if hides_order(c) { '\u{FFFD}' } else { c }).collect()
+    qs_proto::text::neutralize_bidi(rel_path).into_owned()
 }
 
 #[cfg(test)]

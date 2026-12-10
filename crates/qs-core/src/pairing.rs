@@ -315,7 +315,7 @@ async fn decide(
     lock(&inner.pairings).insert(pairing_id, tx);
     inner.emit(CoreEvent::PairingConfirm {
         pairing_id,
-        peer_name: peer.display_name().to_owned(),
+        peer_name: crate::service::shown(peer.display_name()),
         platform: crate::service::platform_name(peer.platform()).to_owned(),
         fingerprint: fingerprint_display(&peer.fingerprint()),
         device_id: hex(peer.device_id()),
@@ -360,7 +360,7 @@ async fn decide(
     let _ = streams.ctl_send.finish();
     let _ = streams.bulk_send.finish();
     let _ = tokio::time::timeout(Duration::from_secs(2), streams.ctl_send.stopped()).await;
-    let name = peer.display_name().to_owned();
+    let name = crate::service::shown(peer.display_name());
     match outcome? {
         PairingStatus::Approved => {
             let o = p.outcome().ok_or("pairing incomplete")?;

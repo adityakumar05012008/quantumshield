@@ -85,7 +85,7 @@ pub(crate) struct PeerSlot {
 impl PeerSlot {
     fn new(cfg: &Config, me: DeviceId, peer: qs_proto::IdentityDocument) -> Self {
         let _ = cfg;
-        let name = peer.display_name().to_owned();
+        let name = shown(peer.display_name());
         Self {
             name,
             shared: Arc::new(PeerShared {
@@ -543,11 +543,17 @@ fn identity_error(e: &IdentityError) -> CoreError {
         IdentityError::AlreadyInitialised => "This folder already holds a QuantumShield identity.".to_owned(),
         IdentityError::NotInitialised => "No QuantumShield identity here yet.".to_owned(),
         IdentityError::InvalidLabel => format!(
-            "Use at most {} bytes for a device name (fewer characters for accented or non-Latin text), without control characters.",
+            "Use at most {} bytes for a device name (fewer characters for accented or non-Latin text), without control or text-direction characters.",
             qs_identity::MAX_LABEL
         ),
         other => other.to_string(),
     })
+}
+
+/// A device name as the interface and the logs show it: text-direction characters, which could
+/// make one name look like another, appear as U+FFFD (qs_proto::text).
+pub(crate) fn shown(name: &str) -> String {
+    qs_proto::text::neutralize_bidi(name).into_owned()
 }
 
 /// A running device.
@@ -573,6 +579,9 @@ impl Core {
         if name.is_empty() || name.chars().count() > 64 {
             return Err(CoreError::new("Choose a device name of 1 to 64 characters."));
         }
+        if qs_proto::text::has_bidi_control(&name) {
+            return Err(CoreError::new("Choose a device name without text-direction characters."));
+        }
         qs_crypto::selftest::run().map_err(|_| CoreError::new("Cryptographic self-test failed; refusing to run."))?;
         let (alg, profile) = if high { (SigAlg::MlDsa87, Suite::High) } else { (SigAlg::MlDsa65, Suite::Standard) };
         let params = if cfg.low_memory_kdf { KdfParams::FLOOR } else { KdfParams::DEFAULT };
@@ -586,8 +595,7 @@ impl Core {
         };
         let dir = cfg.data_dir.clone();
         let install = tokio::task::spawn_blocking(move || {
-            std::fs::create_dir_all(&dir)
-                .map_err(|e| CoreError::new(format!("Cannot create {}: {e}", dir.display())))?;
+            // Install::create makes the folder itself, owner-only (QS-VR-020).
             Install::create(&dir, KwkSource::Passphrase { passphrase: &passphrase, params }, alg, fields)
                 .map_err(|e| identity_error(&e))
         })
@@ -627,7 +635,7 @@ impl Core {
             if !install.trust().is_revoked(r.device_id(), r.peer().sig_pk()) {
                 let mut slot = PeerSlot::new(&cfg, me, r.peer().clone());
                 if let Some(l) = install.trust().label(r.device_id()) {
-                    l.clone_into(&mut slot.name);
+                    slot.name = shown(l);
                 }
                 peers.insert(*r.device_id(), slot);
             }
@@ -808,7 +816,7 @@ impl Core {
         let doc = self.inner.identity.doc();
         MeInfo {
             device_id: hex(doc.device_id()),
-            name: doc.display_name().to_owned(),
+            name: shown(doc.display_name()),
             fingerprint: fingerprint_display(&doc.fingerprint()),
             profile: suite_name(doc.profile_suite()).to_owned(),
             signature: match doc.sig_alg() {
@@ -855,8 +863,8 @@ impl Core {
             .iter()
             .filter_map(|r| {
                 let slot = peers.get(r.device_id())?;
-                let label = install.trust().label(r.device_id()).map(str::to_owned);
-                let own_name = r.peer().display_name().to_owned();
+                let label = install.trust().label(r.device_id()).map(shown);
+                let own_name = shown(r.peer().display_name());
                 Some(PeerInfo {
                     device_id: hex(r.device_id()),
                     name: label.clone().unwrap_or_else(|| own_name.clone()),
@@ -1277,10 +1285,7 @@ impl Core {
             install.trust_mut().set_label(&id, Some(label)).map_err(|e| identity_error(&e))?;
             install.save_trust().map_err(|e| CoreError::new(e.to_string()))?;
             let t = install.trust();
-            t.label(&id)
-                .map(str::to_owned)
-                .or_else(|| t.get(&id).map(|r| r.peer().display_name().to_owned()))
-                .unwrap_or_default()
+            t.label(&id).map(shown).or_else(|| t.get(&id).map(|r| shown(r.peer().display_name()))).unwrap_or_default()
         };
         if let Some(s) = lock(&self.inner.peers).get_mut(&id) {
             s.name.clone_from(&shown);

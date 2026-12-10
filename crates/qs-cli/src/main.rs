@@ -19,6 +19,7 @@ use qs_crypto::sig::SigAlg;
 use qs_identity::{Install, RevocationReason, Unlock, hex};
 use qs_proto::Suite;
 use qs_proto::identity::fingerprint_display;
+use qs_proto::text::neutralize_bidi;
 use tokio::io::AsyncBufReadExt;
 use tokio::sync::{broadcast, mpsc};
 use zeroize::Zeroizing;
@@ -193,7 +194,7 @@ fn cmd_show(args: &Args) -> Result<(), String> {
     let install = args.unlock_files()?;
     let doc = install.identity().doc();
     println!("device id:   {}", hex(doc.device_id()));
-    println!("name:        {}", doc.display_name());
+    println!("name:        {}", neutralize_bidi(doc.display_name()));
     println!("fingerprint: {}", fingerprint_display(&doc.fingerprint()));
     println!("signature:   {}", if doc.sig_alg() == SigAlg::MlDsa87 { "ML-DSA-87" } else { "ML-DSA-65" });
     println!("profile:     {}", if doc.profile_suite() == Suite::High { "High" } else { "Standard" });
@@ -207,8 +208,9 @@ fn cmd_peers(args: &Args) -> Result<(), String> {
         println!("no paired devices");
     }
     for r in trust.records() {
-        let own = r.peer().display_name();
-        match trust.label(r.device_id()) {
+        // Text-direction characters would reorder the line in the terminal (qs_proto::text).
+        let own = neutralize_bidi(r.peer().display_name());
+        match trust.label(r.device_id()).map(neutralize_bidi) {
             Some(l) => println!("{}  \"{l}\" (calls itself \"{own}\")  paired {}", hex(r.device_id()), r.paired_at()),
             None => println!("{}  \"{own}\"  paired {}", hex(r.device_id()), r.paired_at()),
         }
@@ -227,7 +229,7 @@ fn cmd_rename(args: &Args) -> Result<(), String> {
     let id = *install.trust().find_by_hex_prefix(prefix).map_err(|e| e.to_string())?.device_id();
     install.trust_mut().set_label(&id, Some(&name)).map_err(|e| e.to_string())?;
     install.save_trust().map_err(|e| e.to_string())?;
-    match install.trust().label(&id) {
+    match install.trust().label(&id).map(neutralize_bidi) {
         Some(l) => println!("{} is now called \"{l}\" on this device", hex(&id)),
         None => println!("{} uses the name it gave itself again", hex(&id)),
     }
@@ -678,6 +680,10 @@ fn run() -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    // An unlocked identity must not end up in a core file (QS-VR-009).
+    if let Err(e) = qs_core::disable_core_dumps() {
+        eprintln!("qs: warning: {e}; a crash could write memory to disk");
+    }
     let code = match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

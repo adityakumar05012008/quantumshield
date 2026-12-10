@@ -59,6 +59,10 @@ fn validate_component(c: &str) -> Result<(), &'static str> {
     if c.chars().any(|ch| ch.is_control() || FORBIDDEN.contains(&ch)) {
         return Err("forbidden character in path");
     }
+    // A right-to-left override can make `x.exe` display as `exe.x` (qs_proto::text).
+    if qs_proto::text::has_bidi_control(c) {
+        return Err("text-direction character in path");
+    }
     if c.ends_with('.') || c.ends_with(' ') {
         return Err("path component ends in '.' or space");
     }
@@ -169,6 +173,19 @@ mod tests {
         assert!(validate_rel_path(&"a".repeat(256)).is_err());
         assert!(validate_rel_path(&["a"; 65].join("/")).is_err());
         assert!(validate_rel_path(&format!("{}/x", "b".repeat(255))).is_ok());
+    }
+
+    #[test]
+    fn rejects_text_direction_characters() {
+        // U+202E makes this `.exe` display as "invoiceexe.pdf".
+        assert_eq!(validate_rel_path("invoice\u{202E}fdp.exe"), Err("text-direction character in path"));
+        assert!(validate_rel_path("docs/\u{2067}a\u{2069}/b.txt").is_err());
+        for &c in qs_proto::text::BIDI_CONTROLS {
+            assert!(validate_rel_path(&format!("a{c}b.txt")).is_err(), "U+{:04X}", c as u32);
+        }
+        // Right-to-left scripts are still fine.
+        assert!(validate_rel_path("تقارير/تقرير.pdf").is_ok());
+        assert!(validate_rel_path("מסמכים/דוח.pdf").is_ok());
     }
 
     #[test]
