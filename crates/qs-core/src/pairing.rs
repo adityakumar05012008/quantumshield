@@ -132,10 +132,34 @@ fn report(inner: &Inner, conn: &Connection, pairing_id: u64, result: Result<bool
         Ok(true) => {}
         Ok(false) => {}
         Err(e) => {
+            let e = match ended_by(conn) {
+                Some(why) => format!("{e} ({why})"),
+                None => e,
+            };
             conn.close(close_code::QSH_FAILED.into(), b"");
             finished(inner, pairing_id, false, format!("Pairing failed: {e}"));
         }
     }
+}
+
+/// How the connection ended, when the other device or the network ended it.
+fn ended_by(conn: &Connection) -> Option<String> {
+    use quinn::ConnectionError as E;
+    Some(match conn.close_reason()? {
+        E::ApplicationClosed(a) => {
+            let code = a.error_code.into_inner();
+            match u32::try_from(code) {
+                Ok(close_code::NORMAL) => "the other device closed the connection normally".to_owned(),
+                Ok(close_code::QSH_FAILED) => "the other device stopped: its security check failed".to_owned(),
+                Ok(close_code::NOT_ACCEPTING) => "the other device is not accepting pairing now".to_owned(),
+                _ => format!("the other device closed the connection with code {code:#x}"),
+            }
+        }
+        E::TimedOut => "the connection timed out".to_owned(),
+        E::Reset => "the other device reset the connection".to_owned(),
+        E::LocallyClosed => return None,
+        other => other.to_string(),
+    })
 }
 
 async fn write(streams: &mut Streams, p: &mut Pairing) -> Result<(), String> {

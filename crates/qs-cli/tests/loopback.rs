@@ -92,6 +92,20 @@ impl Running {
         self.collect(status.success())
     }
 
+    /// Like [`Running::finish`], but kills the process if it is still running after `limit`.
+    fn finish_within(mut self, limit: Duration) -> (bool, String) {
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return self.collect(status.success());
+            }
+            if start.elapsed() > limit {
+                return (false, self.kill());
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     fn kill(mut self) -> String {
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -117,9 +131,13 @@ fn init(dir: &Path, pass: &str, name: &str) -> String {
 fn pair(inviter_dir: &Path, inviter_pass: &str, joiner_dir: &Path, joiner_pass: &str) -> (String, String) {
     let mut inviter = Running::spawn(qs(inviter_dir, inviter_pass, &["invite", "--yes"]));
     let invite = inviter.wait_line("QS1INV:");
-    let join = run_ok(joiner_dir, joiner_pass, &["join", "--invite", &invite, "--yes"]);
-    let (ok, out) = inviter.finish();
-    assert!(ok, "inviter failed:\n{out}");
+    let join: Output = qs(joiner_dir, joiner_pass, &["join", "--invite", &invite, "--yes"]).output().unwrap();
+    let joined = join.status.success();
+    let join =
+        format!("{}\n--- stderr ---\n{}", String::from_utf8_lossy(&join.stdout), String::from_utf8_lossy(&join.stderr));
+    // Both sides' output on failure: the joiner alone cannot tell why the inviter ended.
+    let (ok, out) = inviter.finish_within(Duration::from_secs(20));
+    assert!(joined && ok, "pairing failed\n=== joiner ===\n{join}\n=== inviter ===\n{out}");
     (invite, format!("{join}\n=== inviter ===\n{out}"))
 }
 
