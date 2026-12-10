@@ -368,6 +368,14 @@ impl Engine {
             s.accepted = false;
             s.open = None;
         }
+        // Partly received files are closed too, and reopened when data arrives again: no file
+        // stays open while the peer is away (on Windows an open file would keep the user from
+        // moving or deleting the folder it is in).
+        for r in self.receiving.values_mut() {
+            for e in &mut r.entries {
+                e.file = None;
+            }
+        }
     }
 
     /// Starts sending `roots` (files or folders) to the peer: pre-pass, sign, offer.

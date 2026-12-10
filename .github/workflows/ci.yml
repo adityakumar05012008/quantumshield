@@ -53,7 +53,8 @@ jobs:
         uses: ilammy/setup-nasm@72793074d3c8cdda771dba85f6deafe00623038b # v1.5.2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --workspace --all-targets
-      - run: cargo test --workspace
+      # Every test binary runs even after one fails, so a run shows all failures at once.
+      - run: cargo test --workspace --no-fail-fast
       - name: Short fuzz (stable mutation runner)
         run: cargo test --release -p qs-fuzz --test stable_runner
         env:

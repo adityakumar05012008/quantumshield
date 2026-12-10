@@ -115,7 +115,11 @@ Per-lemma results are in [`formal/README.md`](../../formal/README.md). The model
 | Tests (Linux) | **Failed:** `one_send_to_two_devices_makes_independent_transfers` timed out waiting for a confirmation |
 | Tests (Windows) | **Failed:** `a_moved_source_or_a_missing_folder_drops_the_transfer_on_restart`: renaming the destination folder gave "Access is denied" |
 
-The failures are recorded as QS-VR-018. Neither test was changed by this work. The CI changes in this record (the `sbom` job, the desktop `cargo deny`, the pins) have not run on GitHub yet: nothing was pushed.
+The failures are recorded as QS-VR-018. Both causes were found and fixed after this record was first written:
+- **Linux:** a race in the app's invitation bookkeeping, reproduced locally.
+- **Windows:** a test that renamed a folder holding an open file. The receiver now also closes its files when a session ends.
+
+None of the CI changes has run on GitHub yet, because nothing was pushed. That covers these fixes, the `sbom` job, the desktop `cargo deny` and the pins.
 
 ## 8. Not covered
 

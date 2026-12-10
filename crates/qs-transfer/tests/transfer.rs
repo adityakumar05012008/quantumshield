@@ -213,6 +213,14 @@ impl World {
     /// Both devices quit and start again: each engine is saved, a fresh one restores it, and a
     /// new session starts.
     fn restart(&mut self) -> (RestoreReport, RestoreReport) {
+        self.restart_with(|_| {})
+    }
+
+    /// As [`World::restart`], running `while_quit` on the test folder after both engines are
+    /// gone and before the new ones start, as for a change made while the app is not running.
+    /// The old engines' files are closed by then, which Windows needs before a folder holding
+    /// them can be renamed.
+    fn restart_with(&mut self, while_quit: impl FnOnce(&Path)) -> (RestoreReport, RestoreReport) {
         self.a.engine.session_ended();
         self.b.engine.session_ended();
         let (sa, sb) = (self.a.engine.save(), self.b.engine.save());
@@ -221,8 +229,10 @@ impl World {
             c.chunk_size = CS;
             Engine::new(c, peer.doc().clone())
         };
+        // Replacing the engines drops the old ones, closing every file they held.
         self.a.engine = fresh(&self.a.id, &self.b.id);
         self.b.engine = fresh(&self.b.id, &self.a.id);
+        while_quit(&self.dir);
         let ra = self.a.engine.restore(&sa, qs_transfer::now_ms()).unwrap();
         let rb = self.b.engine.restore(&sb, qs_transfer::now_ms()).unwrap();
         let (s1, s2) = sessions(&self.a.id, &self.b.id);
@@ -487,14 +497,32 @@ fn a_moved_source_or_a_missing_folder_drops_the_transfer_on_restart() {
     assert!(ra.resumed.is_empty());
     assert!(ra.dropped[0].1.contains("v.bin"), "{}", ra.dropped[0].1);
 
+    // The destination folder is moved away while the apps are not running.
     let mut w = World::new("restart-nofolder");
     partly_sent(&mut w, &data, 1);
-    let parked = w.dir.join("parked");
-    fs::rename(w.dst(), &parked).unwrap();
-    let (_, rb) = w.restart();
+    let (_, rb) = w.restart_with(|dir| fs::rename(dir.join("dst"), dir.join("parked")).unwrap());
     assert!(rb.resumed.is_empty());
     assert_eq!(rb.dropped[0].1, "the folder it was saving to is missing");
     assert!(!w.dst().exists(), "the folder is not created again");
+}
+
+/// Losing the session closes the receiver's partly written files; data that arrives later is
+/// written into the same files, and the transfer completes intact.
+#[test]
+fn a_dropped_session_closes_partial_files_and_the_transfer_still_completes() {
+    let mut w = World::new("session-closes-files");
+    let data = pattern(5 * CS as usize, 4);
+    let id = partly_sent(&mut w, &data, 2);
+    w.a.engine.session_ended();
+    w.b.engine.session_ended();
+    // With the files closed, the folder they are in can be renamed, on Windows as well.
+    let moved = w.dir.join("dst-moved");
+    fs::rename(w.dst(), &moved).unwrap();
+    fs::rename(&moved, w.dst()).unwrap();
+    w.reconnect();
+    w.quiet();
+    assert!(w.completed(&id));
+    assert_eq!(fs::read(w.dst().join("v.bin")).unwrap(), data);
 }
 
 #[test]

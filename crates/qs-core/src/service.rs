@@ -123,6 +123,9 @@ impl PeerSlot {
 }
 
 pub(crate) struct InviteState {
+    /// Tells this invitation apart from any created after it: an attempt that ends late
+    /// updates only the invitation it began under (`pairing::end_invite_attempt`).
+    pub id: u64,
     pub slot: InvitationSlot,
     pub busy: bool,
 }
@@ -130,6 +133,8 @@ pub(crate) struct InviteState {
 /// The window for pairing by address (QS-DOC-03 §5.2): open until `until` (Unix seconds), one
 /// attempt at a time, closed by a pairing or by [`MANUAL_MAX_FAILURES`] attempts that fail.
 pub(crate) struct ManualState {
+    /// As [`InviteState::id`], for a window opened after this one.
+    pub id: u64,
     pub until: u64,
     pub busy: bool,
     pub failures: u32,
@@ -906,7 +911,7 @@ impl Core {
         let payload = slot.payload(&addr.to_url());
         let text = payload.to_text().map_err(|_| CoreError::new("Could not encode the invitation."))?;
         let info = InviteInfo { text: text.to_string(), expires_at: u64::from(payload.expires_at) };
-        *lock(&self.inner.invitation) = Some(InviteState { slot, busy: false });
+        *lock(&self.inner.invitation) = Some(InviteState { id: self.inner.next_id(), slot, busy: false });
         self.inner.log("security", "Created an invitation (valid 10 minutes, single use).");
         Ok(info)
     }
@@ -936,7 +941,7 @@ impl Core {
             .map(|a| if a.port() == qs_net::quic::DEFAULT_PORT { a.ip().to_string() } else { a.to_string() })
             .collect();
         let until = now_s() + MANUAL_WINDOW_S;
-        *lock(&self.inner.manual) = Some(ManualState { until, busy: false, failures: 0 });
+        *lock(&self.inner.manual) = Some(ManualState { id: self.inner.next_id(), until, busy: false, failures: 0 });
         self.inner.log("security", "Opened pairing by address for 10 minutes (fingerprint comparison).");
         Ok(ManualPairingInfo { addresses, expires_at: until })
     }

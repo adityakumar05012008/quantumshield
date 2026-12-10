@@ -10,14 +10,14 @@ use qs_identity::{NewTrustRecord, PairingMethod, TrustRecord, hex};
 use qs_net::quic::{Purpose, Streams, channel_binding, close_code, open_streams};
 use qs_proto::identity::fingerprint_display;
 use qs_proto::{
-    Decision, Event, Initiator, InitiatorConfig, InvitationPayload, Limits, Pairing, PairingStatus, Responder,
-    ResponderConfig, Session, Stream, Suite, Target,
+    Decision, Event, Initiator, InitiatorConfig, Invitation, InvitationPayload, Limits, Pairing, PairingStatus,
+    Responder, ResponderConfig, Session, Stream, Suite, Target,
 };
 use quinn::Connection;
 use tokio::sync::oneshot;
 
 use crate::CoreEvent;
-use crate::service::{Inner, lock, now_s};
+use crate::service::{Inner, InviteState, MANUAL_MAX_FAILURES, ManualState, lock, now_s};
 use crate::session::{drive_initiator, drive_responder};
 use qs_net::invite::InviteAddress;
 
@@ -113,21 +113,12 @@ pub(crate) async fn join_manual(inner: Arc<Inner>, addrs: Vec<SocketAddr>, pairi
 /// Manual pairing, the side that opened its window: an incoming `pairing_manual` connection.
 pub(crate) async fn accept_manual(inner: Arc<Inner>, conn: Connection, mut streams: Streams) {
     let from = conn.remote_address();
-    let open = {
-        let mut m = lock(&inner.manual);
-        match m.as_mut() {
-            Some(st) if !st.busy && now_s() < st.until => {
-                st.busy = true;
-                true
-            }
-            _ => false,
-        }
-    };
-    if !open {
+    let window = begin_manual_attempt(&mut lock(&inner.manual), now_s());
+    let Some(window) = window else {
         inner.log("security", format!("Refused a pairing request from {from}: pairing by address is not open."));
         conn.close(close_code::NOT_ACCEPTING.into(), b"");
         return;
-    }
+    };
     let pairing_id = inner.next_id();
     let result = async {
         let cb = channel_binding(&conn).map_err(|e| e.to_string())?;
@@ -147,23 +138,8 @@ pub(crate) async fn accept_manual(inner: Arc<Inner>, conn: Connection, mut strea
         decide(&inner, &conn, streams, session, early, pairing_id, None, PairingMethod::Manual).await
     }
     .await;
-    // One device per window; three attempts that do not pair close it.
-    let closed = {
-        let mut m = lock(&inner.manual);
-        let ok = result.as_ref().is_ok_and(|s| *s);
-        let dead = match m.as_mut() {
-            Some(st) => {
-                st.busy = false;
-                st.failures += u32::from(!ok);
-                ok || st.failures >= crate::service::MANUAL_MAX_FAILURES
-            }
-            None => false,
-        };
-        if dead {
-            *m = None;
-        }
-        dead
-    };
+    let ok = result.as_ref().is_ok_and(|s| *s);
+    let closed = end_manual_attempt(&mut lock(&inner.manual), window, ok);
     if closed {
         inner.emit(CoreEvent::ManualPairingClosed);
     }
@@ -176,14 +152,8 @@ pub(crate) async fn accept_manual(inner: Arc<Inner>, conn: Connection, mut strea
 /// Inviter side: an incoming `pairing_invite` connection.
 pub(crate) async fn accept_invite(inner: Arc<Inner>, conn: Connection, mut streams: Streams) {
     let from = conn.remote_address();
-    let invitation = {
-        let mut inv = lock(&inner.invitation);
-        match inv.as_mut() {
-            Some(st) if !st.busy => st.slot.for_attempt(now_s()).inspect(|_| st.busy = true),
-            _ => None,
-        }
-    };
-    let Some(invitation) = invitation else {
+    let taken = begin_invite_attempt(&mut lock(&inner.invitation), now_s());
+    let Some((invite_id, invitation)) = taken else {
         inner.log("security", format!("Refused a pairing request from {from}: no invitation is open."));
         conn.close(close_code::NOT_ACCEPTING.into(), b"");
         return;
@@ -207,23 +177,8 @@ pub(crate) async fn accept_invite(inner: Arc<Inner>, conn: Connection, mut strea
         decide(&inner, &conn, streams, session, early, pairing_id, None, PairingMethod::Invite).await
     }
     .await;
-    let closed = {
-        let mut inv = lock(&inner.invitation);
-        let ok = result.as_ref().is_ok_and(|s| *s);
-        if let Some(st) = inv.as_mut() {
-            st.busy = false;
-            if ok {
-                st.slot.consume();
-            } else {
-                st.slot.record_failure();
-            }
-        }
-        let dead = inv.as_ref().is_some_and(|st| st.slot.for_attempt(now_s()).is_none());
-        if dead {
-            *inv = None;
-        }
-        dead
-    };
+    let ok = result.as_ref().is_ok_and(|s| *s);
+    let closed = end_invite_attempt(&mut lock(&inner.invitation), invite_id, ok, now_s());
     if closed {
         inner.emit(CoreEvent::InvitationClosed);
     }
@@ -231,6 +186,57 @@ pub(crate) async fn accept_invite(inner: Arc<Inner>, conn: Connection, mut strea
         inner.log("security", format!("A pairing attempt from {from} failed: {e}"));
     }
     report(&inner, &conn, pairing_id, result);
+}
+
+/// Starts an attempt under the open invitation, if there is one, it can still be used, and no
+/// other attempt is running. Returns the invitation's ID and the attempt's handle.
+pub(crate) fn begin_invite_attempt(inv: &mut Option<InviteState>, now: u64) -> Option<(u64, Invitation)> {
+    let st = inv.as_mut().filter(|st| !st.busy)?;
+    let invitation = st.slot.for_attempt(now)?;
+    st.busy = true;
+    Some((st.id, invitation))
+}
+
+/// Ends an attempt begun under invitation `id`: a pairing uses the invitation up, a failure
+/// counts against it, and an invitation that can take no more attempts is removed (returns
+/// `true`). An invitation created while the attempt ran has another ID and is left alone.
+/// Without that check, a pairing that ended just after the user created a new invitation used
+/// up the new one, and the next device to join was refused.
+pub(crate) fn end_invite_attempt(inv: &mut Option<InviteState>, id: u64, ok: bool, now: u64) -> bool {
+    let Some(st) = inv.as_mut().filter(|st| st.id == id) else { return false };
+    st.busy = false;
+    if ok {
+        st.slot.consume();
+    } else {
+        st.slot.record_failure();
+    }
+    let dead = st.slot.for_attempt(now).is_none();
+    if dead {
+        *inv = None;
+    }
+    dead
+}
+
+/// Starts an attempt in the open window for pairing by address, if it is open and free.
+/// Returns the window's ID.
+pub(crate) fn begin_manual_attempt(m: &mut Option<ManualState>, now: u64) -> Option<u64> {
+    let st = m.as_mut().filter(|st| !st.busy && now < st.until)?;
+    st.busy = true;
+    Some(st.id)
+}
+
+/// Ends an attempt begun in window `id`. One device per window: a pairing closes it, and so do
+/// [`MANUAL_MAX_FAILURES`] attempts that fail (returns `true`). A window opened while the
+/// attempt ran is left alone, as in [`end_invite_attempt`].
+pub(crate) fn end_manual_attempt(m: &mut Option<ManualState>, id: u64, ok: bool) -> bool {
+    let Some(st) = m.as_mut().filter(|st| st.id == id) else { return false };
+    st.busy = false;
+    st.failures = st.failures.saturating_add(u32::from(!ok));
+    let dead = ok || st.failures >= MANUAL_MAX_FAILURES;
+    if dead {
+        *m = None;
+    }
+    dead
 }
 
 fn report(inner: &Inner, conn: &Connection, pairing_id: u64, result: Result<bool, String>) {
@@ -391,5 +397,69 @@ async fn decide(
 impl Inner {
     fn install_has(&self, id: &qs_proto::identity::DeviceId) -> bool {
         lock(&self.install).trust().get(id).is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qs_proto::InvitationSlot;
+
+    const NOW: u64 = 1_000_000;
+
+    fn invitation(id: u64) -> Option<InviteState> {
+        Some(InviteState { id, slot: InvitationSlot::new([7; 32], NOW).unwrap(), busy: false })
+    }
+
+    fn window(id: u64) -> Option<ManualState> {
+        Some(ManualState { id, until: NOW + 600, busy: false, failures: 0 })
+    }
+
+    #[test]
+    fn a_late_attempt_cannot_use_up_or_close_a_newer_invitation() {
+        let mut inv = invitation(1);
+        let (old, _) = begin_invite_attempt(&mut inv, NOW).unwrap();
+        assert!(begin_invite_attempt(&mut inv, NOW).is_none(), "one attempt at a time");
+        // The pairing has been reported to the user, who creates a new invitation before the
+        // attempt's own bookkeeping has run.
+        inv = invitation(2);
+        assert!(!end_invite_attempt(&mut inv, old, true, NOW + 1));
+        assert!(!end_invite_attempt(&mut inv, old, false, NOW + 1));
+        let (new, _) = begin_invite_attempt(&mut inv, NOW + 1).expect("the new invitation is still open and free");
+        assert_eq!(new, 2);
+        assert!(end_invite_attempt(&mut inv, new, true, NOW + 2), "its own attempt uses it up");
+        assert!(inv.is_none());
+    }
+
+    #[test]
+    fn an_invitation_closes_after_three_failed_attempts_or_when_it_expires() {
+        let mut inv = invitation(1);
+        for n in 1..=3 {
+            let (id, _) = begin_invite_attempt(&mut inv, NOW).unwrap();
+            assert_eq!(end_invite_attempt(&mut inv, id, false, NOW), n == 3);
+        }
+        assert!(inv.is_none());
+        let mut inv = invitation(2);
+        let (id, _) = begin_invite_attempt(&mut inv, NOW).unwrap();
+        assert!(end_invite_attempt(&mut inv, id, false, NOW + 10 * 60), "expired while the attempt ran");
+        assert!(begin_invite_attempt(&mut invitation(3), NOW + 10 * 60).is_none());
+    }
+
+    #[test]
+    fn a_late_attempt_cannot_close_a_newer_window() {
+        let mut m = window(1);
+        let old = begin_manual_attempt(&mut m, NOW).unwrap();
+        assert!(begin_manual_attempt(&mut m, NOW).is_none(), "one attempt at a time");
+        m = window(2);
+        assert!(!end_manual_attempt(&mut m, old, true));
+        let new = begin_manual_attempt(&mut m, NOW).expect("the new window is still open and free");
+        assert!(end_manual_attempt(&mut m, new, true), "a pairing closes its own window");
+        assert!(m.is_none());
+        let mut m = window(3);
+        for n in 1..=MANUAL_MAX_FAILURES {
+            let id = begin_manual_attempt(&mut m, NOW).unwrap();
+            assert_eq!(end_manual_attempt(&mut m, id, false), n == MANUAL_MAX_FAILURES);
+        }
+        assert!(begin_manual_attempt(&mut window(4), NOW + 600).is_none(), "closed when the time is up");
     }
 }
