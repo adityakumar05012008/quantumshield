@@ -25,7 +25,7 @@ quinn = { version = "0.11", default-features = false, features = ["runtime-tokio
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util", "fs"] }
-socket2 = { version = "0.5", features = ["all"] }
+socket2 = { version = "0.6", features = ["all"] }
 # Password hashing for the passphrase fallback (Gate 0 D1). Salts come from the aws-lc RNG.
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 # Passphrase strength gate (QS-DOC-03 §13.3: zxcvbn score >= 3).
