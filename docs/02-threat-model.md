@@ -246,7 +246,7 @@ Evidence names a test, a document or an entry in the [vulnerability register](vu
 | EP-8 | I | Other apps on a phone read a transfer's partial data | Android: kept in a hidden folder inside Download/QuantumShield, where scoped storage keeps other apps out unless you gave them "All files access" (such apps can read every received file too). Android's shared storage has no Unix permissions. | ◐ | known limitations §7 |
 | EP-9 | T | Malicious dependency update (T-25) | Lockfiles; cargo-deny (advisories, bans, sources; licences for the workspace); npm audit; Dependabot weekly; actions pinned to commit SHAs; a CycloneDX bill of materials per CI run | ◐ | [dependency audit](dependency-audit.md) |
 | EP-9 | T | Unvetted crates | `cargo-vet` not set up | ✗ | QS-VR-010 |
-| EP-9 | T | A vulnerable pattern merged unnoticed | CodeQL (Rust, TypeScript, workflows) on each push to `main` and `stage7`, each pull request and weekly; clippy with `-D warnings`; fuzzing | ◐ | QS-VR-022 (CodeQL has not run yet) |
+| EP-9 | T | A vulnerable pattern merged unnoticed | CodeQL (Rust, TypeScript, workflows) on each push to `main` and `stage7`, each pull request and weekly; clippy with `-D warnings`; fuzzing | ◐ | QS-VR-022 (first run: 25 warnings, all read; none was a secret in the code) |
 | EP-9 | S/T | Compromised build or update (T-26, T-27) | No signed releases, notarization, reproducible builds or updater yet. Released Windows installers get a build-provenance attestation (from the next tag on). | ✗ | QS-VR-012 |
 
 **Designed, not applicable until built:**

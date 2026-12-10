@@ -15,6 +15,26 @@ A post-quantum, end-to-end encrypted, peer-to-peer file-sharing application for 
 >
 > **Assurance so far is internal only:** tests (run in CI on Linux, macOS and Windows), fuzzing (which found two bugs, both fixed: one in rekeying, one in reading the transfer-history file), and a symbolic Tamarin model of the handshake. None of this is an audit or a computational proof. The [V4 security assessment](docs/v4-assessment.md) gives the gate status: **not ready for production**.
 
+## Status at a glance
+
+Updated 2026-12-11. Every entry is the project's own assessment; nothing here has been checked by an outside reviewer.
+
+| Area | Status | Evidence |
+|---|---|---|
+| Application code | **Working development version (0.1):** the `qs` command-line client, the desktop app (tested on macOS; Windows installers built by CI) and an Android app (tried on the emulator only) | [`crates/`](crates), [`apps/desktop`](apps/desktop), [test records](#documents) |
+| Design and security documents | Design, threat model, cryptographic architecture, protocol specifications, decision records, user guide, known limitations | [Documents](#documents) |
+| V4 security requirements | **Assessed one by one; the applicable ones are implemented and covered by tests and CI.** Internal verification only | [V4 assessment](docs/v4-assessment.md) |
+| Automated security testing | **In place:** tests on Linux, macOS and Windows; clippy with warnings as errors; fuzzing (a short run in every CI run, 1-hour libFuzzer runs on demand); CodeQL code scanning; cargo-deny and npm audit for dependencies; Dependabot; a bill of materials per run | [CI workflows](.github/workflows), QS-VR-022 |
+| Formal verification | **Symbolic only:** a Tamarin model of the QSH handshake, 17 lemmas verified. No computational proof | [formal/](formal/README.md) |
+| Custom QSH protocol | Specified and symbolically verified. **Independent cryptographic review: not done** | QS-VR-011 |
+| Denial of service | **Partial.** Connection admission limits before any handshake, with stateless Retry; single-use, time-limited invitations; disk-space and log-flood limits. Floods of discovery beacons are not assessed. There is no internet-facing service yet: devices talk directly on a local network | [Threat model](docs/02-threat-model.md) §6 (rows marked D) |
+| Endpoint protection | **Limited, by design.** Keys encrypted at rest under the passphrase (Argon2id), automatic lock, core dumps off, owner-only data folder. Not built: OS keystore (QS-VR-008), memory locking (QS-VR-023). Nothing can protect files from malware on the device itself | [Known limitations](docs/known-limitations.md) |
+| Group security | Designed (QS-DOC-03 §12). **Not built** | [Known limitations](docs/known-limitations.md) |
+| Vulnerability management | **Process in place:** a reporting policy, a public vulnerability register, dependency advisories checked in CI, Dependabot. No signed releases or automatic updates yet, so a fix reaches users only when they reinstall (QS-VR-012) | [SECURITY.md](SECURITY.md), [vulnerability register](docs/vulnerability-register.md) |
+| Independent audit | **Not done** | QS-VR-011 |
+| Independent penetration test | **Not done** | QS-VR-011 |
+| Production readiness | **Not ready** | [V4 assessment](docs/v4-assessment.md) |
+
 ## Design in one paragraph
 
 Each device has an **ML-DSA-65** identity (FIPS 204). Devices are paired by QR code or fingerprint comparison, always with explicit approval on both sides. Paired devices find each other through an **untrusted, self-hostable signaling server** using end-to-end-encrypted signaling. They connect by ICE (direct, or relayed through **coturn**) over **QUIC** with post-quantum TLS. Inside that connection they run **QSH**, a TLS-1.3-shaped handshake using ephemeral **ML-KEM-768** (FIPS 203), hybrid with X25519 by default or PQ-only by choice, and ML-DSA signatures over the transcript. Sessions use **AES-256-GCM** with **HKDF-SHA-384** key schedules, symmetric ratcheting and periodic PQ rekeys. Files are encrypted again per transfer: chunked authenticated encryption under a fresh key, a **signed manifest** with a SHA-384 Merkle root, and verification before anything is released to the user. Groups use owner-signed rosters with epoch keys that rotate on every membership change. No RSA anywhere in QuantumShield's cryptosystem.

@@ -161,6 +161,6 @@ Commit `01f04d0`, on the machine in §1. Each change and its checks are describe
 
 **On this Mac.** The desktop app's data folder was `drwxr-xr-x` before the change, with every file in it `-rw-------`. It and the folder set aside on 2026-12-10 were set to `drwx------` by hand.
 
-**CI on GitHub.** Run 48597198411, push of commit `8f56851` (before this change): every job passed, including the tests on Linux, macOS and Windows (QS-VR-018). The CodeQL workflow and the attestation step have not run yet: nothing has been pushed since.
+**CI on GitHub.** Run 48597198411, push of commit `8f56851` (before this change): every job passed, including the tests on Linux, macOS and Windows (QS-VR-018). After the push of `bc5ce52` (2026-12-10): CodeQL ran, and its 25 warnings were read one by one, with none a secret in the code (QS-VR-022). The Linux tests passed, including the core-dump test. The Windows job failed on an unused import in that test's module, fixed in `b4025d1` (QS-VR-009). The attestation step runs from the next tag.
 
-**Not covered:** the core-dump test on Linux (CI will run it) and Windows (nothing is done there); the navigation guard against a real malicious page (there is no way to inject one, so only the predicate and a normal start were tested).
+**Not covered:** core dumps on Windows (nothing is done there); the navigation guard against a real malicious page (there is no way to inject one, so only the predicate and a normal start were tested).

@@ -57,9 +57,9 @@ Each row gives the change, its check and what is left.
 |---|---|---|---|---|
 | §14, §23 | Text-direction characters refused in received paths, new device names and labels; shown as U+FFFD from peers, storage and in the CLI | 6 tests, one of them shown to fail without the fix | Look-alike letters from other scripts | QS-VR-019 |
 | §12, §18 | Data folder created 0700, tightened at unlock | `the_identity_folder_is_owner_only` | Windows relies on the profile's access control | QS-VR-020 |
-| §12, §18 | Core dumps off at start-up (Unix limit 0/0; not dumpable on Linux and Android) | `core_dumps_are_off_and_cannot_be_turned_back_on` (macOS) | Windows not covered; Linux runs in CI only | QS-VR-009 |
+| §12, §18 | Core dumps off at start-up (Unix limit 0/0; not dumpable on Linux and Android) | `core_dumps_are_off_and_cannot_be_turned_back_on` (macOS; Linux in CI run 48639716384) | Windows not covered | QS-VR-009 |
 | §15, §17 | The window shows only the app's own pages | 2 unit tests; the app starts with the guard | Only the predicate is tested against bad URLs | QS-VR-021 |
-| §20, §31 | CodeQL for Rust, TypeScript and workflows | Policy check (pinned SHAs); YAML parses | Not run yet: nothing pushed | QS-VR-022 |
+| §20, §31 | CodeQL for Rust, TypeScript and workflows | Policy check (pinned SHAs). First run on `bc5ce52`: 25 warnings, each read; none was a secret in the code (16 in tests, 9 as specified) | Finds known patterns only | QS-VR-022 |
 | §20, §21 | Signed build provenance for released Windows installers | Policy check | Runs from the next tag; not a publisher signature | QS-VR-012 |
 | §34, §35 | Register, threat model, QS-DOC-03 §13.3, QS-DOC-06 §5, known limitations, test record and roadmap updated; this document | Read against the code | Register is human-readable only | — |
 
