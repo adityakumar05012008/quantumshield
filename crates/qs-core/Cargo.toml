@@ -17,7 +17,7 @@ zeroize.workspace = true
 tokio.workspace = true
 quinn.workspace = true
 serde = { version = "1", features = ["derive"] }
-if-addrs = "0.13"
+if-addrs = "0.16"
 # Free space on the destination volume (safe wrapper over statvfs / GetDiskFreeSpaceExW).
 fs4 = { version = "1", default-features = false, features = ["sync"] }
 
