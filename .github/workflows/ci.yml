@@ -6,7 +6,16 @@ name: ci
 on:
   push:
   pull_request:
-  workflow_dispatch: # also starts the 1-hour libFuzzer job (manual only: 7 targets × 1 hour)
+  workflow_dispatch: # manual runs can also start the 1-hour libFuzzer job and longer load tests
+    inputs:
+      libfuzzer:
+        description: "Run libFuzzer for 1 hour per target (7 targets)"
+        type: boolean
+        default: true
+      load_secs:
+        description: "Length of each load-test flood, in seconds"
+        type: string
+        default: "20"
 
 permissions:
   contents: read
@@ -65,7 +74,7 @@ jobs:
       - name: Load tests (20-second floods)
         run: cargo test --release -p qs-core --test load -- --ignored --nocapture --test-threads=1
         env:
-          QS_LOAD_SECS: "20"
+          QS_LOAD_SECS: ${{ inputs.load_secs || '20' }}
 
   desktop:
     name: desktop app (macOS)
@@ -120,7 +129,7 @@ jobs:
 
   fuzz:
     name: libFuzzer, 1 h per target
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.libfuzzer
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

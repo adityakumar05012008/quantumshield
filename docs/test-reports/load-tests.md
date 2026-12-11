@@ -67,7 +67,7 @@ In the connection flood, resident memory fell to about 24 MiB early on, as macOS
 
 Each datagram costs the device about 2.3 µs of CPU whatever its kind. Most of that is receiving the datagram at all; decrypting a replayed beacon adds about 5%.
 
-Beacons are received by one task, so a beacon flood can never take more than one core. When the device cannot keep up, the system drops datagrams before they reach it.
+One task receives the beacons. Waking it, and the system's own work receiving each datagram, run on other threads too, so the process can use somewhat more than one core: 121% of one core on the macOS CI machine (§5). When the device cannot keep up, the system drops datagrams before they reach it.
 
 For scale: 320,000 datagrams of about 1,200 bytes a second is more than 3 Gbit/s. A gigabit network carries fewer than a third of that.
 
@@ -93,7 +93,25 @@ The whole test suite (275 tests) passes with both changes. The numbers in §3.1 
 
 ## 5. Results in CI
 
-Every CI run now has a "Load tests (20-second floods)" step on Linux, macOS and Windows; its log prints the numbers. The first runs' results are added here once they have run.
+Every CI run has a "Load tests" step on Linux, macOS and Windows. It runs 20-second floods; the many-sender test runs two 10-second phases. CI machines are shared virtual machines, so their numbers vary from run to run. Windows runs the tests and checks their results but does not read CPU time or memory.
+
+Run 48677401021 (PR #16, 2026-12-11):
+
+| Test | Linux | macOS | Windows |
+|---|---|---|---|
+| Beacon flood | 331,453 datagrams a second. Paired device seen in 40 of 40 samples. 76% of one core; memory flat at 20.4 MiB | 266,691 a second. Seen in 40 of 40. 121% of one core; memory flat at 83.2 MiB | 252,506 a second. Seen in 40 of 40 |
+| Connections from one address | From 127.0.0.2: 11,432 attempts a second; 39 handshakes. 11 of 11 transfers, slowest 4.1 ms. 42% of one core; memory 21.7 → 29.7 MiB | From 127.0.0.1, shared with the paired device: 9,677 a second; 37 handshakes. 11 of 11 transfers, slowest 5.2 ms. 86% of one core; memory 84.4 → 87.1 MiB | From 127.0.0.2: 4,138 a second; 38 handshakes. 11 of 11 transfers, slowest 17.8 ms |
+| 250 addresses, connections held open | 134,794 attempts; 351 handshakes (35 a second). A newcomer got in 6 of 25 times. 25 of 25 transfers. 54% of one core | Not run (no extra loopback addresses) | 47,174 attempts; 258 handshakes. A newcomer got in 7 of 26 times. 26 of 26 transfers |
+| 250 addresses, open and close | 117,161 attempts; 7,251 handshakes (725 a second). A newcomer got in 22 of 22 times. 22 of 22 transfers. 78% of one core | Not run | 44,536 attempts; 1,561 handshakes (156 a second). A newcomer got in 3 of 20 times. 20 of 20 transfers |
+
+What these show:
+- **Paired devices kept working** in every flood, on every system: every transfer completed.
+- **New devices can be crowded out.** With connections held open from 250 addresses, a new device got in only about a quarter of the time, because the slots were full. This is the limit QS-VR-001 describes: many real addresses can keep new devices out until the flood ends.
+- **Memory on Linux in the many-sender test** rose from 38 MiB to 154 MiB over the two phases. Each phase passed its check: at most 64 MiB of growth after its first quarter. Ten seconds is too short to show where it levels off; §5.1 runs it for longer.
+
+### 5.1 Five-minute floods in CI
+
+Being measured: a manual CI run with 5-minute floods (two 150-second phases for the many-sender test).
 
 ## 6. What this does not show
 
