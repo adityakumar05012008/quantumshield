@@ -4,7 +4,7 @@
 |---|---|
 | Document | Known limitations (required document, QS-DOC-04 §6) |
 | Date | 2026-12-11 |
-| Applies to | Version 0.1 (development): `qs` CLI, the desktop app and the Android app (in development) |
+| Applies to | Version 0.1 (development): `qs` CLI, the desktop app, and the Android and iOS apps (in development) |
 
 This list is meant to be complete and plain. If something is not here and you think it should be, it is a documentation bug.
 
@@ -106,4 +106,11 @@ This list is meant to be complete and plain. If something is not here and you th
   - Received files go to the shared Download/QuantumShield folder. Android's shared storage has no Unix permissions, so the partial data of a transfer in progress (in the hidden `.qs-partial` folder) is protected by Android's own rules instead: other apps cannot open it unless you gave them "All files access", and such apps can read every received file anyway.
   - Files you send are first copied into the app's private storage (Android gives apps links, not files). The copies are deleted 7 days later, when the app starts.
 * **An address set by hand is forgotten when the app restarts** (all platforms). Set it again, or rely on discovery where the network allows it.
-* **No iOS app.** The code has the hooks for it, but there is no iOS build.
+* **The iOS app is new and has been tried only in the iOS Simulator.**
+  - What was tried (iPhone 17, iOS 27.2): creating an identity, pairing with a Mac by invitation, and sending and receiving files in both directions. The core's tests also pass inside the Simulator. It has not been tried on a real iPhone or iPad, on other iOS versions, or with Wi-Fi discovery (the test connected by addresses set by hand).
+  - There is no signed build, no App Store or TestFlight release, and no build for real devices in CI. Installing it on your own iPhone needs an Apple Developer team to sign it. Wi-Fi discovery on a real iPhone also needs Apple's multicast networking entitlement (`com.apple.developer.networking.multicast`), which Apple grants on request; without it, devices find each other only through an address set by hand.
+  - Scanning an invitation's QR code has not been tried with a real camera.
+  - iOS may pause the app in the background, and there is no background mode: keep the app open while sending or receiving.
+  - Other devices list an iPhone as "Linux", for the same reason as Android phones.
+  - Received files are saved in the app's Documents folder, which the Files app shows as On My iPhone › QuantumShield. Files you send are copied into the app's own storage (Application Support, which the Files app does not show) and deleted 7 days later, when the app starts.
+  - The passphrase-protected keys are kept in the app's Library folder, as on other platforms; they are not in the iOS keychain (QS-VR-008).

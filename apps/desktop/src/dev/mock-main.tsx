@@ -9,8 +9,8 @@ const now = Date.now();
 const fp = "26958 36017 98958 58904 95092 85074 89111 15361";
 let unlocked = false;
 const exists = !location.search.includes("fresh");
-// `?android` shows the phone version of the interface.
-const platform = location.search.includes("android") ? "android" : "macos";
+// `?android` and `?ios` show the phone versions of the interface.
+const platform = location.search.includes("android") ? "android" : location.search.includes("ios") ? "ios" : "macos";
 // A stand-in pattern with the three corner squares of a real code; it decodes to nothing.
 const qrSize = 33;
 const qr = Array.from({ length: qrSize * qrSize }, (_, i) => {
@@ -166,7 +166,10 @@ mockIPC(
           exists,
           unlocked,
           platform,
-          download_dir: platform === "android" ? "/storage/emulated/0/Download/QuantumShield" : "/Users/me/Downloads/QuantumShield",
+          download_dir: ({
+            android: "/storage/emulated/0/Download/QuantumShield",
+            ios: "/var/mobile/Containers/Data/Application/0C5E2B9A-7F1D-4E36-9A43-2D8C1B7E6F50/Documents",
+          } as Record<string, string>)[platform] ?? "/Users/me/Downloads/QuantumShield",
         };
       case "passphrase_ok":
         return String(a.passphrase ?? "").length >= 16;

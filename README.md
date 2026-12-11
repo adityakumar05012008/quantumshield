@@ -4,7 +4,7 @@ A post-quantum, end-to-end encrypted, peer-to-peer file-sharing application for 
 
 > **Status: development version 0.1. Not audited. Unsigned builds.**
 >
-> Two computers on the same network can pair (with an invitation, or by address with fingerprint comparison) and send each other files and folders. Unfinished transfers resume after a restart, and security events go to an encrypted, hash-chained log. Transport is QUIC with hybrid post-quantum TLS. QSH sessions use ML-KEM-768 + X25519 and ML-DSA identities. Every file is verified against a signed manifest. This works from the **desktop app** (Tauri; built and tested on macOS), from the `qs` command-line client, and from an early **Android app** (the same app with a phone layout and QR-code pairing; tried on the emulator only). See the [user guide](docs/user-guide.md).
+> Two devices on the same network can pair (with an invitation, or by address with fingerprint comparison) and send each other files and folders. Unfinished transfers resume after a restart, and security events go to an encrypted, hash-chained log. Transport is QUIC with hybrid post-quantum TLS. QSH sessions use ML-KEM-768 + X25519 and ML-DSA identities. Every file is verified against a signed manifest. This works from the **desktop app** (Tauri; built and tested on macOS), from the `qs` command-line client, and from early **Android and iOS apps** (the same app with a phone layout and QR-code pairing; tried on the Android emulator and the iOS Simulator only). See the [user guide](docs/user-guide.md).
 >
 > **Not yet built:**
 > - the rendezvous server and relays, so connections over the internet without a VPN;
@@ -21,7 +21,7 @@ Updated 2026-12-11. Every entry is the project's own assessment; nothing here ha
 
 | Area | Status | Evidence |
 |---|---|---|
-| Application code | **Working development version (0.1):** the `qs` command-line client, the desktop app (tested on macOS; Windows installers built by CI) and an Android app (tried on the emulator only) | [`crates/`](crates), [`apps/desktop`](apps/desktop), [test records](#documents) |
+| Application code | **Working development version (0.1):** the `qs` command-line client, the desktop app (tested on macOS; Windows installers built by CI), an Android app (tried on the emulator only) and an iOS app (tried in the Simulator only) | [`crates/`](crates), [`apps/desktop`](apps/desktop), [test records](#documents) |
 | Design and security documents | Design, threat model, cryptographic architecture, protocol specifications, decision records, user guide, known limitations | [Documents](#documents) |
 | V4 security requirements | **Assessed one by one; the applicable ones are implemented and covered by tests and CI.** Internal verification only | [V4 assessment](docs/v4-assessment.md) |
 | Automated security testing | **In place:** tests on Linux, macOS and Windows; clippy with warnings as errors; fuzzing (a short run in every CI run, 1-hour libFuzzer runs on demand); CodeQL code scanning; cargo-deny and npm audit for dependencies; Dependabot; a bill of materials per run | [CI workflows](.github/workflows), QS-VR-022 |
@@ -68,6 +68,7 @@ Each device has an **ML-DSA-65** identity (FIPS 204). Devices are paired by QR c
 | Test record | [Stage 5 file transfer](docs/test-reports/stage5-file-transfer.md) | 2026-12-10 |
 | Test record | [Stage 7 desktop app](docs/test-reports/stage7-desktop.md) | 2026-12-10 |
 | Test record | [Android app on the emulator](docs/test-reports/android-emulator.md) | 2026-12-11 |
+| Test record | [iOS app in the Simulator](docs/test-reports/ios-simulator.md) | 2026-12-11 |
 | Test record | [Security hardening](docs/test-reports/security-hardening.md) | 2026-12-10; §9 2026-12-11 |
 | Test record | [Load tests](docs/test-reports/load-tests.md) | 2026-12-11 |
 
@@ -85,7 +86,7 @@ The remaining required documents (key management, API, security testing report) 
 | [`crates/qs-net`](crates/qs-net) | QUIC transport (X25519MLKEM768-only TLS 1.3, certificate pinning, channel binding), signaling envelopes, LAN presence |
 | [`crates/qs-core`](crates/qs-core) | The service shared by the CLI and the desktop app: pairing, sessions, presence, transfers, events |
 | [`crates/qs-cli`](crates/qs-cli) | `qs`, the command-line client |
-| [`apps/desktop`](apps/desktop) | The desktop and Android app: Tauri 2 shell (`src-tauri`, its own Cargo workspace; the Android project is in `src-tauri/gen/android`) and React UI (`src`) |
+| [`apps/desktop`](apps/desktop) | The desktop, Android and iOS app: Tauri 2 shell (`src-tauri`, its own Cargo workspace; the Android and Xcode projects are in `src-tauri/gen/android` and `src-tauri/gen/apple`) and React UI (`src`) |
 | [`crates/qs-fuzz`](crates/qs-fuzz), [`fuzz/`](fuzz) | Fuzz targets with oracles: a stable mutation runner, plus cargo-fuzz targets for libFuzzer |
 
 Build and test (the Rust toolchain is pinned in `rust-toolchain.toml`):
@@ -104,7 +105,7 @@ Build the desktop app (Node.js 20+; see the [user guide](docs/user-guide.md) for
 cd apps/desktop && npm ci && npx tauri build
 ```
 
-The Android app builds from the same folder (`npx tauri android build --apk --target aarch64`); the [user guide](docs/user-guide.md) §1.3 lists what it needs.
+The Android app builds from the same folder (`npx tauri android build --apk --target aarch64`); the [user guide](docs/user-guide.md) §1.3 lists what it needs. So does the iOS app, for the Simulator (`npx tauri ios build --debug --target aarch64-sim`, on a Mac with Xcode); §1.4 lists what it needs, and what a real iPhone needs in addition.
 
 Pair two local installations and send files between them (throwaway directories, demo passphrases, loopback only):
 
