@@ -12,8 +12,10 @@
 //! `QS_LOAD_SECS` sets how long each flood lasts (default 20 seconds) and `QS_LOAD_SENDERS` how
 //! many addresses the many-sender test uses (default 250). `QS_LOAD_BEACON_KINDS` limits the
 //! beacon flood to some kinds of datagram: `0` random, `1` unknown tag, `2` replayed (default
-//! `012`, all three in turn). CPU time and memory are read on Linux and macOS; on Windows the
-//! tests run without them.
+//! `012`, all three in turn).
+//!
+//! The live heap is counted on every system, and it must level off during each flood. CPU time
+//! and resident memory are read on Linux and macOS only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::print_stderr)] // test code
 
 use std::collections::HashMap;
@@ -171,10 +173,24 @@ fn usage() -> Option<(f64, f64)> {
     None
 }
 
-/// Samples this process's CPU time and memory twice a second while a flood runs.
+/// Live heap bytes, counted on every allocation: the test of a leak. Resident memory (above) also
+/// counts memory the allocator keeps after it is freed, which glibc on Linux rarely gives back,
+/// and it leaves out memory that macOS has compressed.
+#[global_allocator]
+static HEAP: cap::Cap<std::alloc::System> = cap::Cap::new(std::alloc::System, usize::MAX);
+
+fn heap_mib() -> f64 {
+    HEAP.allocated() as f64 / (1024.0 * 1024.0)
+}
+
+/// One sample: seconds since the start, live heap in MiB, and CPU seconds and resident MiB where
+/// the platform tells.
+type Sample = (f64, f64, Option<(f64, f64)>);
+
+/// Samples this process's heap, CPU time and memory twice a second while a flood runs.
 struct Meter {
     stop: Arc<AtomicBool>,
-    thread: std::thread::JoinHandle<Vec<(f64, f64, f64)>>,
+    thread: std::thread::JoinHandle<Vec<Sample>>,
 }
 
 impl Meter {
@@ -185,9 +201,7 @@ impl Meter {
             let t0 = Instant::now();
             let mut v = Vec::new();
             loop {
-                if let Some((cpu, rss)) = usage() {
-                    v.push((t0.elapsed().as_secs_f64(), cpu, rss));
-                }
+                v.push((t0.elapsed().as_secs_f64(), heap_mib(), usage()));
                 if s.load(Ordering::Relaxed) {
                     break v;
                 }
@@ -200,59 +214,80 @@ impl Meter {
     fn finish(self) -> Usage {
         self.stop.store(true, Ordering::Relaxed);
         let v = self.thread.join().unwrap();
-        let (Some(first), Some(last)) = (v.first(), v.last()) else { return Usage::default() };
+        let (first, last) = (v[0], v[v.len() - 1]);
         let wall = last.0 - first.0;
-        // Memory growth from a quarter of the way in (after start-up) to the end.
-        let quarter = v.iter().find(|s| s.0 - first.0 >= wall / 4.0).unwrap_or(first);
+        // Growth from a quarter of the way in (after start-up) to the end.
+        let quarter = v.iter().find(|s| s.0 - first.0 >= wall / 4.0).copied().unwrap_or(first);
+        let max = |f: fn(&Sample) -> Option<f64>| v.iter().filter_map(f).fold(0.0, f64::max);
+        let system = match (first.2, last.2, quarter.2) {
+            (Some(a), Some(b), Some(q)) => Some(System {
+                cpu: b.0 - a.0,
+                rss_start: a.1,
+                rss_max: max(|s| s.2.map(|u| u.1)),
+                rss_end: b.1,
+                rss_growth: b.1 - q.1,
+            }),
+            _ => None,
+        };
         Usage {
-            measured: true,
             wall,
-            cpu: last.1 - first.1,
-            rss_start: first.2,
-            rss_max: v.iter().map(|s| s.2).fold(0.0, f64::max),
-            rss_end: last.2,
-            growth: last.2 - quarter.2,
+            heap_start: first.1,
+            heap_max: max(|s| Some(s.1)),
+            heap_end: last.1,
+            heap_growth: last.1 - quarter.1,
+            system,
         }
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Usage {
-    measured: bool,
     wall: f64,
+    heap_start: f64,
+    heap_max: f64,
+    heap_end: f64,
+    heap_growth: f64,
+    system: Option<System>,
+}
+
+#[derive(Debug)]
+struct System {
     cpu: f64,
     rss_start: f64,
     rss_max: f64,
     rss_end: f64,
-    growth: f64,
+    rss_growth: f64,
 }
 
 impl std::fmt::Display for Usage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if !self.measured {
-            return write!(f, "CPU and memory not measured on this platform");
-        }
         write!(
             f,
-            "{:.1} s CPU in {:.1} s ({:.0}% of one core); memory {:.1} MiB at the start, {:.1} at most, {:.1} at the end \
-             ({:+.1} MiB from a quarter of the way in)",
-            self.cpu,
-            self.wall,
-            100.0 * self.cpu / self.wall.max(0.001),
-            self.rss_start,
-            self.rss_max,
-            self.rss_end,
-            self.growth
-        )
+            "live heap {:.1} MiB at the start, {:.1} at most, {:.1} at the end ({:+.1} MiB from a quarter of the way in)",
+            self.heap_start, self.heap_max, self.heap_end, self.heap_growth
+        )?;
+        match &self.system {
+            None => write!(f, "; CPU time and resident memory not read on this platform"),
+            Some(s) => write!(
+                f,
+                "; {:.1} s CPU in {:.1} s ({:.0}% of one core); resident memory {:.1} MiB at the start, {:.1} at most, \
+                 {:.1} at the end ({:+.1} MiB from a quarter of the way in)",
+                s.cpu,
+                self.wall,
+                100.0 * s.cpu / self.wall.max(0.001),
+                s.rss_start,
+                s.rss_max,
+                s.rss_end,
+                s.rss_growth
+            ),
+        }
     }
 }
 
 impl Usage {
-    /// Memory must level off: a leak per connection or datagram would keep it growing.
+    /// The live heap must level off: a leak per connection or datagram would keep it growing.
     fn assert_bounded(&self) {
-        if self.measured {
-            assert!(self.growth < 64.0, "memory kept growing during the flood: {self}");
-        }
+        assert!(self.heap_growth < 16.0, "the heap kept growing during the flood: {self}");
     }
 }
 
