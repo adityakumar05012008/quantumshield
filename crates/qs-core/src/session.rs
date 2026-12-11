@@ -573,6 +573,15 @@ async fn run(
         tokio::select! {
             changed = stop.changed() => {
                 if changed.is_err() || *stop.borrow() {
+                    // First send what the engine has queued: a decline made just before the app
+                    // stops would otherwise be lost, and the sender would wait for an answer
+                    // that never comes.
+                    let shared2 = shared.clone();
+                    if let Some((notices, _)) =
+                        tokio::task::block_in_place(|| pump(&shared2, id, &mut session, &out))
+                    {
+                        inner.handle_notices(&peer, notices);
+                    }
                     let _ = session.close(0);
                 }
             }
