@@ -1,0 +1,880 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; upgrade-insecure-requests">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#050509">
+  <title>QuantumShield — Post-Quantum Encrypted File Sharing</title>
+  <meta name="description" content="Explore QuantumShield, a privacy-focused project developing end-to-end encrypted file sharing with lattice-based post-quantum cryptography. Development version 0.1, not audited.">
+  <link rel="canonical" href="https://adityakumar05012008.github.io/quantumshield/">
+  <link rel="icon" href="img/logo.svg" type="image/svg+xml">
+  <link rel="icon" href="icon.png" type="image/png" sizes="256x256">
+  <link rel="apple-touch-icon" href="icon.png">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="QuantumShield">
+  <meta property="og:title" content="QuantumShield — Post-Quantum Encrypted File Sharing">
+  <meta property="og:description" content="End-to-end encrypted file sharing between your own paired devices, with ML-KEM and ML-DSA. Development version 0.1: not audited, not ready for production.">
+  <meta property="og:url" content="https://adityakumar05012008.github.io/quantumshield/">
+  <meta property="og:image" content="https://adityakumar05012008.github.io/quantumshield/img/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="The QuantumShield shield over a violet spiral galaxy.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="css/site.css">
+  <script src="js/early.js"></script>
+  <script type="module" src="js/main.js"></script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "QuantumShield",
+    "description": "Post-quantum, end-to-end encrypted file sharing between your own paired devices. Development version 0.1: not audited, not ready for production, unsigned builds.",
+    "applicationCategory": "SecurityApplication",
+    "operatingSystem": "macOS, Windows, Linux, Android (in development), iOS (in development)",
+    "softwareVersion": "0.1 (development)",
+    "url": "https://adityakumar05012008.github.io/quantumshield/",
+    "sameAs": "https://github.com/adityakumar05012008/quantumshield"
+  }
+  </script>
+</head>
+<body>
+  <!-- Logo and icons, drawn once and used by reference below. -->
+  <svg class="sprite" aria-hidden="true" focusable="false" width="0" height="0">
+    <defs>
+      <linearGradient id="g-brand" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#63D9FF"/>
+        <stop offset=".5" stop-color="#9B4DFF"/>
+        <stop offset="1" stop-color="#DB65D8"/>
+      </linearGradient>
+    </defs>
+    <symbol id="logo" viewBox="0 0 32 32">
+      <path d="M16 2.2 27.6 6.4v8.9c0 7.3-4.9 12.5-11.6 14.6C9.3 27.8 4.4 22.6 4.4 15.3V6.4z" fill="none" stroke="url(#g-brand)" stroke-width="1.8" stroke-linejoin="round"/>
+      <g stroke="url(#g-brand)" stroke-width="1.1" opacity=".75">
+        <path d="M10.2 10.6 15.2 9.4 20.6 8.4M11.2 16.1 16.4 15 21.6 13.9M12.3 21.6 17.4 20.5M10.2 10.6 11.2 16.1 12.3 21.6M15.2 9.4 16.4 15 17.4 20.5M20.6 8.4 21.6 13.9"/>
+      </g>
+      <g fill="#F5F5FA">
+        <circle cx="10.2" cy="10.6" r="1.25"/><circle cx="15.2" cy="9.4" r="1.25"/><circle cx="20.6" cy="8.4" r="1.25"/>
+        <circle cx="11.2" cy="16.1" r="1.25"/><circle cx="16.4" cy="15" r="1.9" fill="#63D9FF"/><circle cx="21.6" cy="13.9" r="1.25"/>
+        <circle cx="12.3" cy="21.6" r="1.25"/><circle cx="17.4" cy="20.5" r="1.25"/>
+      </g>
+    </symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/><path d="M8 10.5V7.8a4 4 0 0 1 8 0v2.7M12 14.5v2.5"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15.5" r="4.2"/><path d="m11 12.5 8.5-8.5M16.5 7l2.5 2.5M14.2 9.3l2 2"/></symbol>
+    <symbol id="i-shield-check" viewBox="0 0 24 24"><path d="M12 3 19.5 5.8v5.8c0 4.7-3.2 8.1-7.5 9.4-4.3-1.3-7.5-4.7-7.5-9.4V5.8z"/><path d="m8.8 12.2 2.2 2.2 4.3-4.4"/></symbol>
+    <symbol id="i-file-check" viewBox="0 0 24 24"><path d="M14 3H7.5A2.5 2.5 0 0 0 5 5.5v13A2.5 2.5 0 0 0 7.5 21h9a2.5 2.5 0 0 0 2.5-2.5V8z"/><path d="M14 3v5h5M9 14.5l2 2 4-4"/></symbol>
+    <symbol id="i-device-x" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M8.5 20.5h7M12 16.5v4M10 8.2l4 4.1M14 8.2l-4 4.1"/></symbol>
+    <symbol id="i-network" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="2.5"/><circle cx="18.5" cy="5.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/><path d="m7.8 10.9 8.4-4.2M7.8 13.1l8.4 4.2M18.5 8v8"/></symbol>
+    <symbol id="i-vault" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2.5"/><circle cx="12" cy="12" r="3.5"/><path d="M12 8.5V7M12 17v-1.5M15.5 12H17M7 12h1.5M3.5 9h-1M3.5 15h-1"/></symbol>
+    <symbol id="i-devices" viewBox="0 0 24 24"><rect x="2.5" y="5" width="13" height="9.5" rx="1.5"/><path d="M1.5 18h15"/><rect x="17.5" y="8" width="5" height="11" rx="1.2"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-out" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-dash" viewBox="0 0 24 24"><path d="M6 12h12"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  </svg>
+
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="nav" id="nav">
+    <div class="nav-inner">
+      <a class="brand" href="#top" aria-label="QuantumShield, back to the top">
+        <svg class="brand-mark" aria-hidden="true"><use href="#logo"/></svg>
+        <span class="wordmark">QuantumShield</span>
+      </a>
+      <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg><span>Menu</span>
+      </button>
+      <nav class="nav-links" id="nav-links" aria-label="Main">
+        <ul>
+          <li><a href="#top">Home</a></li>
+          <li><a href="#technology">Technology</a></li>
+          <li><a href="#security">Security</a></li>
+          <li><a href="#features">Features</a></li>
+          <li><a href="#about">About</a></li>
+        </ul>
+        <a class="nav-gh" href="https://github.com/adityakumar05012008/quantumshield">GitHub <svg class="icon" aria-hidden="true"><use href="#i-out"/></svg></a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- 1. Hero -->
+    <section class="hero" id="top" aria-labelledby="hero-title">
+      <div class="hero-sky" aria-hidden="true">
+        <canvas class="galaxy" id="galaxy"></canvas>
+      </div>
+      <div class="hero-inner wrap">
+        <p class="eyebrow">Post-quantum · End-to-end encrypted · Peer-to-peer</p>
+        <h1 id="hero-title" class="display">Private file sharing for the quantum era.</h1>
+        <p class="lede">A new approach to private file sharing between devices you pair yourself, built on NIST's lattice-based post-quantum standards and end-to-end encryption.</p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="#intro">Explore QuantumShield <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+          <a class="btn btn-ghost" href="#technology">Explore the technology</a>
+        </div>
+        <p class="status-line">
+          <span class="dot" aria-hidden="true"></span>
+          <span><strong>Development version 0.1.</strong> Not audited. Not ready for production. Unsigned builds, no signed releases. <a href="#security">What is tested and what isn't</a></span>
+        </p>
+      </div>
+      <p class="hero-hint" aria-hidden="true">Move the pointer or click to disturb the galaxy</p>
+    </section>
+
+    <!-- 2. Introduction -->
+    <section class="section" id="intro" aria-labelledby="intro-title">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="kicker">Introduction</p>
+          <h2 id="intro-title">The future of private communication.</h2>
+          <p class="section-lede">Your files should belong to you. QuantumShield is being developed around a simple principle: sensitive information should remain private from the moment it leaves your device until it reaches its intended destination.</p>
+        </header>
+        <ul class="cards cards-3" role="list">
+          <li class="card reveal">
+            <span class="card-num" aria-hidden="true">01</span>
+            <h3>Privacy first</h3>
+            <p>Files are encrypted on the sending device and decrypted only on the paired device you send them to. Nothing is saved there until someone accepts the offer.</p>
+          </li>
+          <li class="card reveal">
+            <span class="card-num" aria-hidden="true">02</span>
+            <h3>Post-quantum foundation</h3>
+            <p>Key exchange and signatures use NIST's post-quantum standards, ML-KEM (FIPS 203) and ML-DSA (FIPS 204). By default ML-KEM is combined with X25519, so an attacker must break both.</p>
+          </li>
+          <li class="card reveal">
+            <span class="card-num" aria-hidden="true">03</span>
+            <h3>Direct communication</h3>
+            <p>Devices connect to each other directly over QUIC, on the same local network or over a VPN. No server sits in between. A relay for connections across the internet is planned, not built.</p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- 3. Technology -->
+    <section class="section" id="technology" aria-labelledby="tech-title">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="kicker">Technology</p>
+          <h2 id="tech-title">Built on a new mathematical foundation.</h2>
+          <p class="section-lede">Traditional public-key cryptography relies on mathematical problems that may become vulnerable to sufficiently powerful quantum computers. Lattice-based cryptography uses a different mathematical foundation, built around difficult problems in high-dimensional mathematical structures.</p>
+        </header>
+
+        <figure class="lattice reveal" aria-labelledby="lattice-cap">
+          <div class="lattice-stage">
+            <canvas id="lattice-canvas" role="img" aria-label="Conceptual animation. Classical: points hopping along an elliptic curve. Lattice: a regular grid of points, with one point hidden by a small random error."></canvas>
+            <span class="concept-tag">Conceptual visualization</span>
+          </div>
+          <div class="lattice-side">
+            <div class="segmented" role="group" aria-label="Choose a concept">
+              <button type="button" class="seg" data-mode="curve" aria-pressed="true">Classical: elliptic curve</button>
+              <button type="button" class="seg" data-mode="lattice" aria-pressed="false">Post-quantum: lattice</button>
+            </div>
+            <figcaption id="lattice-cap">
+              <div class="lattice-text" data-for="curve">
+                <h3>Classical: one hard problem on a curve</h3>
+                <p>X25519 works on an elliptic curve. Starting from a point <i>P</i>, adding it to itself <i>k</i> times to reach <i>k·P</i> is easy. Going back from <i>k·P</i> to the secret <i>k</i> is hard for today's computers.</p>
+                <p>Shor's algorithm, run on a large fault-tolerant quantum computer, would make it easy. That is why QuantumShield never relies on X25519 alone.</p>
+              </div>
+              <div class="lattice-text" data-for="lattice">
+                <h3>Post-quantum: lost in a lattice</h3>
+                <p>A lattice is a regular grid of points built from a few basis vectors. Hide a point by adding a small random error, and finding the point it came from becomes very hard once the grid has hundreds of dimensions. ML-KEM-768 works in 768.</p>
+                <p>No efficient quantum algorithm is known for problems like this. ML-KEM and ML-DSA are the NIST standards built on module lattices.</p>
+              </div>
+              <p class="fineprint">A two-dimensional picture of the idea only. It is not how ML-KEM or ML-DSA are computed.</p>
+            </figcaption>
+          </div>
+        </figure>
+
+        <h3 class="subhead">The algorithms, and what each one does</h3>
+        <p class="subhead-note">Only ML-KEM and ML-DSA are lattice-based. AES-256-GCM, HKDF-SHA-384 and Argon2id are symmetric or hash-based building blocks with other jobs; NIST does not plan to replace AES or SHA-2.</p>
+        <ul class="algo-grid" role="list">
+          <li class="algo reveal">
+            <div class="algo-top"><span class="tag tag-lattice">Lattice-based</span><span class="std">NIST FIPS 203</span></div>
+            <h4>ML-KEM-768</h4>
+            <p class="algo-role">Post-quantum key establishment</p>
+            <p>Lets two devices agree on a shared secret without ever sending that secret.</p>
+            <details>
+              <summary>How QuantumShield uses it</summary>
+              <p>Every session handshake (QSH) uses a fresh ML-KEM-768 key, combined with X25519 by default. The QUIC connection underneath uses TLS 1.3 with the hybrid group X25519MLKEM768 only. The High profile uses ML-KEM-1024, post-quantum only.</p>
+            </details>
+          </li>
+          <li class="algo reveal">
+            <div class="algo-top"><span class="tag tag-lattice">Lattice-based</span><span class="std">NIST FIPS 204</span></div>
+            <h4>ML-DSA-65</h4>
+            <p class="algo-role">Post-quantum digital signatures</p>
+            <p>Lets a device prove who it is, and sign messages that others can check.</p>
+            <details>
+              <summary>How QuantumShield uses it</summary>
+              <p>Each device's identity is an ML-DSA-65 key (ML-DSA-87 in the High profile). It signs the handshake transcript and every file manifest. Its fingerprint is what you compare when you pair two devices.</p>
+            </details>
+          </li>
+          <li class="algo reveal">
+            <div class="algo-top"><span class="tag">Symmetric</span><span class="std">NIST SP 800-38D</span></div>
+            <h4>AES-256-GCM</h4>
+            <p class="algo-role">Authenticated encryption</p>
+            <p>Encrypts the data itself, and detects any change made to it on the way.</p>
+            <details>
+              <summary>How QuantumShield uses it</summary>
+              <p>Session records, and every file chunk under a fresh key for each transfer. Your keys at rest are encrypted with it too. QuantumShield uses AES-256-GCM only: XChaCha20-Poly1305 was considered and left out, to keep one cryptographic provider.</p>
+            </details>
+          </li>
+          <li class="algo reveal">
+            <div class="algo-top"><span class="tag">Hash-based</span><span class="std">RFC 5869</span></div>
+            <h4>HKDF-SHA-384</h4>
+            <p class="algo-role">Key derivation</p>
+            <p>Derives separate keys for separate purposes from one shared secret.</p>
+            <details>
+              <summary>How QuantumShield uses it</summary>
+              <p>Every key has exactly one purpose and its own label. File chunk keys differ for every file in a transfer, and change every 16 GiB.</p>
+            </details>
+          </li>
+          <li class="algo reveal">
+            <div class="algo-top"><span class="tag">Memory-hard</span><span class="std">RFC 9106</span></div>
+            <h4>Argon2id</h4>
+            <p class="algo-role">Password-based key derivation</p>
+            <p>Makes every guess at a passphrase slow and memory-hungry.</p>
+            <details>
+              <summary>How QuantumShield uses it</summary>
+              <p>Turns your passphrase into the key that encrypts this device's keys. The app refuses passphrases that are easy to guess. There is no recovery: if you forget it, you create a new identity and pair again.</p>
+            </details>
+          </li>
+        </ul>
+        <p class="algo-also">Also used: <strong>SHA-384</strong> (FIPS 180-4) for hashes and each file's Merkle tree, <strong>HMAC-SHA-384</strong>, and <strong>X25519</strong> (RFC 7748) as the classical half of the hybrid. All from one provider, aws-lc-rs, plus the argon2 crate. <strong>No RSA anywhere</strong> in QuantumShield's cryptosystem.</p>
+
+        <div class="profiles reveal">
+          <h3 class="subhead">Two security profiles</h3>
+          <div class="table-wrap" role="region" aria-label="Security profiles" tabindex="0">
+            <table>
+              <thead>
+                <tr><th scope="col">Profile</th><th scope="col">Key exchange</th><th scope="col">Signatures</th><th scope="col">Notes</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row">Standard (default)</th><td>ML-KEM-768 + X25519, hybrid</td><td>ML-DSA-65</td><td>Suits almost everyone.</td></tr>
+                <tr><th scope="row">High</th><td>ML-KEM-1024, post-quantum only</td><td>ML-DSA-87</td><td>Pairs only with devices that also chose High. Cannot be changed later.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. How it works -->
+    <section class="section" id="how" aria-labelledby="how-title">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="kicker">How it works</p>
+          <h2 id="how-title">From your device to theirs. Privately.</h2>
+          <p class="section-lede">Six steps, from a new installation to a verified file. Choose a step to see it.</p>
+        </header>
+
+        <div class="flow" id="flow" data-step="5">
+          <figure class="flow-figure">
+            <svg class="flow-svg" viewBox="0 0 800 330" role="img" aria-labelledby="flow-svg-title">
+              <title id="flow-svg-title">Diagram: your device and a paired device, connected directly over a local network or VPN. A relay between them is planned, not built.</title>
+              <defs>
+                <linearGradient id="g-wire" gradientUnits="userSpaceOnUse" x1="190" y1="0" x2="610" y2="0">
+                  <stop offset="0" stop-color="#7536D9"/><stop offset=".5" stop-color="#438BFF"/><stop offset="1" stop-color="#63D9FF"/>
+                </linearGradient>
+                <radialGradient id="g-node" cx=".5" cy=".4" r=".7">
+                  <stop offset="0" stop-color="#1c1840"/><stop offset="1" stop-color="#0c0d22"/>
+                </radialGradient>
+              </defs>
+              <!-- Relay: planned -->
+              <g class="relay">
+                <path d="M190 150 C260 70 320 52 400 52 C480 52 540 70 610 150" fill="none" stroke="#7D80A0" stroke-width="1.5" stroke-dasharray="5 7"/>
+                <rect x="330" y="30" width="140" height="44" rx="12" fill="#0c0d22" stroke="#7D80A0" stroke-dasharray="5 5"/>
+                <text x="400" y="50" text-anchor="middle" class="t-strong wide-only">Relay</text>
+                <text x="400" y="65" text-anchor="middle" class="t-small wide-only">planned · not built</text>
+                <text x="400" y="61" text-anchor="middle" class="t-narrow narrow-only">Relay: planned</text>
+              </g>
+              <!-- The direct path -->
+              <path id="wire" d="M190 205 H610" stroke="url(#g-wire)" stroke-width="2.5" fill="none" class="wire"/>
+              <text x="400" y="240" text-anchor="middle" class="t-small">Local network or VPN · QUIC, TLS 1.3 (X25519MLKEM768)</text>
+              <!-- Devices -->
+              <g class="node node-a">
+                <rect x="40" y="140" width="150" height="130" rx="18" fill="url(#g-node)" stroke="#2b2a55"/>
+                <rect x="70" y="160" width="90" height="56" rx="6" fill="none" stroke="#B78BFF" stroke-width="1.6"/>
+                <path d="M60 226 H170" stroke="#B78BFF" stroke-width="1.6"/>
+                <text x="115" y="254" text-anchor="middle" class="t-strong">Your device</text>
+              </g>
+              <g class="node node-b">
+                <rect x="610" y="140" width="150" height="130" rx="18" fill="url(#g-node)" stroke="#2b2a55"/>
+                <rect x="640" y="160" width="90" height="56" rx="6" fill="none" stroke="#63D9FF" stroke-width="1.6"/>
+                <path d="M630 226 H740" stroke="#63D9FF" stroke-width="1.6"/>
+                <text x="685" y="254" text-anchor="middle" class="t-strong">Paired device</text>
+              </g>
+
+              <!-- Step 1: identities -->
+              <g class="ov ov-1">
+                <g transform="translate(103 176)"><circle r="13" class="chip"/><text y="4" text-anchor="middle" class="t-chip">ID</text></g>
+                <g transform="translate(673 176)"><circle r="13" class="chip"/><text y="4" text-anchor="middle" class="t-chip">ID</text></g>
+                <text x="115" y="125" text-anchor="middle" class="t-label">ML-DSA-65 identity</text>
+                <text x="685" y="125" text-anchor="middle" class="t-label">ML-DSA-65 identity</text>
+              </g>
+              <!-- Step 2: pairing -->
+              <g class="ov ov-2">
+                <g class="mover m-ab"><rect x="-14" y="-14" width="28" height="28" rx="5" class="qr"/><path d="M-8-8h6v6h-6zM2-8h6v6H2zM-8 2h6v6h-6zM3 3h4v4H3z" class="qr-ink"/></g>
+                <text x="115" y="125" text-anchor="middle" class="t-label">Fingerprint ✓</text>
+                <text x="685" y="125" text-anchor="middle" class="t-label">Fingerprint ✓</text>
+                <text x="400" y="180" text-anchor="middle" class="t-small">one-time invitation · 10 minutes</text>
+              </g>
+              <!-- Step 3: key establishment -->
+              <g class="ov ov-3">
+                <g class="mover m-ab"><circle r="9" class="kem"/></g>
+                <g class="mover m-ba"><circle r="9" class="kem kem-b"/></g>
+                <text x="400" y="180" text-anchor="middle" class="t-small">QSH: ML-KEM-768 + X25519, signed with ML-DSA</text>
+                <text x="115" y="125" text-anchor="middle" class="t-label">shared session keys</text>
+                <text x="685" y="125" text-anchor="middle" class="t-label">shared session keys</text>
+              </g>
+              <!-- Step 4: encryption on the sender -->
+              <g class="ov ov-4">
+                <g transform="translate(88 188)"><rect x="-10" y="-13" width="20" height="26" rx="3" class="file"/></g>
+                <g class="chunks"><rect x="112" y="176" width="12" height="12" rx="2" class="chunk"/><rect x="128" y="176" width="12" height="12" rx="2" class="chunk"/><rect x="144" y="176" width="12" height="12" rx="2" class="chunk"/></g>
+                <text x="115" y="125" text-anchor="middle" class="t-label">signed manifest · AES-256-GCM</text>
+              </g>
+              <!-- Step 5: transfer -->
+              <g class="ov ov-5">
+                <g class="mover m-ab d0"><rect x="-6" y="-6" width="12" height="12" rx="2" class="chunk"/></g>
+                <g class="mover m-ab d1"><rect x="-6" y="-6" width="12" height="12" rx="2" class="chunk"/></g>
+                <g class="mover m-ab d2"><rect x="-6" y="-6" width="12" height="12" rx="2" class="chunk"/></g>
+                <text x="400" y="180" text-anchor="middle" class="t-small">encrypted chunks, device to device</text>
+              </g>
+              <!-- Step 6: verify -->
+              <g class="ov ov-6">
+                <g transform="translate(685 188)"><rect x="-10" y="-13" width="20" height="26" rx="3" class="file file-ok"/><path d="m-5 0 3.5 3.5L5-4" class="tick"/></g>
+                <text x="685" y="125" text-anchor="middle" class="t-label">verified · then saved</text>
+              </g>
+            </svg>
+            <figcaption class="fineprint">Illustration. Nothing is encrypted or sent by this page.</figcaption>
+          </figure>
+
+          <div class="flow-steps">
+            <div class="steps-tabs" role="tablist" aria-label="Steps" hidden>
+              <button type="button" role="tab" id="tab-step-1" aria-controls="step-1" aria-selected="false" tabindex="-1" data-step="1"><span>1</span>Device identity</button>
+              <button type="button" role="tab" id="tab-step-2" aria-controls="step-2" aria-selected="false" tabindex="-1" data-step="2"><span>2</span>Secure pairing</button>
+              <button type="button" role="tab" id="tab-step-3" aria-controls="step-3" aria-selected="false" tabindex="-1" data-step="3"><span>3</span>Key establishment</button>
+              <button type="button" role="tab" id="tab-step-4" aria-controls="step-4" aria-selected="false" tabindex="-1" data-step="4"><span>4</span>File encryption</button>
+              <button type="button" role="tab" id="tab-step-5" aria-controls="step-5" aria-selected="true" tabindex="0" data-step="5"><span>5</span>Secure transfer</button>
+              <button type="button" role="tab" id="tab-step-6" aria-controls="step-6" aria-selected="false" tabindex="-1" data-step="6"><span>6</span>Decryption and checks</button>
+            </div>
+            <ol class="steps">
+              <li class="step" id="step-1">
+                <h3><span class="step-n">Step 1</span> Device identity</h3>
+                <p>Each installation creates its own ML-DSA identity key, encrypted under your passphrase. Its fingerprint, 40 digits in 8 groups, is what another device shows you when you pair.</p>
+              </li>
+              <li class="step" id="step-2">
+                <h3><span class="step-n">Step 2</span> Secure pairing</h3>
+                <p>One device shows a one-time invitation, as a QR code or as text, valid for 10 minutes. The other scans or pastes it. Both screens then show both fingerprints: compare them, and approve on both devices. Without an invitation you can pair by address, and then the fingerprint comparison is the only protection.</p>
+              </li>
+              <li class="step" id="step-3">
+                <h3><span class="step-n">Step 3</span> Key establishment</h3>
+                <p>Each time two paired devices connect, they run QSH, a handshake shaped like TLS 1.3: a fresh ML-KEM-768 + X25519 key exchange, with both identities signing the whole transcript. Sessions then use symmetric ratcheting and periodic post-quantum rekeys.</p>
+              </li>
+              <li class="step" id="step-4">
+                <h3><span class="step-n">Step 4</span> File encryption</h3>
+                <p>The sender hashes every file and signs a manifest of them with ML-DSA. Each transfer gets a fresh key, and files are encrypted in chunks with AES-256-GCM. Sending to several devices gives each its own transfer, signed for it alone.</p>
+              </li>
+              <li class="step" id="step-5">
+                <h3><span class="step-n">Step 5</span> Secure transfer</h3>
+                <p>The encrypted chunks travel over QUIC, straight from one device to the other, on your network or over a VPN. If the connection drops, or either app restarts, the transfer resumes where it stopped. A relay for the internet is planned, not built.</p>
+              </li>
+              <li class="step" id="step-6">
+                <h3><span class="step-n">Step 6</span> Decryption and checks</h3>
+                <p>Nothing is saved until the receiver accepts the offer. Every chunk is authenticated as it arrives, and every file is checked against the signed manifest before it appears under its real name. A transfer that fails a check is stopped and its partial data removed.</p>
+              </li>
+            </ol>
+            <div class="step-nav" hidden>
+              <button type="button" class="btn btn-small btn-ghost" data-go="prev">Previous step</button>
+              <button type="button" class="btn btn-small btn-ghost" data-go="next">Next step</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. Features -->
+    <section class="section" id="features" aria-labelledby="features-title">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="kicker">Features</p>
+          <h2 id="features-title">Privacy is not an add-on.</h2>
+          <p class="section-lede">What is built today, and where it stops. Each card says which.</p>
+        </header>
+        <ul class="feature-grid" role="list">
+          <li class="feature reveal">
+            <svg class="feature-icon" aria-hidden="true"><use href="#i-lock"/></svg>
+            <h3>End-to-end encryption</h3>
+            <p>Encrypted on the sending device, decrypted only on the paired device that accepts the files. No server stores or forwards them.</p>
+            <p class="state state-built">Built</p>
+          </li>
+          <li class="feature reveal">
+            <svg class="feature-icon" aria-hidden="true"><use href="#i-key"/></svg>
+            <h3>Post-quantum key establishment</h3>
+            <p>ML-KEM-768 with X25519 in every session handshake, and X25519MLKEM768 for the QUIC connection underneath.</p>
+            <p class="state state-built">Built</p>
+          </li>
+          <li class="feature reveal">
+            <svg class="feature-icon" aria-hidden="true"><use href="#i-shield-check"/></svg>
+            <h3>Device authentication</h3>
+            <p>ML-DSA-65 identities. Pairing needs a fingerprint comparison and your approval on both devices; every later connection checks the paired identity.</p>
+            <p class="state state-built">Built</p>
+          </li>
+          <li class="feature reveal">
+            <svg class="feature-icon" aria-hidden="true"><use href="#i-file-check"/></svg>
+            <h3>Secure file transfer</h3>
+            <p>Chunked AES-256-GCM under a fresh key per transfer, a signed manifest with a SHA-384 Merkle root, and checks before anything is released. Unfinished transfers resume after a restart.</p>
+            <p class="state state-built">Built</p>
+          </li>
+          <li class="feature reveal">
+            <svg class="feature-icon" aria-hidden="true"><use href="#i-device-x"/></svg>
+            <h3>Device revocation</h3>
+            <p>Remove a lost or compromised device, and this device refuses it from then on, permanently. Revocation is local: remove it on each of your devices; the removed device is not told.</p>
+            <p class="state state-built">Built, per device</p>
+          </li>
+          <li class="feature reveal">
+            <svg class="feature-icon" aria-hidden="true"><use href="#i-network"/></svg>
+            <h3>Peer-to-peer networking</h3>
+            <p>Direct QUIC connections on a local network, found automatically or by address, or over a VPN such as WireGuard or Tailscale. IPv4 only.</p>
+            <p class="state state-partial">Internet relay: not built</p>
+          </li>
+          <li class="feature reveal">
+            <svg class="feature-icon" aria-hidden="true"><use href="#i-vault"/></svg>
+            <h3>Key management</h3>
+            <p>Keys encrypted at rest under your passphrase (Argon2id), automatic lock after 30 minutes without use by default, core dumps off on macOS and Linux.</p>
+            <p class="state state-partial">OS keystore, memory locking: not built</p>
+          </li>
+          <li class="feature reveal">
+            <svg class="feature-icon" aria-hidden="true"><use href="#i-devices"/></svg>
+            <h3>Multi-device</h3>
+            <p>Pair several devices, and send to many at once: each gets its own transfer and accepts or declines on its own.</p>
+            <p class="state state-partial">Groups: designed, not built</p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- 6. Why post-quantum -->
+    <section class="section section-quantum" id="quantum" aria-labelledby="quantum-title">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="kicker">Why post-quantum</p>
+          <h2 id="quantum-title">Preparing for a different computing era.</h2>
+          <p class="section-lede">Large, fault-tolerant quantum computers could break the public-key cryptography in wide use today. No such machine is publicly known to exist, and nobody knows when one will. Data sent today may still need to be private then.</p>
+        </header>
+        <ol class="era" role="list">
+          <li class="era-step reveal">
+            <p class="era-when">Today's foundations</p>
+            <h3>RSA and elliptic curves</h3>
+            <p>Their security rests on factoring and discrete logarithms: hard for classical computers.</p>
+          </li>
+          <li class="era-step reveal">
+            <p class="era-when">The quantum challenge</p>
+            <h3>Shor's algorithm, and "harvest now, decrypt later"</h3>
+            <p>A quantum computer running Shor's algorithm would solve those problems. An attacker can record encrypted traffic today and keep it until then.</p>
+          </li>
+          <li class="era-step reveal">
+            <p class="era-when">The response</p>
+            <h3>Post-quantum standards</h3>
+            <p>NIST published ML-KEM (FIPS 203) and ML-DSA (FIPS 204) in August 2024. Its transition plan deprecates quantum-vulnerable public-key algorithms after 2030 and disallows them after 2035.</p>
+          </li>
+        </ol>
+        <div class="claim reveal">
+          <h3>QuantumShield's claim, and the only one</h3>
+          <p>QuantumShield uses NIST's post-quantum standards in hybrid with classical cryptography: ML-KEM-768 with X25519, and ML-DSA-65 signatures. An attacker must break both parts. It does not promise absolute security, and it does not protect against a compromised device, traffic analysis or denial of service.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7. Privacy architecture -->
+    <section class="section" id="privacy" aria-labelledby="privacy-title">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="kicker">Privacy architecture</p>
+          <h2 id="privacy-title">Your data doesn't belong on someone else's server.</h2>
+        </header>
+        <div class="compare">
+          <div class="compare-col reveal">
+            <h3>Typical cloud file sharing</h3>
+            <ol class="chain" role="list">
+              <li>Sender</li>
+              <li class="chain-hot">Cloud storage <small>holds a copy of your files</small></li>
+              <li>Receiver</li>
+            </ol>
+          </div>
+          <div class="compare-col compare-qs reveal">
+            <h3>QuantumShield</h3>
+            <ol class="chain" role="list">
+              <li>Sender</li>
+              <li>Encrypted on the device</li>
+              <li class="chain-cool">Direct encrypted transfer <small>relay planned, not built</small></li>
+              <li>Checked and decrypted on the device</li>
+              <li>Receiver</li>
+            </ol>
+          </div>
+        </div>
+        <p class="prose">Today there is no QuantumShield server at all. The design for connections across the internet treats any signaling server or relay as untrusted: such a server would carry only encrypted data, and never hold your keys or your files in readable form.</p>
+
+        <h3 class="subhead">What it cannot protect you from</h3>
+        <ul class="limits" role="list">
+          <li><strong>A compromised device.</strong> Malware on your computer can read files before they are encrypted and after they are decrypted, and can capture your passphrase.</li>
+          <li><strong>Metadata.</strong> On the local network, presence beacons show that a QuantumShield device is at an IP address. File sizes are padded only to the chunk size, and timing is not hidden.</li>
+          <li><strong>Availability.</strong> Floods from many senders, or a saturated network link, can stop devices connecting until they end.</li>
+          <li><strong>Mistakes in the code.</strong> There has been no independent audit or penetration test. Internal tests are not an audit.</li>
+        </ul>
+        <p><a class="link-arrow" href="https://github.com/adityakumar05012008/quantumshield/blob/main/docs/known-limitations.md">Read the full list of known limitations <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a></p>
+      </div>
+    </section>
+
+    <!-- 8. Security status -->
+    <section class="section" id="security" aria-labelledby="security-title">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="kicker">Security status</p>
+          <h2 id="security-title">What is tested, and what isn't.</h2>
+          <p class="section-lede">Status on 11 December 2026. Every entry is the project's own assessment: nothing here has been checked by an outside reviewer.</p>
+        </header>
+        <div class="status-grid">
+          <div class="status-col reveal">
+            <h3><svg class="icon icon-ok" aria-hidden="true"><use href="#i-check"/></svg> Done, internally</h3>
+            <ul role="list">
+              <li><strong>Automated tests</strong> on Linux, macOS and Windows in CI, with clippy warnings as errors, CodeQL code scanning, cargo-deny and npm audit for dependencies, Dependabot, and a bill of materials for every run.</li>
+              <li><strong>Fuzzing:</strong> a short run in every CI run, and 1-hour libFuzzer runs on demand. It found two bugs, both fixed.</li>
+              <li><strong>A symbolic Tamarin model</strong> of the QSH handshake and both ways of pairing: 17 lemmas verified. It is not a computational proof, and it does not model rekeying, transfers or the network layer.</li>
+              <li><strong>Load tests:</strong> floods of discovery beacons and connections over loopback, on one Mac and in CI. Paired devices kept working. Not tested over a real network or by outside testers.</li>
+              <li><strong>The desktop app, by hand,</strong> on macOS.</li>
+            </ul>
+          </div>
+          <div class="status-col status-col-no reveal">
+            <h3><svg class="icon icon-no" aria-hidden="true"><use href="#i-x"/></svg> Not done</h3>
+            <dl class="nd">
+              <div><dt>Independent security audit</dt><dd>Not done</dd></div>
+              <div><dt>Independent penetration test</dt><dd>Not done</dd></div>
+              <div><dt>Independent review of the QSH protocol</dt><dd>Not done</dd></div>
+              <div><dt>Signed builds</dt><dd>Not done</dd></div>
+              <div><dt>Production readiness</dt><dd>Not ready</dd></div>
+            </dl>
+            <h3 class="status-sub"><svg class="icon icon-dash" aria-hidden="true"><use href="#i-dash"/></svg> Not built yet</h3>
+            <ul role="list" class="compact">
+              <li>The rendezvous server and relays, for connections across the internet without a VPN</li>
+              <li>Groups</li>
+              <li>Keys in the operating system's keystore</li>
+              <li>Signed releases and automatic updates</li>
+            </ul>
+          </div>
+        </div>
+        <p class="links-row">
+          <a href="https://github.com/adityakumar05012008/quantumshield/blob/main/docs/v4-assessment.md">V4 security assessment</a>
+          <a href="https://github.com/adityakumar05012008/quantumshield/blob/main/docs/vulnerability-register.md">Vulnerability register</a>
+          <a href="https://github.com/adityakumar05012008/quantumshield/tree/main/docs/test-reports">Test records</a>
+          <a href="https://github.com/adityakumar05012008/quantumshield/blob/main/formal/README.md">Formal model</a>
+        </p>
+      </div>
+    </section>
+
+    <!-- 9. Product preview -->
+    <section class="section section-preview" id="preview" aria-labelledby="preview-title">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="kicker">The app</p>
+          <h2 id="preview-title">Meet your private digital network.</h2>
+          <p class="section-lede">The desktop app, built with Tauri and React on the same Rust engine as the command-line client.</p>
+        </header>
+
+        <div class="preview" id="preview-tabs">
+          <div class="preview-tabs" role="tablist" aria-label="Screens" hidden>
+            <button type="button" role="tab" id="tab-scr-devices" aria-controls="scr-devices" aria-selected="true" tabindex="0">Devices</button>
+            <button type="button" role="tab" id="tab-scr-pair" aria-controls="scr-pair" aria-selected="false" tabindex="-1">Pairing</button>
+            <button type="button" role="tab" id="tab-scr-send" aria-controls="scr-send" aria-selected="false" tabindex="-1">Send</button>
+            <button type="button" role="tab" id="tab-scr-transfers" aria-controls="scr-transfers" aria-selected="false" tabindex="-1">Transfers</button>
+            <button type="button" role="tab" id="tab-scr-device" aria-controls="scr-device" aria-selected="false" tabindex="-1">This device</button>
+          </div>
+
+          <div class="screens">
+            <!-- Devices -->
+            <section class="screen" id="scr-devices" aria-label="Devices screen">
+              <div class="window" aria-hidden="true">
+                <div class="win-bar"><i></i><i></i><i></i><span>QuantumShield</span></div>
+                <div class="win-body">
+                  <div class="win-side">
+                    <div class="win-brand"><svg><use href="#logo"/></svg>QuantumShield</div>
+                    <span class="win-nav on">Devices</span><span class="win-nav">Send</span><span class="win-nav">Transfers</span><span class="win-nav">Activity</span><span class="win-nav">This device</span>
+                    <span class="win-tag">Development build · not audited</span>
+                  </div>
+                  <div class="win-main">
+                    <div class="win-head"><b>Devices</b><span class="win-btn">Add a device</span></div>
+                    <div class="win-card"><div><b>Laptop</b><small><i class="on"></i>Connected</small><code>31415 92653 58979 32384 …</code></div><span class="win-btn ghost">Send files</span></div>
+                    <div class="win-card"><div><b>Phone</b><small><i class="on"></i>Connected</small><code>27182 81828 45904 52353 …</code></div><span class="win-btn ghost">Send files</span></div>
+                    <div class="win-card"><div><b>Desk PC</b><small><i></i>Not reachable</small><code>16180 33988 74989 48482 …</code></div><span class="win-btn ghost">Send files</span></div>
+                  </div>
+                </div>
+              </div>
+              <p class="screen-cap"><strong>Devices.</strong> Your paired devices, whether each one can be reached, and its fingerprint. Rename or remove a device from its card.</p>
+            </section>
+
+            <!-- Pairing -->
+            <section class="screen" id="scr-pair" aria-label="Pairing screen">
+              <div class="window" aria-hidden="true">
+                <div class="win-bar"><i></i><i></i><i></i><span>QuantumShield</span></div>
+                <div class="win-body win-modal-bg">
+                  <div class="win-modal">
+                    <b class="win-modal-title">Confirm the other device</b>
+                    <div class="win-fp-row">
+                      <div><small>Its fingerprint</small><code>27182 81828 45904 52353<br>60287 47135 26624 97757</code></div>
+                      <div><small>This device's fingerprint</small><code>31415 92653 58979 32384<br>62643 38327 95028 84197</code></div>
+                    </div>
+                    <p class="win-check"><span class="box">✓</span>I compared both fingerprints with the other device's screen, and they match.</p>
+                    <div class="win-actions"><span class="win-btn ghost">Decline</span><span class="win-btn">Pair</span></div>
+                  </div>
+                </div>
+              </div>
+              <p class="screen-cap"><strong>Pairing.</strong> After an invitation is scanned or pasted, both devices show both fingerprints. Nothing is stored until you compare them and choose Pair on both.</p>
+            </section>
+
+            <!-- Send -->
+            <section class="screen" id="scr-send" aria-label="Send screen">
+              <div class="window" aria-hidden="true">
+                <div class="win-bar"><i></i><i></i><i></i><span>QuantumShield</span></div>
+                <div class="win-body">
+                  <div class="win-side">
+                    <div class="win-brand"><svg><use href="#logo"/></svg>QuantumShield</div>
+                    <span class="win-nav">Devices</span><span class="win-nav on">Send</span><span class="win-nav">Transfers</span><span class="win-nav">Activity</span><span class="win-nav">This device</span>
+                    <span class="win-tag">Development build · not audited</span>
+                  </div>
+                  <div class="win-main">
+                    <div class="win-head"><b>Send</b></div>
+                    <div class="win-pills"><span class="pill on">✓ Laptop</span><span class="pill on">✓ Phone</span><span class="pill">Desk PC</span></div>
+                    <div class="win-drop">Drop files and folders here<span class="win-btn ghost">Add files…</span></div>
+                    <div class="win-file"><span>report.pdf</span><small>2.4 MB</small></div>
+                    <div class="win-file"><span>trip/</span><small>38 files · 412 MB</small></div>
+                    <div class="win-actions"><span class="win-input">Add a note</span><span class="win-btn">Send</span></div>
+                  </div>
+                </div>
+              </div>
+              <p class="screen-cap"><strong>Send.</strong> Choose one or more paired devices, add files and folders, and send. Each device gets its own transfer, signed for it alone.</p>
+            </section>
+
+            <!-- Transfers -->
+            <section class="screen" id="scr-transfers" aria-label="Transfers screen">
+              <div class="window" aria-hidden="true">
+                <div class="win-bar"><i></i><i></i><i></i><span>QuantumShield</span></div>
+                <div class="win-body">
+                  <div class="win-side">
+                    <div class="win-brand"><svg><use href="#logo"/></svg>QuantumShield</div>
+                    <span class="win-nav">Devices</span><span class="win-nav">Send</span><span class="win-nav on">Transfers</span><span class="win-nav">Activity</span><span class="win-nav">This device</span>
+                    <span class="win-tag">Development build · not audited</span>
+                  </div>
+                  <div class="win-main">
+                    <div class="win-head"><b>Transfers</b></div>
+                    <small class="win-sub">Needs your decision</small>
+                    <div class="win-card win-offer"><div><b>From Phone</b><small>3 files · 18 MB · “Photos from today”</small></div><div class="win-actions"><span class="win-btn ghost">Decline</span><span class="win-btn">Accept</span></div></div>
+                    <small class="win-sub">In progress</small>
+                    <div class="win-card win-progress"><div><b>To Laptop · trip/</b><small>Sending · resumes if the connection drops</small><span class="bar"><span></span></span></div></div>
+                    <div class="win-card"><div><b>From Laptop · report.pdf</b><small><i class="on"></i>Checked against the signed manifest</small></div></div>
+                  </div>
+                </div>
+              </div>
+              <p class="screen-cap"><strong>Transfers.</strong> Offers wait for your decision, with the sender, file names, size and note. Progress is shown as files arrive and are checked.</p>
+            </section>
+
+            <!-- This device -->
+            <section class="screen" id="scr-device" aria-label="This device screen">
+              <div class="window" aria-hidden="true">
+                <div class="win-bar"><i></i><i></i><i></i><span>QuantumShield</span></div>
+                <div class="win-body">
+                  <div class="win-side">
+                    <div class="win-brand"><svg><use href="#logo"/></svg>QuantumShield</div>
+                    <span class="win-nav">Devices</span><span class="win-nav">Send</span><span class="win-nav">Transfers</span><span class="win-nav">Activity</span><span class="win-nav on">This device</span>
+                    <span class="win-tag">Development build · not audited</span>
+                  </div>
+                  <div class="win-main">
+                    <div class="win-head"><b>This device</b><span class="win-btn ghost">Lock</span></div>
+                    <div class="win-grid">
+                      <div class="win-card"><div><small>Fingerprint</small><code>31415 92653 58979 32384<br>62643 38327 95028 84197</code></div></div>
+                      <div class="win-card"><div><small>Security profile</small><b>Standard</b><small>ML-KEM-768 + X25519 · ML-DSA-65</small></div></div>
+                      <div class="win-card"><div><small>Lock automatically</small><b>After 30 minutes</b></div></div>
+                      <div class="win-card"><div><small>Reachable at</small><b>192.168.1.20:47801</b></div></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <p class="screen-cap"><strong>This device.</strong> Its fingerprint, security profile, automatic lock and the address other devices can use.</p>
+            </section>
+          </div>
+          <p class="fineprint preview-note">Illustrations of the app's screens, drawn for this page with example names and numbers. Not screenshots.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 10. Get started -->
+    <section class="section" id="get-started" aria-labelledby="start-title">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="kicker">Get started</p>
+          <h2 id="start-title">QuantumShield is under development.</h2>
+          <p class="section-lede">There are no signed releases to download. You can build it from source and try it on your own devices, after reading the known limitations.</p>
+        </header>
+        <ul class="platforms" role="list">
+          <li class="platform reveal">
+            <div class="platform-head"><h3>macOS</h3><span class="tag tag-ok">Tested by hand</span></div>
+            <p>The desktop app is developed and tested here, on Apple silicon. Builds are signed ad hoc only, not with an Apple Developer ID: a copy you build yourself opens normally, a copy someone else built is refused until you choose Open Anyway.</p>
+            <!-- When a signed release exists, add its download link here: <a class="btn btn-small btn-primary" href="…">Download for macOS</a> -->
+          </li>
+          <li class="platform reveal">
+            <div class="platform-head"><h3>Windows</h3><span class="tag tag-warn">Not tried by hand</span></div>
+            <p>CI builds the installers and runs the test suite on Windows. The app has not been tried by hand on Windows. Installers are not signed.</p>
+            <!-- When a signed release exists, add its download link here. -->
+          </li>
+          <li class="platform reveal">
+            <div class="platform-head"><h3>Linux</h3><span class="tag tag-warn">Not tried by hand</span></div>
+            <p>CI runs the test suite on Linux. Building and running the desktop app on Linux has not been tried yet.</p>
+            <!-- When a signed release exists, add its download link here. -->
+          </li>
+          <li class="platform reveal">
+            <div class="platform-head"><h3>Android</h3><span class="tag tag-warn">Emulator only</span></div>
+            <p>In development. Tried only on the Android emulator (Android 16, arm64): creating an identity, pairing with a Mac, sending and receiving. Not tried on a real phone. Android 11 or later, arm64. No store release.</p>
+          </li>
+          <li class="platform reveal">
+            <div class="platform-head"><h3>iOS</h3><span class="tag tag-warn">Simulator only</span></div>
+            <p>In development, tried only in the Simulator. Not merged yet (<a href="https://github.com/adityakumar05012008/quantumshield/pull/18">pull request #18</a>). No signed build, and no App Store or TestFlight release.</p>
+          </li>
+          <li class="platform reveal">
+            <div class="platform-head"><h3>Command line</h3><span class="tag tag-ok">Tests in CI</span></div>
+            <p>The <code>qs</code> client runs the same engine as the app. Its tests run in CI on Linux, macOS and Windows.</p>
+          </li>
+        </ul>
+
+        <div class="build reveal">
+          <div class="build-text">
+            <h3>Build it from source</h3>
+            <p>You need Rust (the repository pins the version) and, for the app, Node.js 20 or later, plus each platform's build tools. The installation guide lists them.</p>
+            <div class="cta-row">
+              <a class="btn btn-primary" href="https://github.com/adityakumar05012008/quantumshield">Follow the development <svg class="icon" aria-hidden="true"><use href="#i-out"/></svg></a>
+              <a class="btn btn-ghost" href="https://github.com/adityakumar05012008/quantumshield/blob/main/docs/user-guide.md">Installation and user guide</a>
+            </div>
+          </div>
+          <div class="build-code">
+            <p class="code-label">Run the tests</p>
+            <pre><code>cargo test --workspace</code></pre>
+            <p class="code-label">Build the desktop app</p>
+            <pre><code>cd apps/desktop &amp;&amp; npm ci &amp;&amp; npx tauri build</code></pre>
+            <p class="code-label">Build the command-line client</p>
+            <pre><code>cargo build --release --bin qs</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 11. About -->
+    <section class="section" id="about" aria-labelledby="about-title">
+      <div class="wrap about">
+        <div>
+          <header class="section-head">
+            <p class="kicker">About</p>
+            <h2 id="about-title">Engineered around privacy.</h2>
+          </header>
+          <p class="prose">QuantumShield is a technology project in development. It is built around post-quantum cryptography, the lattice-based NIST standards, secure peer-to-peer communication between devices you own, and security engineering that is written down and open to review.</p>
+          <p class="prose">Its design, threat model, test records and known weaknesses are public, including a register of the vulnerabilities found so far. If you find a security problem, please report it privately, as the security policy describes.</p>
+        </div>
+        <nav class="doc-links" aria-label="Project documents">
+          <a href="https://github.com/adityakumar05012008/quantumshield#documents"><span>Documentation</span><small>Every document, with its status</small></a>
+          <a href="https://github.com/adityakumar05012008/quantumshield/blob/main/docs/03-cryptographic-architecture.md"><span>Cryptographic architecture</span><small>QS-DOC-03: identity, pairing, QSH, files</small></a>
+          <a href="https://github.com/adityakumar05012008/quantumshield/blob/main/docs/02-threat-model.md"><span>Threat model</span><small>QS-DOC-02: attackers, threats, non-goals</small></a>
+          <a href="https://github.com/adityakumar05012008/quantumshield/blob/main/docs/04-development-roadmap.md"><span>Development roadmap</span><small>QS-DOC-04: stages and gates</small></a>
+          <a href="https://github.com/adityakumar05012008/quantumshield/blob/main/SECURITY.md"><span>Security policy</span><small>How to report a vulnerability</small></a>
+          <a href="https://github.com/adityakumar05012008/quantumshield"><span>GitHub repository</span><small>Source code and issues</small></a>
+        </nav>
+      </div>
+    </section>
+
+    <!-- 12. FAQ -->
+    <section class="section" id="faq" aria-labelledby="faq-title">
+      <div class="wrap wrap-narrow">
+        <header class="section-head">
+          <p class="kicker">FAQ</p>
+          <h2 id="faq-title">Questions, answered plainly.</h2>
+        </header>
+        <div class="faq">
+          <details>
+            <summary>What is QuantumShield?</summary>
+            <p>An app in development for sending files and folders between your own paired devices, end-to-end encrypted with post-quantum cryptography. It is version 0.1: a desktop app (tested by hand on macOS), the <code>qs</code> command-line client, an early Android app, and an iOS app in development. It has not been audited and is not ready for production.</p>
+          </details>
+          <details>
+            <summary>What is post-quantum cryptography?</summary>
+            <p>Public-key cryptography designed to resist attacks by large quantum computers, as well as classical ones. NIST published its first standards in August 2024: ML-KEM (FIPS 203), ML-DSA (FIPS 204) and SLH-DSA (FIPS 205).</p>
+          </details>
+          <details>
+            <summary>What is lattice-based cryptography?</summary>
+            <p>Cryptography whose security rests on hard problems in lattices: regular grids of points in hundreds of dimensions. ML-KEM and ML-DSA are both built on module lattices. In QuantumShield only those two are lattice-based; AES-256-GCM, SHA-384, HKDF and Argon2id are symmetric or hash-based.</p>
+          </details>
+          <details>
+            <summary>Does QuantumShield use RSA?</summary>
+            <p>No. There is no RSA anywhere in QuantumShield's cryptosystem, and a check in CI rejects RSA in its source code.</p>
+          </details>
+          <details>
+            <summary>What is ML-KEM?</summary>
+            <p>A key-encapsulation mechanism, standardized as FIPS 203: it lets two devices agree on a shared secret. QuantumShield uses ML-KEM-768, combined with X25519, in every session handshake, and ML-KEM-1024 alone in the High profile.</p>
+          </details>
+          <details>
+            <summary>What is ML-DSA?</summary>
+            <p>A digital signature scheme, standardized as FIPS 204. Each QuantumShield device's identity is an ML-DSA-65 key (ML-DSA-87 in the High profile). It signs handshakes and file manifests, and its fingerprint is what you compare when pairing.</p>
+          </details>
+          <details>
+            <summary>How does end-to-end encryption work here?</summary>
+            <p>The keys exist only on your devices. Paired devices set up an encrypted session with the QSH handshake. Each transfer then gets its own fresh key; files are encrypted in chunks with AES-256-GCM and checked against a signed manifest before they are saved. Anything in between sees only encrypted data, though it can still see which addresses talk, when, and roughly how much.</p>
+          </details>
+          <details>
+            <summary>Can files be transferred directly between computers?</summary>
+            <p>Yes. That is the only way today: both devices must be on the same local network, or reachable over a VPN such as WireGuard or Tailscale. There is no internet relay yet. Discovery uses multicast; where a network blocks it, you can enter the other device's address.</p>
+          </details>
+          <details>
+            <summary>Can I connect multiple devices?</summary>
+            <p>Yes. You can pair several devices and send to several at once; each gets its own transfer and accepts or declines on its own. Groups with shared membership are designed but not built.</p>
+          </details>
+          <details>
+            <summary>Is QuantumShield open source?</summary>
+            <p>Its source code and documents are public on GitHub for anyone to read and review. The project's licence has not been chosen yet.</p>
+          </details>
+          <details>
+            <summary>Has it had an independent security audit?</summary>
+            <p>No. There has been no independent audit, penetration test or cryptographic review. The evidence so far is internal: tests, fuzzing, load tests and a symbolic Tamarin model of the handshake. Internal testing is not an audit.</p>
+          </details>
+          <details>
+            <summary>Can I download it?</summary>
+            <p>Not as a signed release: there are none yet. You can build it from source with the installation guide. Builds are not code-signed, so macOS and Windows may warn before opening one. Only run a build you made yourself or got from someone you trust.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-inner">
+      <div class="footer-brand">
+        <a class="brand" href="#top" aria-label="QuantumShield, back to the top">
+          <svg class="brand-mark" aria-hidden="true"><use href="#logo"/></svg>
+          <span class="wordmark">QuantumShield</span>
+        </a>
+        <p class="tagline">Private by design. Post-quantum by default.</p>
+        <p class="fineprint">Development version 0.1. Not audited. Not ready for production.</p>
+      </div>
+      <nav aria-label="Footer">
+        <ul class="footer-links">
+          <li><a href="#top">Home</a></li>
+          <li><a href="#technology">Technology</a></li>
+          <li><a href="#security">Security</a></li>
+          <li><a href="#features">Features</a></li>
+          <li><a href="#about">About</a></li>
+          <li><a href="https://github.com/adityakumar05012008/quantumshield#documents">Documentation</a></li>
+          <li><a href="https://github.com/adityakumar05012008/quantumshield">GitHub</a></li>
+        </ul>
+        <ul class="footer-links footer-legal">
+          <li><a href="privacy.html">Privacy</a></li>
+          <li><a href="https://github.com/adityakumar05012008/quantumshield/blob/main/SECURITY.md">Security disclosure</a></li>
+        </ul>
+      </nav>
+    </div>
+    <p class="wrap footer-note">This site sets no cookies, runs no analytics, and loads nothing from other sites.</p>
+  </footer>
+</body>
+</html>
