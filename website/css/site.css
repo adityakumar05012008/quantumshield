@@ -1481,8 +1481,33 @@ td {
 
 .feature-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
+}
+
+@media (min-width: 640px) {
+  .feature-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .feature-grid > :last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (min-width: 1000px) {
+  .feature-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .feature-grid > * {
+    grid-column: span 2;
+  }
+
+  .feature-grid > :nth-last-child(-n + 2):nth-child(3n + 1),
+  .feature-grid > :nth-last-child(-n + 2):nth-child(3n + 1) ~ * {
+    grid-column: span 3;
+  }
 }
 
 .feature {
