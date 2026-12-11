@@ -59,4 +59,4 @@ macOS (Apple silicon) host. Android emulator, system image `sdk_gphone64_arm64`,
 * Scanning a QR code with a real camera.
 * Wi-Fi discovery between a phone and a computer.
 * Long transfers, the app in the background, Android stopping the app during a transfer, and resuming afterwards on the phone.
-* iOS: there is no iOS build.
+* iOS: see the separate [iOS Simulator test record](ios-simulator.md).

@@ -1,0 +1,468 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		012163EE46596558E840612C /* CoreGraphics.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 537F7564C25A8F02817895C0 /* CoreGraphics.framework */; };
+		0306437331CC2B42C7600A44 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8C84518B35DE68B4A4C45826 /* UIKit.framework */; };
+		1A6DBD5D8DBC9F61AA9CFF7F /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 457800680B7DFE380129DE79 /* Security.framework */; };
+		2807E4355D8BF765C79037DF /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A88E418B01F4908C8385704B /* Metal.framework */; };
+		2F9F8433CBF828B6AC298BDA /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1ECB76A173CF84BE12E6B54A /* WebKit.framework */; };
+		3C482F6CED847FAEA30CED24 /* main.mm in Sources */ = {isa = PBXBuildFile; fileRef = 46C090191C58B5A916893E7E /* main.mm */; };
+		3F50D18195911F2AC5D5DC4F /* assets in Resources */ = {isa = PBXBuildFile; fileRef = 4FBAF8F143F6304A23297B2C /* assets */; };
+		44B5E303186376B4C3030443 /* MetalKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1F21F701A67D4298F56E1E8B /* MetalKit.framework */; };
+		C950ED701C31932C19BEEB45 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 799C7F921B7A1F6CC7331F1E /* LaunchScreen.storyboard */; };
+		D33BCFBD8799CD77AD501DCC /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 8215D678B1B128A20569F159 /* Assets.xcassets */; };
+		E76D8E8710A7D23D9D3580A6 /* libapp.a in Frameworks */ = {isa = PBXBuildFile; fileRef = ED3CD9E333AD8CC507B24BB1 /* libapp.a */; };
+		F886C8F935FEF55D48A7C230 /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F1851A70C838EB76596C36DC /* QuartzCore.framework */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		1ECB76A173CF84BE12E6B54A /* WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WebKit.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT; };
+		1F21F701A67D4298F56E1E8B /* MetalKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = MetalKit.framework; path = System/Library/Frameworks/MetalKit.framework; sourceTree = SDKROOT; };
+		26A821AC32F66CEB5BA6D939 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		2B0CD5C3292A7115559BF6EE /* background.rs */ = {isa = PBXFileReference; path = background.rs; sourceTree = "<group>"; };
+		31B5359B4E5143026266B75E /* navigation.rs */ = {isa = PBXFileReference; path = navigation.rs; sourceTree = "<group>"; };
+		3FBBAB5C27AAF1403B50C8C2 /* lib.rs */ = {isa = PBXFileReference; path = lib.rs; sourceTree = "<group>"; };
+		457800680B7DFE380129DE79 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
+		46C090191C58B5A916893E7E /* main.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = main.mm; sourceTree = "<group>"; };
+		4FBAF8F143F6304A23297B2C /* assets */ = {isa = PBXFileReference; lastKnownFileType = folder; path = assets; sourceTree = SOURCE_ROOT; };
+		537F7564C25A8F02817895C0 /* CoreGraphics.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreGraphics.framework; path = System/Library/Frameworks/CoreGraphics.framework; sourceTree = SDKROOT; };
+		799C7F921B7A1F6CC7331F1E /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
+		7D8B6C896B326C2CD762731C /* autolock.rs */ = {isa = PBXFileReference; path = autolock.rs; sourceTree = "<group>"; };
+		8215D678B1B128A20569F159 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		8506676E4829379A5ECB98F6 /* quantumshield-desktop_iOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "quantumshield-desktop_iOS.entitlements"; sourceTree = "<group>"; };
+		8C1DA66948708BD5844ABAF2 /* bindings.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = bindings.h; sourceTree = "<group>"; };
+		8C84518B35DE68B4A4C45826 /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
+		9070FBC5D6B9FF9520EFB926 /* android.rs */ = {isa = PBXFileReference; path = android.rs; sourceTree = "<group>"; };
+		A88E418B01F4908C8385704B /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Metal.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
+		BD0D164C4EFC864DDEFA815A /* quantumshield-desktop_iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "quantumshield-desktop_iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		E8B27BF9946DA765FBC184B2 /* main.rs */ = {isa = PBXFileReference; path = main.rs; sourceTree = "<group>"; };
+		ED3CD9E333AD8CC507B24BB1 /* libapp.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; path = libapp.a; sourceTree = "<group>"; };
+		F1851A70C838EB76596C36DC /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuartzCore.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		3500215E45B86BF34F55CF74 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E76D8E8710A7D23D9D3580A6 /* libapp.a in Frameworks */,
+				012163EE46596558E840612C /* CoreGraphics.framework in Frameworks */,
+				2807E4355D8BF765C79037DF /* Metal.framework in Frameworks */,
+				44B5E303186376B4C3030443 /* MetalKit.framework in Frameworks */,
+				F886C8F935FEF55D48A7C230 /* QuartzCore.framework in Frameworks */,
+				1A6DBD5D8DBC9F61AA9CFF7F /* Security.framework in Frameworks */,
+				0306437331CC2B42C7600A44 /* UIKit.framework in Frameworks */,
+				2F9F8433CBF828B6AC298BDA /* WebKit.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		03F8F9833FEC2FAB8B12EDC6 /* Externals */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			path = Externals;
+			sourceTree = "<group>";
+		};
+		5A9CC898BA5C567651D3CFB4 /* quantumshield-desktop */ = {
+			isa = PBXGroup;
+			children = (
+				46C090191C58B5A916893E7E /* main.mm */,
+				BFAC69EBC1E4224ADFD46D91 /* bindings */,
+			);
+			path = "quantumshield-desktop";
+			sourceTree = "<group>";
+		};
+		63398C39BF0D1C018E9D591E /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				537F7564C25A8F02817895C0 /* CoreGraphics.framework */,
+				ED3CD9E333AD8CC507B24BB1 /* libapp.a */,
+				A88E418B01F4908C8385704B /* Metal.framework */,
+				1F21F701A67D4298F56E1E8B /* MetalKit.framework */,
+				F1851A70C838EB76596C36DC /* QuartzCore.framework */,
+				457800680B7DFE380129DE79 /* Security.framework */,
+				8C84518B35DE68B4A4C45826 /* UIKit.framework */,
+				1ECB76A173CF84BE12E6B54A /* WebKit.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		6933033B366379D3649730CC = {
+			isa = PBXGroup;
+			children = (
+				4FBAF8F143F6304A23297B2C /* assets */,
+				8215D678B1B128A20569F159 /* Assets.xcassets */,
+				799C7F921B7A1F6CC7331F1E /* LaunchScreen.storyboard */,
+				03F8F9833FEC2FAB8B12EDC6 /* Externals */,
+				8665954EB2147E3C0AEC2F57 /* quantumshield-desktop_iOS */,
+				B1516D0A1DBB68D076324126 /* Sources */,
+				A2AA355B99C42E234F8F4784 /* src */,
+				63398C39BF0D1C018E9D591E /* Frameworks */,
+				F6C83B3C4F138ACFA9DF87DD /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		8665954EB2147E3C0AEC2F57 /* quantumshield-desktop_iOS */ = {
+			isa = PBXGroup;
+			children = (
+				26A821AC32F66CEB5BA6D939 /* Info.plist */,
+				8506676E4829379A5ECB98F6 /* quantumshield-desktop_iOS.entitlements */,
+			);
+			path = "quantumshield-desktop_iOS";
+			sourceTree = "<group>";
+		};
+		A2AA355B99C42E234F8F4784 /* src */ = {
+			isa = PBXGroup;
+			children = (
+				9070FBC5D6B9FF9520EFB926 /* android.rs */,
+				7D8B6C896B326C2CD762731C /* autolock.rs */,
+				2B0CD5C3292A7115559BF6EE /* background.rs */,
+				3FBBAB5C27AAF1403B50C8C2 /* lib.rs */,
+				E8B27BF9946DA765FBC184B2 /* main.rs */,
+				31B5359B4E5143026266B75E /* navigation.rs */,
+			);
+			name = src;
+			path = ../../src;
+			sourceTree = "<group>";
+		};
+		B1516D0A1DBB68D076324126 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				5A9CC898BA5C567651D3CFB4 /* quantumshield-desktop */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		BFAC69EBC1E4224ADFD46D91 /* bindings */ = {
+			isa = PBXGroup;
+			children = (
+				8C1DA66948708BD5844ABAF2 /* bindings.h */,
+			);
+			path = bindings;
+			sourceTree = "<group>";
+		};
+		F6C83B3C4F138ACFA9DF87DD /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				BD0D164C4EFC864DDEFA815A /* quantumshield-desktop_iOS.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		91D57820A371C1D5B0D67E8C /* quantumshield-desktop_iOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 516D3E59E5FA8628D27823DE /* Build configuration list for PBXNativeTarget "quantumshield-desktop_iOS" */;
+			buildPhases = (
+				D3D0C9AC22C650688576FDB3 /* Build Rust Code */,
+				DABA1A8068C7D30D1CA8D48A /* Sources */,
+				B86DDD2393E4049C1BD9031F /* Resources */,
+				3500215E45B86BF34F55CF74 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "quantumshield-desktop_iOS";
+			packageProductDependencies = (
+			);
+			productName = "quantumshield-desktop_iOS";
+			productReference = BD0D164C4EFC864DDEFA815A /* quantumshield-desktop_iOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		7BA1F9F4681197FA6FD58117 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = 89A546FC436417D0205412FA /* Build configuration list for PBXProject "quantumshield-desktop" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 6933033B366379D3649730CC;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = F6C83B3C4F138ACFA9DF87DD /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				91D57820A371C1D5B0D67E8C /* quantumshield-desktop_iOS */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		B86DDD2393E4049C1BD9031F /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D33BCFBD8799CD77AD501DCC /* Assets.xcassets in Resources */,
+				C950ED701C31932C19BEEB45 /* LaunchScreen.storyboard in Resources */,
+				3F50D18195911F2AC5D5DC4F /* assets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		D3D0C9AC22C650688576FDB3 /* Build Rust Code */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build Rust Code";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(SRCROOT)/Externals/x86_64/${CONFIGURATION}/libapp.a",
+				"$(SRCROOT)/Externals/arm64/${CONFIGURATION}/libapp.a",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "npm run -- tauri ios xcode-script -v --platform \"${PLATFORM_DISPLAY_NAME:?}\" --sdk-root \"${SDKROOT:?}\" --framework-search-paths \"${FRAMEWORK_SEARCH_PATHS:?}\" --header-search-paths \"${HEADER_SEARCH_PATHS:?}\" --gcc-preprocessor-definitions \"${GCC_PREPROCESSOR_DEFINITIONS:-}\" --configuration \"${CONFIGURATION:?}\" ${FORCE_COLOR} ${ARCHS:?}\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		DABA1A8068C7D30D1CA8D48A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3C482F6CED847FAEA30CED24 /* main.mm in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		112284185F79455D1943B389 /* debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
+				ARCHS = (
+					arm64,
+				);
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = "quantumshield-desktop_iOS/quantumshield-desktop_iOS.entitlements";
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				ENABLE_BITCODE = NO;
+				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\".\"",
+				);
+				INFOPLIST_FILE = "quantumshield-desktop_iOS/Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				"LIBRARY_SEARCH_PATHS[arch=arm64]" = "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
+				"LIBRARY_SEARCH_PATHS[arch=x86_64]" = "$(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = app.quantumshield.desktop;
+				PRODUCT_NAME = "QuantumShield";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALID_ARCHS = arm64;
+			};
+			name = debug;
+		};
+		3B5C91971DFA316D97278B60 /* release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
+				ARCHS = (
+					arm64,
+				);
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = "quantumshield-desktop_iOS/quantumshield-desktop_iOS.entitlements";
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				ENABLE_BITCODE = NO;
+				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\".\"",
+				);
+				INFOPLIST_FILE = "quantumshield-desktop_iOS/Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				"LIBRARY_SEARCH_PATHS[arch=arm64]" = "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
+				"LIBRARY_SEARCH_PATHS[arch=x86_64]" = "$(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = app.quantumshield.desktop;
+				PRODUCT_NAME = "QuantumShield";
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALID_ARCHS = arm64;
+			};
+			name = release;
+		};
+		4595172124C3EE66DA9D84C7 /* debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = debug;
+		};
+		F47073902EE12D9568E37A20 /* release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		516D3E59E5FA8628D27823DE /* Build configuration list for PBXNativeTarget "quantumshield-desktop_iOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				112284185F79455D1943B389 /* debug */,
+				3B5C91971DFA316D97278B60 /* release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = debug;
+		};
+		89A546FC436417D0205412FA /* Build configuration list for PBXProject "quantumshield-desktop" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4595172124C3EE66DA9D84C7 /* debug */,
+				F47073902EE12D9568E37A20 /* release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 7BA1F9F4681197FA6FD58117 /* Project object */;
+}

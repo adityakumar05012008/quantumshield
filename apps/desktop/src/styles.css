@@ -679,6 +679,26 @@ details summary {
 .log td:first-child {
   white-space: nowrap;
 }
+/* Phones: the time and the level on one line, the message below it at full width. */
+@media (max-width: 700px) {
+  .log tr {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .log tr:last-child {
+    border-bottom: none;
+  }
+  .log td {
+    padding: 2px 8px;
+    border-bottom: none;
+  }
+  .log td:nth-child(3) {
+    grid-column: 1 / -1;
+  }
+}
 .badge {
   font-size: 0.72rem;
   text-transform: uppercase;
@@ -969,4 +989,44 @@ select.narrow {
 }
 .mobile .icon-button {
   min-width: 44px;
+}
+
+/* iOS. The page is drawn edge to edge (viewport-fit=cover in index.html): under the status bar,
+   the Dynamic Island, the rounded corners and the home bar. The body keeps the content clear of
+   them, and the screens scroll inside #root, so nothing passes under the clock. Elsewhere the
+   safe-area insets are 0 (Android pads its window itself). */
+html[data-platform="ios"] body {
+  box-sizing: border-box;
+  height: 100%;
+  overflow: hidden;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+}
+html[data-platform="ios"] #root {
+  height: 100%;
+  overflow-y: auto;
+}
+html[data-platform="ios"] .space-content > .welcome {
+  min-height: calc(100vh - env(safe-area-inset-top));
+}
+html[data-platform="ios"] .welcome {
+  padding-bottom: calc(16px + env(safe-area-inset-bottom));
+}
+/* iOS zooms the page into a text field whose text is smaller than 16 px, and stays zoomed. */
+html[data-platform="ios"] input,
+html[data-platform="ios"] select,
+html[data-platform="ios"] textarea {
+  font-size: 16px;
+}
+@media (max-width: 700px) {
+  /* The tab bar reaches the bottom edge, its buttons above the home bar; so do the sheets. */
+  html[data-platform="ios"] .sidebar {
+    padding-bottom: calc(6px + env(safe-area-inset-bottom));
+  }
+  html[data-platform="ios"] .modal,
+  html[data-platform="ios"] .modal.wide {
+    padding-bottom: calc(20px + env(safe-area-inset-bottom));
+  }
+  html[data-platform="ios"] .toasts {
+    bottom: calc(72px + env(safe-area-inset-bottom));
+  }
 }

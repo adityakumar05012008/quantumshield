@@ -23,6 +23,8 @@ use zeroize::Zeroizing;
 mod android;
 mod autolock;
 mod background;
+#[cfg(any(target_os = "ios", test))]
+mod ios;
 mod navigation;
 
 #[doc(hidden)]
@@ -293,9 +295,11 @@ async fn invite(state: State<'_, AppState>) -> CmdResult<InviteView> {
     Ok(InviteView { text, expires_at, qr_size: code.width(), qr })
 }
 
-/// Android: the system file picker. The chosen files are copied into the app's own storage
-/// (Android gives apps content links, not paths) and the copies' paths returned for `send`.
-/// Other platforms use the dialog plugin from the web view instead.
+/// Phones: the system file picker. The chosen files are copied into the app's own storage and the
+/// copies' paths returned for `send`. On Android the Kotlin plugin copies them (Android gives apps
+/// content links, not paths); on iOS the dialog plugin's picker opens them as copies, which are
+/// then moved out of the temporary folder (`ios.rs`). Computers use the dialog plugin from the web
+/// view instead.
 #[tauri::command]
 async fn pick_files<R: Runtime>(app: AppHandle<R>) -> CmdResult<Vec<String>> {
     #[cfg(target_os = "android")]
@@ -304,7 +308,26 @@ async fn pick_files<R: Runtime>(app: AppHandle<R>) -> CmdResult<Vec<String>> {
             .await
             .map_err(|e| format!("The file picker failed: {e}"))?
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    {
+        use tauri_plugin_dialog::{DialogExt, FileAccessMode};
+        let data_dir = app.state::<AppState>().data_dir.clone();
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            app.dialog().file().set_file_access_mode(FileAccessMode::Copy).blocking_pick_files()
+        })
+        .await
+        .map_err(|e| format!("The file picker failed: {e}"))?;
+        let paths = picked
+            .unwrap_or_default()
+            .into_iter()
+            .map(|f| f.into_path().map_err(|e| format!("Could not read the chosen files: {e}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let kept = tauri::async_runtime::spawn_blocking(move || ios::keep(&data_dir, paths))
+            .await
+            .map_err(|e| format!("Could not keep the chosen files: {e}"))??;
+        Ok(kept.into_iter().map(|p| p.display().to_string()).collect())
+    }
+    #[cfg(not(mobile))]
     {
         let _ = app;
         Err("Choose files with the file dialog on this platform.".into())
@@ -415,11 +438,17 @@ fn dev_data_dir() -> Option<PathBuf> {
 
 /// Where received files go by default: a QuantumShield folder in the user's Downloads. On Android
 /// that is the shared Download folder, which the Files app shows; Tauri's download folder there is
-/// the app's private one (`Android/data/…`), which people cannot browse to.
+/// the app's private one (`Android/data/…`), which people cannot browse to. On iOS it is the app's
+/// Documents folder, which the Files app shows as On My iPhone › QuantumShield (`UIFileSharingEnabled`
+/// in Info.plist); the keys stay in Library, which it does not show.
 fn received_files_dir<R: Runtime>(app: &AppHandle<R>, data_dir: &std::path::Path) -> PathBuf {
     #[cfg(target_os = "android")]
     if let Ok(shared) = app.path().home_dir() {
         return shared.join("Download").join("QuantumShield");
+    }
+    #[cfg(target_os = "ios")]
+    if let Ok(docs) = app.path().document_dir() {
+        return docs;
     }
     app.path().download_dir().unwrap_or_else(|_| data_dir.join("Downloads")).join("QuantumShield")
 }
@@ -444,6 +473,11 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>, dirs: Option<Dirs>) -> Build
                     Dirs { data_dir, download_dir, low_memory_kdf: false }
                 }
             };
+            #[cfg(target_os = "ios")]
+            {
+                let data_dir = dirs.data_dir.clone();
+                std::thread::spawn(move || ios::remove_old(&data_dir));
+            }
             app.manage(AppState::new(dirs));
             Ok(())
         }),

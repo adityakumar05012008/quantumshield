@@ -22,7 +22,18 @@ export function isMobile(): boolean {
 }
 
 /** A folder as people find it. On Android, "/storage/emulated/0/Download/QuantumShield" is
- * "Download/QuantumShield": what the Files app shows under the phone's storage. */
+ * "Download/QuantumShield": what the Files app shows under the phone's storage. On iOS the app's
+ * Documents folder is what the Files app shows as On My iPhone › QuantumShield. */
 export function shownFolder(path: string): string {
-  return os === "android" ? path.replace(/^\/storage\/emulated\/\d+\//, "") : path;
+  if (os === "android") return path.replace(/^\/storage\/emulated\/\d+\//, "");
+  if (os === "ios") {
+    const at = path.lastIndexOf("/Documents");
+    if (at >= 0) {
+      // An iPad's web view says "Macintosh" in its user agent; an iPhone's says "iPhone".
+      const device = navigator.userAgent.includes("iPhone") ? "iPhone" : "iPad";
+      const rest = path.slice(at + "/Documents".length).split("/").filter(Boolean);
+      return ["Files", `On My ${device}`, "QuantumShield", ...rest].join(" › ");
+    }
+  }
+  return path;
 }

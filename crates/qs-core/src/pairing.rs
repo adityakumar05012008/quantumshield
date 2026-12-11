@@ -115,7 +115,7 @@ pub(crate) async fn accept_manual(inner: Arc<Inner>, conn: Connection, mut strea
     let from = conn.remote_address();
     let window = begin_manual_attempt(&mut lock(&inner.manual), now_s());
     let Some(window) = window else {
-        inner.log("security", format!("Refused a pairing request from {from}: pairing by address is not open."));
+        inner.alert(format!("Refused a pairing request from {from}: pairing by address is not open."));
         conn.close(close_code::NOT_ACCEPTING.into(), b"");
         return;
     };
@@ -154,7 +154,7 @@ pub(crate) async fn accept_invite(inner: Arc<Inner>, conn: Connection, mut strea
     let from = conn.remote_address();
     let taken = begin_invite_attempt(&mut lock(&inner.invitation), now_s());
     let Some((invite_id, invitation)) = taken else {
-        inner.log("security", format!("Refused a pairing request from {from}: no invitation is open."));
+        inner.alert(format!("Refused a pairing request from {from}: no invitation is open."));
         conn.close(close_code::NOT_ACCEPTING.into(), b"");
         return;
     };

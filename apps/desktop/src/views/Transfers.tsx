@@ -121,7 +121,6 @@ function Names({ t }: { t: TransferInfo }) {
   );
 }
 
-/** Apps, installers and scripts in an offer: they can run programs when opened. */
 /** What the operating system itself does before a received program runs. */
 function osCheck(): string {
   switch (osName()) {
@@ -131,13 +130,22 @@ function osCheck(): string {
       return "Received files are marked as downloaded, so Windows warns before running them.";
     case "Android":
       return "Android asks before installing an app, and only if you allow installs from this source.";
+    case "iOS":
+      return "Received files are never executable. iOS does not install apps from files, and installs a configuration profile only after you confirm it in Settings.";
     default:
       return "Received files are never executable.";
   }
 }
 
+/** Apps, installers and scripts in an offer: they can run programs when opened. */
 function Runnable({ t }: { t: TransferInfo }) {
   const n = t.runnable_count;
+  const it = n === 1 ? "It" : "They";
+  // iOS runs no programs from files; the risk is opening them later on a computer.
+  const runs =
+    osName() === "iOS"
+      ? `${it} could run programs if opened on a computer.`
+      : `${it} can run programs on this ${isMobile() ? "phone" : "computer"} when opened.`;
   const more = n - t.runnable.length;
   return (
     <div className="notice" role="note">
@@ -148,8 +156,7 @@ function Runnable({ t }: { t: TransferInfo }) {
         </strong>
       </p>
       <p>
-        {n === 1 ? "It" : "They"} can run programs on this {isMobile() ? "phone" : "computer"} when opened. Accept only if
-        you expected {n === 1 ? "it" : "them"} from {t.peer_name}. {osCheck()}
+        {runs} Accept only if you expected {n === 1 ? "it" : "them"} from {t.peer_name}. {osCheck()}
       </p>
     </div>
   );
@@ -228,7 +235,7 @@ function TransferCard({ t, notify }: { t: TransferInfo; notify: (m: string, bad?
             {t.received.slice(0, 200).map((f) => (
               <li key={f.path}>
                 {isMobile() ? (
-                  // Phones: no folder to reveal; the files are in Downloads, in the Files app.
+                  // Phones: no folder to reveal; the Files app shows the received files.
                   <span>{baseName(f.path)}</span>
                 ) : (
                   <button className="link" onClick={() => revealItemInDir(f.path).catch((e) => notify(errorText(e), true))}>

@@ -17,6 +17,15 @@ use crate::service::{Inner, lock};
 /// How long the table of expected tags stays valid.
 const TAG_TABLE_TTL: Duration = Duration::from_secs(10);
 
+/// What to check when beacons cannot be sent.
+#[cfg(target_os = "ios")]
+const LOCAL_NETWORK_HINT: &str = "Allow \"Local Network\" access for QuantumShield in Settings > Privacy & Security. \
+     A build without Apple's multicast permission cannot announce itself at all: on the other device, use \
+     Set address with this one's address.";
+#[cfg(not(target_os = "ios"))]
+const LOCAL_NETWORK_HINT: &str =
+    "On macOS, allow \"Local Network\" access for QuantumShield in System Settings > Privacy & Security.";
+
 pub(crate) async fn run(inner: Arc<Inner>, port: u16) {
     let bound = if inner.cfg.presence_unicast.is_empty() {
         PresenceSocket::bind(port)
@@ -157,7 +166,7 @@ async fn send_loop(inner: Arc<Inner>, sock: Arc<PresenceSocket>) {
                     warned = true;
                     inner.log(
                         "warning",
-                        format!("Cannot announce this device on the local network ({e}). On macOS, allow \"Local Network\" access for QuantumShield in System Settings > Privacy & Security."),
+                        format!("Cannot announce this device on the local network ({e}). {LOCAL_NETWORK_HINT}"),
                     );
                 }
             }
