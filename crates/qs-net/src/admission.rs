@@ -10,9 +10,10 @@
 //! * Each address has a token bucket ([`Limits::burst_per_ip`], refilled at
 //!   [`Limits::per_ip_per_minute`]).
 //! * An address that has not proved it can receive packets (QUIC address validation, RFC 9000
-//!   §8.1) is sent a stateless Retry instead of being refused whenever the endpoint is busy or
-//!   the address is over its rate. A forged source address therefore cannot use up a real
-//!   device's allowance, and the Retry costs only one small packet. QUIC's anti-amplification
+//!   §8.1) is sent a stateless Retry before anything else: it gets no slot, uses none of the
+//!   address's allowance and is never refused until it has answered. A forged source address
+//!   therefore cannot take a real device's slots or allowance (QS-VR-024). The Retry costs one
+//!   small packet and the client one round trip. QUIC's anti-amplification
 //!   limit (three times the bytes received, RFC 9000 §8) is enforced by quinn itself.
 //!
 //! Nothing here decides who may use QuantumShield; that is the preamble and QSH. This only keeps
@@ -29,7 +30,9 @@ pub struct Limits {
     pub max_active: usize,
     /// Connections handled at once from one IP address.
     pub max_active_per_ip: usize,
-    /// Above this many active connections, unvalidated addresses must complete a Retry first.
+    /// From this many active connections on, unvalidated addresses must complete a Retry
+    /// first. The default, 0, asks it of every one: an unproven connection admitted without it
+    /// would hold a slot of the address it claims (QS-VR-024).
     pub retry_above: usize,
     /// New connections one address may open in a burst.
     pub burst_per_ip: u32,
@@ -39,7 +42,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { max_active: 128, max_active_per_ip: 8, retry_above: 16, burst_per_ip: 20, per_ip_per_minute: 60 }
+        Self { max_active: 128, max_active_per_ip: 8, retry_above: 0, burst_per_ip: 20, per_ip_per_minute: 60 }
     }
 }
 
@@ -67,6 +70,8 @@ struct State {
     buckets: HashMap<IpAddr, Bucket>,
     refused: u64,
     retried: u64,
+    /// When the bucket table was last swept for idle entries.
+    swept_at_ms: Option<u64>,
 }
 
 /// Shared admission state.
@@ -98,6 +103,10 @@ impl Drop for Permit {
 
 /// Buckets kept at most; idle full ones are dropped first.
 const MAX_BUCKETS: usize = 4096;
+
+/// A full table is swept for idle buckets at most this often. A sweep reads every bucket, so
+/// without this a stream of new addresses would make every decision a sweep (QS-VR-024).
+const SWEEP_EVERY_MS: u64 = 100;
 
 impl Admission {
     /// New admission state with these limits.
@@ -142,7 +151,11 @@ impl Admission {
         let rate = f64::from(l.per_ip_per_minute) / 60_000.0;
         let burst = f64::from(l.burst_per_ip);
         if s.buckets.len() >= MAX_BUCKETS && !s.buckets.contains_key(&ip) {
-            s.buckets.retain(|_, b| b.tokens + now_ms.saturating_sub(b.at_ms) as f64 * rate < burst);
+            // Also when the clock has gone back.
+            if s.swept_at_ms.is_none_or(|t| now_ms.abs_diff(t) >= SWEEP_EVERY_MS) {
+                s.swept_at_ms = Some(now_ms);
+                s.buckets.retain(|_, b| b.tokens + now_ms.saturating_sub(b.at_ms) as f64 * rate < burst);
+            }
             if s.buckets.len() >= MAX_BUCKETS {
                 return retry(&mut s);
             }
@@ -250,5 +263,54 @@ mod tests {
             kept.push(p);
         }
         assert!(a.state.lock().unwrap().buckets.len() <= MAX_BUCKETS);
+    }
+
+    /// Packets with a forged source address (QS-VR-024): they never return a Retry, so they
+    /// must not take the slots or the allowance of the device whose address they carry.
+    #[test]
+    fn forged_packets_cannot_take_a_real_devices_slots() {
+        let a = Admission::new(Limits::default());
+        let victim = ip(7);
+        let mut held = Vec::new();
+        for _ in 0..100 {
+            let (d, p) = a.decide(victim, false, true, 0);
+            assert_eq!(d, Decision::Retry, "an unproven address must prove itself first");
+            held.push(p);
+        }
+        assert_eq!(a.active(), 0);
+        // The real device answers its Retry and is admitted.
+        assert_eq!(a.decide(victim, true, false, 0).0, Decision::Accept);
+    }
+
+    /// Many senders at once (QS-VR-024): the worst case for the bucket table is one full of
+    /// addresses that have all just connected, so none can be dropped, followed by a stream of
+    /// new addresses. Each is turned away without a sweep of the table each time, the tables stay
+    /// bounded, and once the buckets are idle again a new address gets in. The time per decision
+    /// is printed (`--nocapture`).
+    #[test]
+    fn many_senders_keep_the_tables_bounded() {
+        let a = Admission::new(Limits::default());
+        let addr = |n: u32| IpAddr::from((0x0A00_0000 + n).to_be_bytes());
+        for n in 0..MAX_BUCKETS as u32 {
+            let (d, p) = a.decide(addr(n), true, false, 0);
+            assert_eq!(d, Decision::Accept);
+            drop(p);
+        }
+        let new = 20_000;
+        let started = std::time::Instant::now();
+        for n in 0..new {
+            let (d, _) = a.decide(addr(MAX_BUCKETS as u32 + n), true, false, 0);
+            assert_eq!(d, Decision::Refuse);
+        }
+        eprintln!("{:?} per decision for a new address with the table full", started.elapsed() / new);
+        {
+            let s = a.state.lock().unwrap();
+            assert_eq!((s.buckets.len(), s.per_ip.len(), s.active), (MAX_BUCKETS, 0, 0));
+        }
+        // Within the sweep interval: still no room. A second later the buckets are full again
+        // (idle), and the next sweep makes room.
+        assert_eq!(a.decide(addr(1_000_000), true, false, SWEEP_EVERY_MS - 1).0, Decision::Refuse);
+        assert_eq!(a.decide(addr(1_000_001), true, false, 1_000).0, Decision::Accept);
+        assert_eq!(a.state.lock().unwrap().buckets.len(), 1);
     }
 }

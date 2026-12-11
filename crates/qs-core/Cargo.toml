@@ -27,6 +27,9 @@ rustix = { version = "1.1", default-features = false, features = ["std", "proces
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+# Counts live heap bytes in the load tests (tests/load.rs): a wrapper around the system
+# allocator with two atomic counters, no dependencies (reviewed 2026-12-11). Tests only.
+cap = "0.1.2"
 
 [lints]
 workspace = true

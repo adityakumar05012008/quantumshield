@@ -6,7 +6,16 @@ name: ci
 on:
   push:
   pull_request:
-  workflow_dispatch: # also starts the 1-hour libFuzzer job (manual only: 7 targets × 1 hour)
+  workflow_dispatch: # manual runs can also start the 1-hour libFuzzer job and longer load tests
+    inputs:
+      libfuzzer:
+        description: "Run libFuzzer for 1 hour per target (7 targets)"
+        type: boolean
+        default: true
+      load_secs:
+        description: "Length of each load-test flood, in seconds"
+        type: string
+        default: "20"
 
 permissions:
   contents: read
@@ -45,6 +54,9 @@ jobs:
         # The roadmap also asks for macOS x64; add an Intel macOS runner when one is available.
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    # A hung test fails the job after an hour instead of holding it for GitHub's 6-hour limit.
+    # Normal runs take under 15 minutes; a manual run with 5-minute load tests, about 30.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: rustup toolchain install
@@ -59,6 +71,13 @@ jobs:
         run: cargo test --release -p qs-fuzz --test stable_runner
         env:
           QS_FUZZ_ITERS: "20000"
+      # Floods against a real device on loopback (QS-VR-001, QS-VR-024), with its CPU time and
+      # memory in the log. The many-sender test needs loopback addresses beyond 127.0.0.1, which
+      # the macOS runner does not have, so it runs on Linux and Windows only.
+      - name: Load tests (20-second floods)
+        run: cargo test --release -p qs-core --test load -- --ignored --nocapture --test-threads=1
+        env:
+          QS_LOAD_SECS: ${{ inputs.load_secs || '20' }}
 
   desktop:
     name: desktop app (macOS)
@@ -113,7 +132,7 @@ jobs:
 
   fuzz:
     name: libFuzzer, 1 h per target
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.libfuzzer
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

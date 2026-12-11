@@ -173,7 +173,7 @@ STRIDE category in brackets: **S**poofing, **T**ampering, **R**epudiation, **I**
 | T-26 | Compromised update channel or CDN | Ed25519 (Tauri) **and** ML-DSA-87 release signature, chained to an offline SLH-DSA root. Version monotonicity (no rollback). | Compromise of both signing keys. Keys are kept offline, with a documented ceremony. |
 | T-27 | Compromised build machine | Reproducible builds (Stage 9). Independent rebuild verification. Signed provenance (SLSA-style attestations). | Partial until reproducibility is achieved on all three platforms |
 
-### 6.4 STRIDE by entry point, with implementation status (2026-12-10)
+### 6.4 STRIDE by entry point, with implementation status (updated 2026-12-11)
 
 §6.1–§6.3 list threats as the design meets them. This section goes the other way. It takes each place where an attacker can reach QuantumShield, gives the STRIDE threats there, and says what is actually built:
 
@@ -207,12 +207,13 @@ Evidence names a test, a document or an entry in the [vulnerability register](vu
 |---|---|---|---|---|---|
 | EP-1 | S | A stranger connects directly (T-12) | QSH accepts only pinned, non-revoked identities. There is no signaling server yet, so the port is open to anyone, not only after an authenticated signal as T-12 plans. | ◐ | `qs-core` two-device tests; QS-DOC-05 |
 | EP-1 | T | Packets changed or injected (T-3) | QUIC with TLS 1.3, key exchange X25519MLKEM768 only; no session tickets, resumption or early data | ✓ | `no_resumption_no_tickets_no_early_data` |
-| EP-1 | D | Connection flood makes the device run handshakes (T-11) | Admission before any handshake: 128 at once, 8 per address, a rate per address, and stateless Retry for unproven addresses | ✓ | QS-VR-001; flood test |
+| EP-1 | D | Connection flood makes the device run handshakes (T-11) | Admission before any handshake: 128 at once, 8 per address, a rate per address. Every unproven address must answer a stateless Retry first, so forged addresses get no slots | ✓ | QS-VR-001, QS-VR-024; flood test; [load tests](test-reports/load-tests.md) |
+| EP-1 | D | Many real addresses at once (distributed flood) | Slots and the rate table are bounded, and the live heap levelled off in the load tests (at most 44 MiB). New devices can still be kept out until the flood ends (2–3% got in while 250 addresses held connections open), and CPU grows with the packet rate | ◐ | [load tests](test-reports/load-tests.md), loopback only; QS-VR-001 residual risk |
 | EP-1 | E | A malformed message exploits a parser (T-18) | Memory-safe Rust with `unsafe_code = "forbid"` for the workspace; length-checked decoders | ✓ | fuzz targets `decoders`, `handshake`, `network` |
 | EP-1 | I | A port scan shows something listens (T-12) | Nothing beyond the port | ◐ | accepted (minor) |
 | EP-2 | S/T | Forged or replayed beacons | A beacon only says where to try; the session that follows must authenticate (EP-4) | ◐ | QS-DOC-05 |
 | EP-2 | I | Beacons reveal that a device is there and roughly how many pairings it has | Tags change every minute and do not name the paired devices | ◐ | known limitations §5 |
-| EP-2 | D | Beacon flood | Not assessed | ? | (none) |
+| EP-2 | D | Beacon flood | A datagram with an unknown tag is dropped after one table lookup; a replayed real beacon after decryption and the replay check. The system drops what the device cannot take. In the load tests a flood cost the device 76–121% of one core | ✓ | `a_flood_of_discovery_beacons_is_dropped_and_the_paired_device_stays_visible` ([load tests](test-reports/load-tests.md)) |
 | EP-3 | S | Man in the middle at pairing (T-9) | An invitation carries the inviter's device ID and a 256-bit secret. Without one, both users compare fingerprints, and the app refuses to approve without that confirmation. | ✓ | Tamarin: agreement both ways and key secrecy for both pairing modes, plus a negative check showing the attack without the comparison (`formal/README.md`); QS-VR-015 |
 | EP-3 | S | The visual identicon of §9 item 2 | Not built: the full fingerprint is shown in groups instead | ✗ | (none) |
 | EP-3 | S | A device name that reads like another one, using text-direction characters (CWE-451) | Refused in names and labels typed here; shown as U+FFFD when they come from a paired device or from storage | ✓ | QS-VR-019 |
