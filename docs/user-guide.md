@@ -84,7 +84,25 @@ cd apps/desktop && npm ci && npx tauri ios build --debug --target aarch64-sim
 
 The app is `apps/desktop/src-tauri/gen/apple/build/arm64-sim/QuantumShield.app`. Install it with `xcrun simctl install booted <path to the app>`, or drag it onto the Simulator window. `scripts/ios-sim-test.sh` runs the engine's tests inside the Simulator.
 
-**On your own iPhone or iPad.** A build for a real device must be signed by an Apple Developer team: set `APPLE_DEVELOPMENT_TEAM`, or open the project in Xcode (`npx tauri ios open`) and choose your team under Signing & Capabilities, then build with `npx tauri ios build` or run it from Xcode. This has not been tried yet. Finding other devices over Wi-Fi also needs Apple's multicast networking entitlement, which Apple grants on request; without it, use **Set address…** (§6).
+**On your own iPhone or iPad.** iOS installs only apps signed by an Apple Developer team. A free Apple ID gives you a Personal Team, which is enough for your own devices; the paid Apple Developer Program is needed only for TestFlight, the App Store, or apps that keep working for more than 7 days. This has not been tried on a real device yet.
+
+Once:
+
+1. Sign in to Xcode with your Apple ID: Xcode → Settings → Accounts → **+** → Apple Account.
+2. Connect the iPhone or iPad to the Mac by cable, unlock it, and tap **Trust**.
+3. On the device, turn on **Developer Mode** (Settings → Privacy & Security → Developer Mode; it is listed once the device has been connected to the Mac) and let it restart.
+
+Then, from the repository:
+
+```bash
+scripts/ios-device-install.sh
+```
+
+It finds the connected device and the team signed in to Xcode, builds the app (release) signed by that team, installs it and starts it. With more than one device or team, name the device as an argument or set `APPLE_DEVELOPMENT_TEAM` to the team ID; the script lists them. Run it from Terminal rather than building in Xcode's window: the build runs `npm` and `cargo`, which Xcode usually cannot find on its own.
+
+The first time, iOS will not open the app until you trust your certificate on the device: Settings → General → VPN & Device Management → your Apple ID → **Trust**. With a Personal Team, the app stops opening after 7 days; run the script again to reinstall it. Installing over the app keeps its data (identity, paired devices, received files).
+
+Finding other devices over Wi-Fi needs Apple's multicast networking entitlement, which Apple grants only to paid developer accounts, on request. Without it, devices are not found automatically: on a device's card, use **Set address…** with the address shown under the other device's **This device → Reachable at** (§6).
 
 When QuantumShield first looks for your devices, iOS asks to let it **find devices on your local network**. Choose **Allow**. If you declined, turn on QuantumShield in Settings → Privacy & Security → Local Network.
 

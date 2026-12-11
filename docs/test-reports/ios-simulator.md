@@ -52,7 +52,7 @@ macOS (Apple silicon) host. Xcode 27.2, iOS Simulator iPhone 17 with iOS 27.2. R
 ## 5. Not tested
 
 * A real iPhone or iPad, other iOS versions, landscape and the iPad layout.
-* Signing, provisioning and installing on a device. A build for a real device needs an Apple Developer team, and Wi-Fi discovery there needs the multicast entitlement, which Apple grants on request. Without it, an iPhone finds other devices only through an address set by hand.
+* Signing, provisioning and installing on a device. The release build for devices (`arm64`) compiles and packages without signing; `scripts/ios-device-install.sh` (signing with your team, installing, starting) has been tried only up to finding no device connected. A build for a real device needs an Apple Developer team, and Wi-Fi discovery there needs the multicast entitlement, which Apple grants on request. Without it, an iPhone finds other devices only through an address set by hand.
 * Scanning a QR code with a real camera (the Simulator has none).
 * Wi-Fi discovery between the phone and another device.
 * Long transfers, the app in the background, iOS stopping the app during a transfer, and resuming afterwards on the phone.
