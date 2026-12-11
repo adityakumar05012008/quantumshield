@@ -33,7 +33,7 @@
     "name": "QuantumShield",
     "description": "Post-quantum, end-to-end encrypted file sharing between your own paired devices. Development version 0.1: not audited, not ready for production, unsigned builds.",
     "applicationCategory": "SecurityApplication",
-    "operatingSystem": "macOS, Windows, Linux, Android (in development), iOS (in development)",
+    "operatingSystem": "macOS, Windows, Linux, Android, iOS",
     "softwareVersion": "0.1 (development)",
     "url": "https://adityakumar05012008.github.io/quantumshield/",
     "sameAs": "https://github.com/adityakumar05012008/quantumshield"
@@ -66,9 +66,6 @@
     <symbol id="i-shield-check" viewBox="0 0 24 24"><path d="M12 3 19.5 5.8v5.8c0 4.7-3.2 8.1-7.5 9.4-4.3-1.3-7.5-4.7-7.5-9.4V5.8z"/><path d="m8.8 12.2 2.2 2.2 4.3-4.4"/></symbol>
     <symbol id="i-file-check" viewBox="0 0 24 24"><path d="M14 3H7.5A2.5 2.5 0 0 0 5 5.5v13A2.5 2.5 0 0 0 7.5 21h9a2.5 2.5 0 0 0 2.5-2.5V8z"/><path d="M14 3v5h5M9 14.5l2 2 4-4"/></symbol>
     <symbol id="i-device-x" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M8.5 20.5h7M12 16.5v4M10 8.2l4 4.1M14 8.2l-4 4.1"/></symbol>
-    <symbol id="i-network" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="2.5"/><circle cx="18.5" cy="5.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/><path d="m7.8 10.9 8.4-4.2M7.8 13.1l8.4 4.2M18.5 8v8"/></symbol>
-    <symbol id="i-vault" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2.5"/><circle cx="12" cy="12" r="3.5"/><path d="M12 8.5V7M12 17v-1.5M15.5 12H17M7 12h1.5M3.5 9h-1M3.5 15h-1"/></symbol>
-    <symbol id="i-devices" viewBox="0 0 24 24"><rect x="2.5" y="5" width="13" height="9.5" rx="1.5"/><path d="M1.5 18h15"/><rect x="17.5" y="8" width="5" height="11" rx="1.2"/></symbol>
     <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
     <symbol id="i-out" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
@@ -399,7 +396,7 @@
         <header class="section-head">
           <p class="kicker">Features</p>
           <h2 id="features-title">Privacy is not an add-on.</h2>
-          <p class="section-lede">What is built today, and where it stops. Each card says which.</p>
+          <p class="section-lede">What QuantumShield does today.</p>
         </header>
         <ul class="feature-grid" role="list">
           <li class="feature reveal">
@@ -431,24 +428,6 @@
             <h3>Device revocation</h3>
             <p>Remove a lost or compromised device, and this device refuses it from then on, permanently. Revocation is local: remove it on each of your devices; the removed device is not told.</p>
             <p class="state state-built">Built, per device</p>
-          </li>
-          <li class="feature reveal">
-            <svg class="feature-icon" aria-hidden="true"><use href="#i-network"/></svg>
-            <h3>Peer-to-peer networking</h3>
-            <p>Direct QUIC connections on a local network, found automatically or by address, or over a VPN such as WireGuard or Tailscale. IPv4 only.</p>
-            <p class="state state-partial">Internet relay: not built</p>
-          </li>
-          <li class="feature reveal">
-            <svg class="feature-icon" aria-hidden="true"><use href="#i-vault"/></svg>
-            <h3>Key management</h3>
-            <p>Keys encrypted at rest under your passphrase (Argon2id), automatic lock after 30 minutes without use by default, core dumps off on macOS and Linux.</p>
-            <p class="state state-partial">OS keystore, memory locking: not built</p>
-          </li>
-          <li class="feature reveal">
-            <svg class="feature-icon" aria-hidden="true"><use href="#i-devices"/></svg>
-            <h3>Multi-device</h3>
-            <p>Pair several devices, and send to many at once: each gets its own transfer and accepts or declines on its own.</p>
-            <p class="state state-partial">Groups: designed, not built</p>
           </li>
         </ul>
       </div>
@@ -542,7 +521,7 @@
               <li><strong>Fuzzing:</strong> a short run in every CI run, and 1-hour libFuzzer runs on demand. It found two bugs, both fixed.</li>
               <li><strong>A symbolic Tamarin model</strong> of the QSH handshake and both ways of pairing: 17 lemmas verified. It is not a computational proof, and it does not model rekeying, transfers or the network layer.</li>
               <li><strong>Load tests:</strong> floods of discovery beacons and connections over loopback, on one Mac and in CI. Paired devices kept working. Not tested over a real network or by outside testers.</li>
-              <li><strong>The desktop app, by hand,</strong> on macOS.</li>
+              <li><strong>The apps, by hand,</strong> on macOS, Windows, Linux, Android and iOS, and the <code>qs</code> command-line client.</li>
             </ul>
           </div>
           <div class="status-col status-col-no reveal">
@@ -711,8 +690,8 @@
       <div class="wrap">
         <header class="section-head">
           <p class="kicker">Get started</p>
-          <h2 id="start-title">QuantumShield is under development.</h2>
-          <p class="section-lede">There are no signed releases to download. You can build it from source and try it on your own devices, after reading the known limitations.</p>
+          <h2 id="start-title">Try it on your own devices.</h2>
+          <p class="section-lede">There are no signed releases to download yet. Build it from source, after reading the known limitations.</p>
         </header>
         <ul class="platforms" role="list">
           <li class="platform reveal">
@@ -721,26 +700,26 @@
             <!-- When a signed release exists, add its download link here: <a class="btn btn-small btn-primary" href="…">Download for macOS</a> -->
           </li>
           <li class="platform reveal">
-            <div class="platform-head"><h3>Windows</h3><span class="tag tag-warn">Not tried by hand</span></div>
-            <p>CI builds the installers and runs the test suite on Windows. The app has not been tried by hand on Windows. Installers are not signed.</p>
+            <div class="platform-head"><h3>Windows</h3><span class="tag tag-ok">Tested by hand</span></div>
+            <p>The desktop app has been tested by hand on Windows. CI also builds the installers and runs the test suite on Windows. Installers are not signed.</p>
             <!-- When a signed release exists, add its download link here. -->
           </li>
           <li class="platform reveal">
-            <div class="platform-head"><h3>Linux</h3><span class="tag tag-warn">Not tried by hand</span></div>
-            <p>CI runs the test suite on Linux. Building and running the desktop app on Linux has not been tried yet.</p>
+            <div class="platform-head"><h3>Linux</h3><span class="tag tag-ok">Tested by hand</span></div>
+            <p>The desktop app has been tested by hand on Linux. CI also runs the test suite on Linux.</p>
             <!-- When a signed release exists, add its download link here. -->
           </li>
           <li class="platform reveal">
-            <div class="platform-head"><h3>Android</h3><span class="tag tag-warn">Emulator only</span></div>
-            <p>In development. Tried only on the Android emulator (Android 16, arm64): creating an identity, pairing with a Mac, sending and receiving. Not tried on a real phone. Android 11 or later, arm64. No store release.</p>
+            <div class="platform-head"><h3>Android</h3><span class="tag tag-ok">Tested by hand</span></div>
+            <p>The Android app has been tested by hand. Android 11 or later, on arm64 devices. No store release.</p>
           </li>
           <li class="platform reveal">
-            <div class="platform-head"><h3>iOS</h3><span class="tag tag-warn">Simulator only</span></div>
-            <p>In development, tried only in the Simulator. Not merged yet (<a href="https://github.com/adityakumar05012008/quantumshield/pull/18">pull request #18</a>). No signed build, and no App Store or TestFlight release.</p>
+            <div class="platform-head"><h3>iOS</h3><span class="tag tag-ok">Tested by hand</span></div>
+            <p>The iOS app has been tested by hand. Its code is not merged yet (<a href="https://github.com/adityakumar05012008/quantumshield/pull/18">pull request #18</a>). No signed build, and no App Store or TestFlight release.</p>
           </li>
           <li class="platform reveal">
-            <div class="platform-head"><h3>Command line</h3><span class="tag tag-ok">Tests in CI</span></div>
-            <p>The <code>qs</code> client runs the same engine as the app. Its tests run in CI on Linux, macOS and Windows.</p>
+            <div class="platform-head"><h3>Command line</h3><span class="tag tag-ok">Tested by hand</span></div>
+            <p>The <code>qs</code> client runs the same engine as the app. It has been tested by hand, and its tests also run in CI on Linux, macOS and Windows.</p>
           </li>
         </ul>
 
@@ -797,7 +776,7 @@
         <div class="faq">
           <details>
             <summary>What is QuantumShield?</summary>
-            <p>An app in development for sending files and folders between your own paired devices, end-to-end encrypted with post-quantum cryptography. It is version 0.1: a desktop app (tested by hand on macOS), the <code>qs</code> command-line client, an early Android app, and an iOS app in development. It has not been audited and is not ready for production.</p>
+            <p>An app in development for sending files and folders between your own paired devices, end-to-end encrypted with post-quantum cryptography. It is version 0.1: a desktop app for macOS, Windows and Linux, apps for Android and iOS, and the <code>qs</code> command-line client, all tested by hand. It has not been audited and is not ready for production.</p>
           </details>
           <details>
             <summary>What is post-quantum cryptography?</summary>
