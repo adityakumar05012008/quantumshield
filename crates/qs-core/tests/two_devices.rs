@@ -842,6 +842,52 @@ async fn offers_say_which_files_can_run_code() {
     b.shutdown().await;
 }
 
+/// Declining and quitting at once (what `qs receive --once` does) still tells the sender. The
+/// decline used to be lost when the session saw the stop before it had sent what the engine had
+/// queued, and the sender then waited for an answer that never came. One worker thread, and the
+/// decline and the stop come from a task on it, so the session sees both at once every round, as
+/// it sometimes did on a busy machine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_decline_reaches_the_sender_when_the_recipient_quits_straight_away() {
+    let d = Dir::new("decline-quit");
+    let a = device(&d.0, "a", "Alice").await;
+    let mut b = device(&d.0, "b", "Bob").await;
+    pair(&a, &b).await;
+    let b_id = b.me().device_id;
+    let f = d.0.join("declined.txt");
+    std::fs::write(&f, b"no thanks").unwrap();
+    for round in 0..6 {
+        let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+        let id = a.send(&b_id, vec![f.clone()], String::new()).await.unwrap();
+        wait_for(&mut eb, "offer", |e| match e {
+            CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::AwaitingDecision => Some(()),
+            _ => None,
+        })
+        .await;
+        let (b2, id2) = (b.clone(), id.clone());
+        tokio::spawn(async move {
+            b2.decline(&id2).unwrap();
+            b2.shutdown().await;
+        })
+        .await
+        .unwrap();
+        let reason = wait_for(&mut ea, &format!("the decline on A (round {round})"), |e| match e {
+            CoreEvent::Transfer(t) if t.id == id => match &t.state {
+                TransferState::Failed { reason } => Some(reason.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .await;
+        assert!(reason.contains("declined"), "round {round}: {reason}");
+        drop(b);
+        b = Core::unlock(cfg(&d.0, "b"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+        a.set_peer_address(&b_id, b.local_addr().unwrap()).unwrap();
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
 /// A device name with a text-direction character could make one device look like another on the
 /// pairing screen (qs_proto::text). It is refused before anything is created.
 #[tokio::test]
