@@ -169,7 +169,9 @@ function Main({
         case "log": {
           const { type: _type, ...l } = e;
           setLog((list) => [...list.slice(-999), l]);
-          if (l.level === "security") notify(l.message, true);
+          // Only what the user did not do: their own actions (an invitation, a pairing, a
+          // revocation) are reported where they happen, or by their own events.
+          if (l.alert) notify(l.message, true);
           break;
         }
         case "pairing_confirm":

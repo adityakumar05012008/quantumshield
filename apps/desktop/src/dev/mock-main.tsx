@@ -148,10 +148,10 @@ const transfers: TransferInfo[] = [
   },
 ];
 const log: LogEntry[] = [
-  { time_ms: now - 3_600_000, level: "info", message: "Started. Listening on UDP 0.0.0.0:47801 (QUIC, TLS 1.3 with X25519MLKEM768)." },
-  { time_ms: now - 600_000, level: "info", message: 'Secure session c0e52812 with "Travel laptop" (Standard (X25519 + ML-KEM-768, ML-DSA)).' },
-  { time_ms: now - 300_000, level: "security", message: "Refused a connection from 192.168.1.77:52110: it is not from a paired device." },
-  { time_ms: now - 200_000, level: "warning", message: 'Could not reach "Office PC" at 192.168.1.40:47801: no answer' },
+  { time_ms: now - 3_600_000, level: "info", alert: false, message: "Started. Listening on UDP 0.0.0.0:47801 (QUIC, TLS 1.3 with X25519MLKEM768)." },
+  { time_ms: now - 600_000, level: "info", alert: false, message: 'Secure session c0e52812 with "Travel laptop" (Standard (X25519 + ML-KEM-768, ML-DSA)).' },
+  { time_ms: now - 300_000, level: "security", alert: true, message: "Refused a connection from 192.168.1.77:52110: it is not from a paired device." },
+  { time_ms: now - 200_000, level: "warning", alert: false, message: 'Could not reach "Office PC" at 192.168.1.40:47801: no answer' },
 ];
 
 let autoLock = 30;

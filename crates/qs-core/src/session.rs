@@ -176,7 +176,7 @@ pub(crate) async fn accept(inner: Arc<Inner>, conn: Connection, mut streams: Str
         return;
     };
     let Some((peer, under_prev)) = identify(&inner, &env, &cb) else {
-        inner.log("security", format!("Refused a connection from {from}: it is not from a paired device."));
+        inner.alert(format!("Refused a connection from {from}: it is not from a paired device."));
         conn.close(close_code::UNKNOWN_PEER.into(), b"");
         return;
     };
@@ -213,7 +213,7 @@ pub(crate) async fn accept(inner: Arc<Inner>, conn: Connection, mut streams: Str
         }
         Ok(Err(e)) => {
             let name = inner.peer_name(&peer);
-            inner.log("security", format!("Session handshake with \"{name}\" failed: {e}"));
+            inner.alert(format!("Session handshake with \"{name}\" failed: {e}"));
             conn.close(close_code::QSH_FAILED.into(), b"");
         }
         Err(_) => conn.close(close_code::QSH_FAILED.into(), b""),
@@ -590,7 +590,7 @@ async fn run(
                     Ok(ev) => events = ev,
                     Err(e) => {
                         let name = inner.peer_name(&peer);
-                        inner.log("security", format!("Session with \"{name}\" failed: {e}"));
+                        inner.alert(format!("Session with \"{name}\" failed: {e}"));
                         clean = false;
                         break;
                     }
