@@ -5,6 +5,7 @@
 | Document | QS-DOC-01 |
 | Status | **Draft v0.1, for review** |
 | Date | 2026-12-10 |
+| Updated | 2026-12-18. The TLS key exchange is X25519MLKEM768 in every profile. The RFC 10024 and RFC 9954 citations are corrected. (ADR-0004) |
 | Stage | 1 (Research) |
 | Depends on | none |
 | Feeds | QS-DOC-02 Threat Model, QS-DOC-03 Cryptographic Architecture, QS-DOC-04 Roadmap |
@@ -24,7 +25,7 @@
 | R5 | AEAD | **AES-256-GCM**. All nonces are deterministic counters under single-purpose derived keys, with hard usage limits. | High |
 | R6 | KDF | **HKDF-SHA-384** with a TLS-1.3-style `Expand-Label` scheme. **Argon2id** (RFC 9106) wherever a human secret is involved. | High |
 | R7 | Session AKE | A **TLS-1.3-shaped SIGMA-I handshake** (ephemeral ML-KEM + ML-DSA signatures + HMAC Finished), run inside QUIC and **channel-bound** to the QUIC TLS exporter. It is not a novel AKE design, and it still needs a formal model before release (§4.1). | Medium-high |
-| R8 | Transport | **QUIC (quinn + rustls/aws-lc-rs, X25519MLKEM768 or MLKEM768)** over an **ICE-selected path** (STUN/TURN via **coturn**). Run a time-boxed bake-off against **iroh 1.0** in Stage 4. | Medium |
+| R8 | Transport | **QUIC (quinn + rustls/aws-lc-rs, X25519MLKEM768 only)** over an **ICE-selected path** (STUN/TURN via **coturn**). Run a time-boxed bake-off against **iroh 1.0** in Stage 4. | Medium |
 | R9 | File encryption | **STREAM-style chunked AEAD** (as in *age* and Tink streaming AEAD): per-transfer key, per-segment subkeys, counter nonces, a final-chunk flag, and AAD that binds each chunk to its manifest. Uses a **signed manifest** with a SHA-384 Merkle root and a whole-file SHA-384. | High |
 | R10 | Groups | v1: **admin-signed, hash-chained roster** with **epoch secrets** delivered over pairwise authenticated sessions, and rotation on every membership change. Re-evaluate **MLS (RFC 9420)** once PQ ciphersuites reach RFC and a vetted PQ MLS implementation exists. | Medium |
 | R11 | Desktop | **Tauri 2 + React + TypeScript**. All cryptography stays in the Rust core, and no secret ever crosses the IPC boundary into the WebView. | High |
@@ -56,9 +57,10 @@
 
 | Document | Status (as found) | Relevance |
 |---|---|---|
-| RFC 10024, *PQ/T Hybrid Key Agreement Mechanisms for TLS 1.3* | RFC | Establishes the "concatenate shared secrets, feed into the transcript-bound key schedule" hybrid approach that X25519MLKEM768 follows. QuantumShield's hybrid mode copies this pattern (§4.2). |
-| X25519MLKEM768 TLS group | Widely deployed | Used for the **outer QUIC/TLS layer**. Per Cloudflare's PQC support table it is on by default in rustls since 0.23.27. |
-| ML-KEM-only TLS group (MLKEM768) | Draft, implemented in `rustls-post-quantum` | Used for the outer layer in the **PQ-only** profile. |
+| RFC 10024, *Post-Quantum Traditional (PQ/T) Hybrid Key Agreement Mechanisms for TLS 1.3* | Proposed Standard RFC (August 2026); formerly `draft-ietf-tls-ecdhe-mlkem` | Defines the X25519MLKEM768 group (0x11EC) that the outer QUIC/TLS layer uses. Its construction follows RFC 9954: the shared secrets are concatenated and fed into the transcript-bound key schedule. QuantumShield's hybrid mode copies this pattern (§4.2). |
+| RFC 9954, *Hybrid key exchange in TLS 1.3* | Informational RFC (July 2026); formerly `draft-ietf-tls-hybrid-design` | The general hybrid design. It lets a client that supports hybrid groups fall back to a classical one if it is willing to. QuantumShield never does: X25519MLKEM768 only (ADR-0004). |
+| X25519MLKEM768 TLS group | RFC 10024; widely deployed | Used for the **outer QUIC/TLS layer in every profile**, and the only group offered or accepted (ADR-0004). Per Cloudflare's PQC support table it is on by default in rustls since 0.23.27. |
+| ML-KEM-only TLS group (MLKEM768) | Draft, implemented in `rustls-post-quantum` | **Not used.** It was planned for the outer layer in the PQ-only profile. ADR-0004 keeps X25519MLKEM768 in every profile. |
 | draft-connolly-cfrg-xwing-kem-11 (X-Wing) | Informational individual draft (Sep 2026), **not an RFC** | Considered for the hybrid KEM, deferred (§4.2). |
 | draft-irtf-cfrg-hybrid-kems-11 | CFRG draft (May 2026) | Generic hybrid-KEM constructions. Reference material for the reviewers. |
 | draft-ietf-hpke-pq-05 | WG draft (Jul 2026) | PQ HPKE. Candidate for future asynchronous (store-and-forward) delivery. |
@@ -157,9 +159,9 @@ The brief requires STUN, ICE and TURN. Standard ICE/STUN/TURN lets users self-ho
 
 ### 5.2 Outer transport security
 
-* **QUIC/TLS 1.3 via rustls with the aws-lc-rs provider**: `X25519MLKEM768` in the Standard profile, `MLKEM768` in the PQ-only and High profiles. The TLS key exchange is post-quantum, so even metadata inside QUIC (record sizes aside) has PQ confidentiality against passive recording.
+* **QUIC/TLS 1.3 via rustls with the aws-lc-rs provider**: `X25519MLKEM768` in every profile, and no other group (ADR-0004). The TLS key exchange is post-quantum, so even metadata inside QUIC (record sizes aside) has PQ confidentiality against passive recording.
 * QUIC certificates are **ephemeral per connection**. Their SHA-384 fingerprints are exchanged inside the **E2E-encrypted signaling messages** (the WebRTC "fingerprint in SDP" pattern), so the outer TLS layer is authenticated too. The application layer then binds to the QUIC **TLS exporter**, which defeats splicing between layers.
-* Signaling: WebSocket over TLS 1.3 (rustls, PQ hybrid key exchange preferred) to a self-hostable server.
+* Signaling: WebSocket over TLS 1.3 (rustls, X25519MLKEM768 only, with no classical fallback; ADR-0004) to a self-hostable server.
 
 ---
 
@@ -214,8 +216,8 @@ The brief requires STUN, ICE and TURN. Standard ICE/STUN/TURN lets users self-ho
 | Whether aws-lc-rs exposes ML-DSA **seed** import/export, or only PKCS#8 | Key storage format (32-byte seed vs 4 KB expanded key) | Stage 3, week 1 spike |
 | Whether aws-lc-rs ML-KEM `EncapsulationKey` parsing performs the FIPS 203 modulus check | IR-1 | Stage 3 KAT/negative-vector tests |
 | Whether aws-lc-rs ML-DSA supports the FIPS 204 **context string** | We use in-message labels either way (QS-DOC-03 §2.3), so this is not blocking | Stage 3 |
-| The rustls release that first offers a standalone `MLKEM768` group in the default provider (vs. only via `rustls-post-quantum`) | PQ-only outer layer | Stage 4 |
-| The exact scope of RFC 10024 vs. the separate ECDHE-MLKEM document | Citation accuracy only. The construction we copy is the same. | Before the v1.0 documents |
+| The rustls release that first offers a standalone `MLKEM768` group in the default provider (vs. only via `rustls-post-quantum`) | **Resolved 2026-12-18: not needed.** The outer layer uses X25519MLKEM768 in every profile (ADR-0004). | — |
+| The exact scope of RFC 10024 vs. the separate ECDHE-MLKEM document | **Resolved 2026-12-18.** They are one document: RFC 10024 is the former `draft-ietf-tls-ecdhe-mlkem`. The general hybrid design is RFC 9954 (§2.3). Checked against the RFC Editor's records. | — |
 | OpenMLS (or another Rust MLS) support for draft-ietf-mls-pq-ciphersuites with ML-DSA | MLS migration timing | Post-v1 review |
 | webrtc-rs maintenance cadence and TURN-over-TLS support | Connectivity on restrictive networks | Stage 4 bake-off |
 | Claims in ePrint 2026/192 and 2026/670 (author's own reporting) | Background only. We do not use libcrux. | n/a |

@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Document | Plan for the owner's decision. Not a specification. |
-| Status | **Proposal. Nothing in it is built or tested.** The decisions in §9 are the owner's. |
+| Document | Plan, with the owner's decisions recorded in [ADR-0004](adr/0004-private-network-approach.md). Not a specification. |
+| Status | **Recommendations accepted by the owner on 2026-12-18, except N7, which stays open. Nothing in this plan is built or tested.** |
 | Date | 2026-12-18 |
 | Depends on | QS-DOC-01 §5 (networking research), QS-DOC-02 (threat model), QS-DOC-03 §3, §6, §12, QS-DOC-04 Gate 0 (D2, D7, D8) and Stage 4, QS-DOC-05 §9, known limitations §2 and §4, vulnerability register (QS-VR-008, QS-VR-011), ADR-0003 |
 | Author | An AI coding agent working for the owner. **This is not an independent review.** |
@@ -16,7 +16,7 @@
 >
 > The owner's Mac mini is to be the first coordination node and an optional relay. It must never decrypt, and never hold keys or plaintext.
 >
-> **The recommendation, in short.**
+> **The recommendation, in short** (accepted by the owner on 2026-12-18; see §9).
 > 1. Build the private network **inside QuantumShield's own connections first** (option A, §3.1). Add IPv6, a coordination service on the Mac mini, standard NAT traversal (ICE with STUN) and a standard relay (TURN). File data already travels only inside authenticated QSH sessions, so strict mode becomes a policy over paths, not a second tunnel.
 > 2. **Wait on a system-wide VPN** (option B, §3.2: a virtual network interface for all apps) until option A works and there is a concrete need for other apps' traffic. It needs privileged components on every platform, and the paid Apple Developer Program on macOS and iOS.
 > 3. Keep the existing decisions:
@@ -73,8 +73,8 @@ Findings of this review:
 |---|---|---|---|
 | F1 | The endpoint binds `0.0.0.0` (IPv4 only). Invitations list only private and link-local IPv4 addresses. Presence uses IPv4 multicast only. | Direct IPv6, first in the requested order, cannot work. IPv6-only networks (NAT64) cannot be used. | A dual-stack socket, IPv6 addresses in invitations, and presence on IPv6 link-local multicast (stage N1) |
 | F2 | The negotiated TLS group is not checked after the handshake | No downgrade is possible today: one group is offered and one accepted. But nothing would fail if a later change widened the list. | A test that a handshake negotiates X25519MLKEM768 (0x11EC), and one that a peer offering only X25519 is refused |
-| F3 | The code and QS-DOC-05 cite `draft-ietf-tls-ecdhe-mlkem` | Out of date | Cite **RFC 10024** (Proposed Standard, August 2026), which defines X25519MLKEM768 as 0x11EC, and **RFC 9954** (Informational, July 2026) for the hybrid design. RFC 10024 does not itself forbid falling back to a classical group: refusing to is QuantumShield's own rule. |
-| F4 | QS-DOC-01 (R8, §5.2) says the PQ-only and High profiles would use MLKEM768 alone in TLS. The code uses X25519MLKEM768 in every profile. | The documents and the code disagree | Decide (§9, N8). The request asks for hybrid always. |
+| F3 | `crates/qs-net/src/tls.rs` cites `draft-ietf-tls-ecdhe-mlkem`. QS-DOC-01 §8 lists the scope of RFC 10024 as unconfirmed. | Out of date | Cite **RFC 10024** (Proposed Standard, August 2026), the former ECDHE-MLKEM draft, which defines X25519MLKEM768 as 0x11EC. Cite **RFC 9954** (Informational, July 2026) for the hybrid design. RFC 10024 does not itself forbid falling back to a classical group: refusing to is QuantumShield's own rule. QS-DOC-01 is now corrected (ADR-0004). The code comment changes in stage N1. |
+| F4 | QS-DOC-01 (R8, §5.2) says the PQ-only and High profiles would use MLKEM768 alone in TLS. The code uses X25519MLKEM768 in every profile. | The documents and the code disagree | Decided (§9, N8): X25519MLKEM768 only. QS-DOC-01 and QS-DOC-03 now say so. |
 | F5 | The QUIC certificate is ECDSA P-256 | Authentication at the TLS layer is classical. That is acceptable only because QSH authenticates devices with ML-DSA and binds itself to the connection. | Describe the transport as "hybrid post-quantum key exchange, with device authentication by ML-DSA in QSH" |
 | F6 | quinn supports connection migration (a device changing networks mid-transfer), but it is untested | Moving between Wi-Fi and mobile data may drop transfers | Test in stage N1 |
 | F7 | One socket both listens and connects | Good for hole punching: the source port a NAT sees is the listening port | Keep |
@@ -280,7 +280,7 @@ An attacker who controls the Mac mini could see IP addresses, timing and volumes
 | 1 | AEAD | Gate 0 D2: AES-256-GCM only. XChaCha20-Poly1305 was rejected because it adds a second provider. | AES-256-GCM or XChaCha20-Poly1305 | Keep AES-256-GCM only. Option B with WireGuard would conflict with this. |
 | 2 | Connectivity | D8: ICE/STUN/TURN (coturn) and QUIC, with a one-week iroh comparison. Stage 4 asks for a rented server and a domain. | The Mac mini as the first node; relay on an authorised device | Compatible: the Mac mini takes the rented server's place if it can be reached (§5.1) |
 | 3 | Keys in OS storage | QS-DOC-01 R12 and ADR-0003 plan it. QS-VR-008 is open and was deferred by the owner. | Keys in OS secure storage | The owner's decision (§9, N7). Tests keep using a stand-in, never the real keychain. |
-| 4 | TLS profiles | QS-DOC-01 says the PQ-only and High profiles would use MLKEM768 alone. The code uses the hybrid group everywhere. | Hybrid always | Make "X25519MLKEM768 only" the rule and correct the documents (F4) |
+| 4 | TLS profiles | QS-DOC-01 says the PQ-only and High profiles would use MLKEM768 alone. The code uses the hybrid group everywhere. | Hybrid always | Make "X25519MLKEM768 only" the rule and correct the documents (F4). Done (ADR-0004). |
 | 5 | Mobile | Roadmap: mobile in v2. The Android and iOS apps are in progress now. | The network on every device | Option A works the same way on phones. Option B on iOS needs the paid membership. |
 | 6 | Groups | D7: QuantumShield's own group key management, not built | Device groups with key rotation and revocation | Pairwise first; device introductions next (listed for v1.1); groups later (stage N4) |
 | 7 | Review | QS-VR-011: no independent review | — | Services reachable from the internet add attack surface: have them reviewed before relying on them for sensitive files |
@@ -294,7 +294,7 @@ Each stage ends with its tests, and with the threat model, the known limitations
 
 | Stage | What | Needs from the owner | Done when | Size |
 |---|---|---|---|---|
-| N0 | Decisions (§9). The Mac mini's reachability (§5.1). | Answers; the three facts in §5.1 | The decisions are recorded in an ADR | — |
+| N0 | Decisions (§9). The Mac mini's reachability (§5.1). | Answers; the three facts in §5.1 | The decisions are recorded in an ADR. Done: ADR-0004 (2026-12-18). Still open: the three facts in §5.1, and N7. | — |
 | N1 | Without servers: dual-stack IPv6 (endpoint, invitations, presence); candidate addresses tried in parallel; path type and round-trip time for each device; a connection migration test; negotiated-group tests (F2); updated citations (F3) | — | Two devices transfer files on an IPv6-only network (NAT64) and on a dual-stack one. A transfer carries on after switching from Wi-Fi to wired. | Small to medium |
 | N2 | The coordination service (QS-DOC-03 §6) on the Mac mini or a rented server: mailboxes, rate limits, logs without identities or payloads, a pinned server key, a signal before every session (F9). Create network, Join network, Connect. | A reachable machine and a name (§5) | Two devices on different networks find each other through it. The malicious-server tests (dropped, replayed, forged and injected signals) cannot produce a session with the wrong device. | Medium |
 | N3 | NAT traversal and relay: ICE with STUN, TURN (coturn) on the node, QUIC over the chosen path. The one-week iroh comparison, with an ADR. Strict mode as a path policy. | A second network for testing; a phone hotspot | Sessions succeed across the NAT test matrix, directly or relayed (the roadmap's target is 99%). The leak tests in §8 pass. | Large |
@@ -327,7 +327,10 @@ Tests on real networks in several countries need devices there, or rented server
 
 ## 9. Decisions for the owner
 
-Each decision has a recommendation, but none counts as accepted until the owner says so.
+**Status, 2026-12-18:**
+- The owner accepted every recommendation below. [ADR-0004](adr/0004-private-network-approach.md) records them.
+- N7 had no recommendation to accept, so it stays open.
+- N2 waits for the reachability check in §5.1.
 
 | # | Question | Recommendation | Why |
 |---|---|---|---|

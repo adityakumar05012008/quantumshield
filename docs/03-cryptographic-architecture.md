@@ -125,7 +125,7 @@ flowchart TB
     S["ML-KEM(+X25519) ephemeral · ML-DSA mutual auth · TLS-1.3-style key schedule · 4 record chains · KeyUpdate · PQ rekey"]
   end
   subgraph L0["L0 · Transport (untrusted for security claims)"]
-    Q["QUIC + TLS 1.3 (X25519MLKEM768 / MLKEM768) · cert fingerprints pinned via E2E signaling · ICE path (direct or TURN)"]
+    Q["QUIC + TLS 1.3 (X25519MLKEM768 only) · cert fingerprints pinned via E2E signaling · ICE path (direct or TURN)"]
   end
   L3 --> L2 --> L1 --> L0
 ```
