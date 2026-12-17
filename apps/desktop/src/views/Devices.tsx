@@ -6,11 +6,14 @@ export function Devices({
   peers,
   onAdd,
   onSendTo,
+  onConnecting,
   notify,
 }: {
   peers: PeerInfo[];
   onAdd: () => void;
   onSendTo: (peer: string) => void;
+  /** A connection attempt to this device has started. */
+  onConnecting: (peer: string) => void;
   notify: (msg: string, bad?: boolean) => void;
 }) {
   const [addressFor, setAddressFor] = useState<PeerInfo | null>(null);
@@ -60,7 +63,11 @@ export function Devices({
                 <button
                   onClick={() =>
                     api.connect(p.device_id).then(
-                      () => notify(`Connecting to ${p.name}…`),
+                      () => {
+                        // The core tries only a device whose address it knows.
+                        if (p.address) onConnecting(p.device_id);
+                        notify(`Connecting to ${p.name}…`);
+                      },
                       (e) => notify(errorText(e), true),
                     )
                   }
@@ -79,7 +86,9 @@ export function Devices({
           ))}
         </div>
       )}
-      {addressFor && <SetAddress peer={addressFor} onClose={() => setAddressFor(null)} notify={notify} />}
+      {addressFor && (
+        <SetAddress peer={addressFor} onClose={() => setAddressFor(null)} onConnecting={onConnecting} notify={notify} />
+      )}
       {revokeFor && <Revoke peer={revokeFor} onClose={() => setRevokeFor(null)} notify={notify} />}
       {renameFor && <Rename peer={renameFor} onClose={() => setRenameFor(null)} notify={notify} />}
     </section>
@@ -129,14 +138,28 @@ function Rename({ peer, onClose, notify }: { peer: PeerInfo; onClose: () => void
   );
 }
 
-function SetAddress({ peer, onClose, notify }: { peer: PeerInfo; onClose: () => void; notify: (m: string, bad?: boolean) => void }) {
+function SetAddress({
+  peer,
+  onClose,
+  onConnecting,
+  notify,
+}: {
+  peer: PeerInfo;
+  onClose: () => void;
+  onConnecting: (peer: string) => void;
+  notify: (m: string, bad?: boolean) => void;
+}) {
   const [addr, setAddr] = useState(peer.address ?? "");
   const [error, setError] = useState("");
   async function save() {
     try {
       await api.setPeerAddress(peer.device_id, addr);
       // "Save and connect": try now, not only when there is something to send.
-      await api.connect(peer.device_id).catch(() => {});
+      const started = await api.connect(peer.device_id).then(
+        () => true,
+        () => false,
+      );
+      if (started) onConnecting(peer.device_id);
       notify(`Connecting to ${peer.name} at ${addr.trim()}.`);
       onClose();
     } catch (e) {

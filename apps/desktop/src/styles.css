@@ -771,7 +771,8 @@ select.narrow {
   min-width: 18rem;
 }
 
-/* Galaxy: the banner above Devices, Send and Transfers, and the unlock and setup screens. */
+/* The breathing surface: the banner above Devices, Send and Transfers, and the unlock and setup
+   screens. */
 .hero {
   position: relative;
   max-width: 880px;
@@ -780,10 +781,10 @@ select.narrow {
   border-radius: 14px;
   overflow: hidden;
   border: 1px solid rgba(170, 160, 255, 0.16);
-  --core-x: 70%;
-  --core-y: 52%;
+  --focus-x: 72%;
+  --focus-y: 42%;
 }
-.hero-galaxy {
+.hero-surface {
   position: absolute;
   inset: 0;
 }
@@ -851,10 +852,10 @@ select.narrow {
   position: relative;
   min-height: 100%;
   overflow: hidden;
-  --core-x: 50%;
-  --core-y: 50%;
+  --focus-x: 34%;
+  --focus-y: 34%;
 }
-.space-galaxy {
+.space-surface {
   position: absolute;
   inset: 0;
 }

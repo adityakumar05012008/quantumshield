@@ -1,21 +1,23 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { api, type MeInfo, type PeerInfo, type TransferInfo } from "../api";
-import { GalaxyVisualizer } from "../galaxy/GalaxyVisualizer";
+import { LiveBreathingVisualizer, type Mood } from "../breathing/LiveBreathingVisualizer";
+import { isMobile } from "../platform";
 
-/** Unlock and setup: the galaxy behind the card. */
+/** Unlock and setup: the breathing surface behind the card, lit from the top left. */
 export function SpaceScreen({ children }: { children: ReactNode }) {
   return (
     <div className="space-screen space">
-      <GalaxyVisualizer className="space-galaxy" particleCount={7000} size={0.85} tilt={0.48} />
+      <LiveBreathingVisualizer className="space-surface" mobile={isMobile()} focusX={0.34} focusY={0.34} />
       <div className="space-content">{children}</div>
     </div>
   );
 }
 
 /**
- * The banner above Devices, Send and Transfers: connection, transfer and security status over
- * the galaxy, which reacts when a device connects, while files move and when a transfer
- * completes.
+ * The banner above Devices, Send and Transfers: connection, transfer and security status over the
+ * breathing surface, which breathes calmly when nothing is connected, a little more actively while
+ * a connection is being made and steadily once one is up; light travels across it while files
+ * move, and it brightens once when a transfer completes. All of it from the app's real state.
  */
 export function Hero({
   me,
@@ -23,6 +25,7 @@ export function Hero({
   transfers,
   completions,
   loaded,
+  connecting,
 }: {
   me: MeInfo;
   peers: PeerInfo[];
@@ -30,6 +33,8 @@ export function Hero({
   completions: number;
   /** The device list has been read at least once. */
   loaded: boolean;
+  /** A connection or a pairing is being made now. */
+  connecting: boolean;
 }) {
   const [logIntact, setLogIntact] = useState<boolean | null>(null);
   useEffect(() => {
@@ -50,19 +55,21 @@ export function Hero({
         ? "No devices connected right now"
         : `${connected} of ${peers.length} device${peers.length === 1 ? "" : "s"} connected`;
   const moving = [receiving > 0 && `Receiving ${receiving}`, sending > 0 && `Sending ${sending}`].filter(Boolean).join(" · ");
+  const mood: Mood = connecting ? "connecting" : loaded && connected > 0 ? "connected" : "idle";
+  const mobile = isMobile();
 
   return (
     <div className="hero space">
-      <GalaxyVisualizer
-        className="hero-galaxy"
-        particleCount={3800}
-        size={0.62}
-        centerX={0.7}
-        centerY={0.52}
-        tilt={0.68}
-        connections={loaded ? connected : undefined}
-        receiving={receiving}
+      {/* The lit fold sits on the right, away from the text. */}
+      <LiveBreathingVisualizer
+        className="hero-surface"
+        mobile={mobile}
+        focusX={mobile ? 0.8 : 0.72}
+        focusY={0.42}
+        intensity={mobile ? 0.85 : 1}
+        mood={mood}
         sending={sending}
+        receiving={receiving}
         completions={completions}
       />
       <div className="hero-text">

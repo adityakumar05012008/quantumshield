@@ -7,8 +7,24 @@ import type { LogEntry, PeerInfo, TransferInfo } from "../api";
 
 const now = Date.now();
 const fp = "26958 36017 98958 58904 95092 85074 89111 15361";
-let unlocked = false;
+// `?unlocked` starts past the unlock screen; `?idle` with nothing connected and nothing moving.
+let unlocked = location.search.includes("unlocked");
+const idle = location.search.includes("idle");
 const exists = !location.search.includes("fresh");
+
+// `?reduce-motion` answers the "reduce motion" media query as a system with that setting on does;
+// `?no-webgl` takes WebGL away, as on Linux systems whose WebKitGTK has it switched off.
+if (location.search.includes("reduce-motion")) {
+  const real = window.matchMedia.bind(window);
+  window.matchMedia = (query: string) => real(query.includes("prefers-reduced-motion") ? "(min-width: 0px)" : query);
+}
+if (location.search.includes("no-webgl")) {
+  const real = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, ...rest: unknown[]) {
+    if (type === "webgl" || type === "experimental-webgl" || type === "webgl2") return null;
+    return (real as (this: HTMLCanvasElement, ...a: unknown[]) => RenderingContext | null).call(this, type, ...rest);
+  } as typeof real;
+}
 // `?android` and `?ios` show the phone versions of the interface.
 const platform = location.search.includes("android") ? "android" : location.search.includes("ios") ? "ios" : "macos";
 // A stand-in pattern with the three corner squares of a real code; it decodes to nothing.
@@ -147,6 +163,10 @@ const transfers: TransferInfo[] = [
     updated_ms: now - 2 * 86_400_000 + 60_000,
   },
 ];
+if (idle) {
+  for (const p of peers) p.connected = false;
+  for (const t of transfers) if (t.state.kind === "running") t.state = { kind: "waiting_for_peer" };
+}
 const log: LogEntry[] = [
   { time_ms: now - 3_600_000, level: "info", alert: false, message: "Started. Listening on UDP 0.0.0.0:47801 (QUIC, TLS 1.3 with X25519MLKEM768)." },
   { time_ms: now - 600_000, level: "info", alert: false, message: 'Secure session c0e52812 with "Travel laptop" (Standard (X25519 + ML-KEM-768, ML-DSA)).' },
@@ -251,7 +271,7 @@ mockIPC(
 );
 
 // For driving the preview from the console: qsMock.pairing(), qsMock.connect(1),
-// qsMock.complete(), qsMock.emit({...}).
+// qsMock.transfer("receive"), qsMock.complete(), qsMock.emit({...}).
 (window as unknown as { qsMock: object }).qsMock = {
   emit: (payload: unknown) => emit("qs://event", payload),
   /** Device `i` connects (or, with `on = false`, disconnects). */
@@ -262,6 +282,25 @@ mockIPC(
       p.online = p.online || on;
     }
     return emit("qs://event", { type: "peers_changed" });
+  },
+  /** A transfer starts running, to or from the first device. */
+  transfer: (direction: "send" | "receive" = "send") => {
+    const t: TransferInfo = {
+      ...base,
+      id: `mm${transfers.length}`,
+      peer: peers[0]!.device_id,
+      peer_name: peers[0]!.name,
+      direction,
+      state: { kind: "running" },
+      names: [direction === "send" ? "drawings.zip" : "scans.pdf"],
+      files: 1,
+      total_bytes: 80_000_000,
+      done_bytes: 4_000_000,
+      created_ms: Date.now(),
+      updated_ms: Date.now(),
+    };
+    transfers.unshift(t);
+    return emit("qs://event", { type: "transfer", ...t });
   },
   /** The first running transfer completes. */
   complete: () => {

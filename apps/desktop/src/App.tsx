@@ -83,6 +83,9 @@ export function App() {
 
 type Tab = "devices" | "send" | "transfers" | "activity" | "device";
 
+/** The longest one connection attempt lasts in the core: CONNECT_TIMEOUT plus HANDSHAKE_TIMEOUT. */
+const CONNECT_ATTEMPT_MS = 20_000;
+
 interface Toast {
   id: number;
   text: string;
@@ -116,8 +119,12 @@ function Main({
   const [target, setTarget] = useState("");
   const [toasts, setToasts] = useState<Toast[]>([]);
   const toastId = useRef(0);
-  // Transfers that completed while the window was open (each plays the galaxy's sparkle once).
+  // Transfers that completed while the window was open (each brightens the surface once).
   const [completions, setCompletions] = useState(0);
+  // Connections the user asked for (Connect now, Save and connect), with when each attempt ends at
+  // the latest: the core gives one attempt 5 s to reach the device and 15 s for the handshake
+  // (qs-core session.rs). An attempt ends sooner once the device shows as connected.
+  const [attempts, setAttempts] = useState<Record<string, number>>({});
   const [loaded, setLoaded] = useState(false);
   const completed = useRef(new Set<string>());
 
@@ -234,9 +241,31 @@ function Main({
     return true;
   });
 
+  const noteConnecting = useCallback((peer: string) => {
+    setAttempts((a) => ({ ...a, [peer]: Date.now() + CONNECT_ATTEMPT_MS }));
+  }, []);
+  // Attempts end when their device connects or their time is up.
+  useEffect(() => {
+    const now = Date.now();
+    const live = Object.entries(attempts).filter(
+      ([id, until]) => until > now && !peers.some((p) => p.device_id === id && p.connected),
+    );
+    if (live.length !== Object.keys(attempts).length) {
+      setAttempts(Object.fromEntries(live));
+      return;
+    }
+    if (live.length === 0) return;
+    const next = Math.min(...live.map(([, until]) => until)) - now;
+    const t = setTimeout(() => setAttempts((a) => ({ ...a })), next + 50);
+    return () => clearTimeout(t);
+  }, [attempts, peers]);
+
   const pending = transfers.filter((t) => t.state.kind === "awaiting_decision").length;
   const active = transfers.filter((t) => t.state.kind === "running").length;
   const currentPairing = pairings[0];
+  // Really connecting now: an attempt the user started, joining with an invitation or an
+  // address, or a pairing waiting for its confirmation.
+  const connecting = Object.keys(attempts).length > 0 || joining || pairings.length > 0;
 
   const nav: { id: Tab; label: string; badge?: number }[] = [
     { id: "devices", label: "Devices" },
@@ -266,12 +295,20 @@ function Main({
       </nav>
       <main className="content">
         {(tab === "devices" || tab === "send" || tab === "transfers") && (
-          <Hero me={me} peers={peers} transfers={transfers} completions={completions} loaded={loaded} />
+          <Hero
+            me={me}
+            peers={peers}
+            transfers={transfers}
+            completions={completions}
+            loaded={loaded}
+            connecting={connecting}
+          />
         )}
         {tab === "devices" && (
           <Devices
             peers={peers}
             onAdd={() => setAdding(true)}
+            onConnecting={noteConnecting}
             onSendTo={(id) => {
               setTarget(id);
               setTab("send");
