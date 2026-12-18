@@ -1206,7 +1206,14 @@ async fn a_transfer_carries_on_when_the_sender_moves_to_a_new_socket() {
     assert!(p.connected);
     assert_eq!(p.address, Some(new.to_string()));
     assert_eq!((sessions_started(&a), sessions_started(&b)), (1, 1));
-    assert!(a.log().iter().any(|l| l.message.contains(&format!("moved to {new}"))), "{:?}", a.log());
+    // The session notices the move at its next once-a-second check, which can come after the
+    // transfer has finished.
+    let moved = format!("moved to {new}");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !a.log().iter().any(|l| l.message.contains(&moved)) {
+        assert!(tokio::time::Instant::now() < deadline, "{:?}", a.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     a.shutdown().await;
     b.shutdown().await;
 }
