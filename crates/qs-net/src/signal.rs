@@ -184,12 +184,22 @@ pub struct Counter(AtomicU64);
 impl Counter {
     /// The next value.
     pub fn next(&self) -> u64 {
+        self.reserve(1)
+    }
+
+    /// The first of `n` consecutive values, none of which is handed out again. Messages that
+    /// can arrive in any order (the copies of one beacon, the envelopes of connection attempts
+    /// made in parallel) take their counters from one block, which keeps them inside the
+    /// receiver's 64-message [`ReplayWindow`] whatever the order, as long as `n` ≤ 64. Counters
+    /// read from the clock alone would not: two messages a millisecond apart are 1024 apart.
+    pub fn reserve(&self, n: u64) -> u64 {
         let floor = now_ms().saturating_mul(1024);
         let mut cur = self.0.load(Ordering::Relaxed);
         loop {
-            let next = floor.max(cur.saturating_add(1));
-            match self.0.compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed) {
-                Ok(_) => return next,
+            let first = floor.max(cur.saturating_add(1));
+            let last = first.saturating_add(n.max(1) - 1);
+            match self.0.compare_exchange_weak(cur, last, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => return first,
                 Err(actual) => cur = actual,
             }
         }
@@ -237,6 +247,25 @@ mod tests {
             timestamp_ms: now_ms(),
             body: SignalBody::Presence { port: 47801, cert_fp: [7; 48] },
         }
+    }
+
+    #[test]
+    fn a_reserved_block_is_accepted_in_any_order_and_never_handed_out_again() {
+        let c = Counter::default();
+        let before = c.next();
+        let first = c.reserve(16);
+        assert!(first > before);
+        assert!(c.next() >= first + 16);
+        let mut w = ReplayWindow::default();
+        assert!(w.accept(c.next()), "a later message first");
+        for n in (first..first + 16).rev() {
+            assert!(w.accept(n), "{n}");
+        }
+        assert!((first..first + 16).all(|n| !w.accept(n)), "each once");
+        // Counters from the clock alone are too far apart for the window.
+        let (a, b) = (c.next(), c.reserve(1) + 1024);
+        let mut w = ReplayWindow::default();
+        assert!(w.accept(b) && !w.accept(a));
     }
 
     #[test]

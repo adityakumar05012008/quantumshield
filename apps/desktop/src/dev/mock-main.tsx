@@ -33,8 +33,8 @@ const me = {
   fingerprint: fp,
   profile: "Standard (X25519 + ML-KEM-768, ML-DSA)",
   signature: "ML-DSA-65",
-  listen: "0.0.0.0:47801",
-  addresses: ["192.168.1.24:47801"],
+  listen: "[::]:47801",
+  addresses: ["[fd5a:93c1:27e4:1:9c4e:2a17:61f3:b08d]:47801", "192.168.1.24:47801", "[fe80::1c2d:3e4f:5a6b:7c8d]:47801"],
   discovery: true,
 };
 const peers: PeerInfo[] = [
@@ -49,7 +49,9 @@ const peers: PeerInfo[] = [
     paired_at: now / 1000 - 86400 * 3,
     online: true,
     connected: true,
-    address: "192.168.1.31:47801",
+    address: "[fe80::8a1:4cff:fe3b:92d7%4]:47801",
+    path: "direct_ipv6",
+    rtt_ms: 3.2,
   },
   {
     device_id: "a1c4e9f0b7d2235e4a6f8c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f",
@@ -63,6 +65,8 @@ const peers: PeerInfo[] = [
     online: false,
     connected: false,
     address: null,
+    path: null,
+    rtt_ms: null,
   },
 ];
 const base = {
@@ -260,6 +264,9 @@ mockIPC(
     if (p) {
       p.connected = on;
       p.online = p.online || on;
+      p.path = on ? "direct_ipv4" : null;
+      p.rtt_ms = on ? 24.6 : null;
+      p.address = on ? "192.168.1.31:47801" : p.address;
     }
     return emit("qs://event", { type: "peers_changed" });
   },

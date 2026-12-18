@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use qs_core::{Config, Core, CoreEvent, TransferInfo, TransferState};
+use qs_core::{Config, Core, CoreEvent, PathKind, TransferInfo, TransferState};
 use qs_crypto::sig::SigAlg;
 use qs_identity::{Install, RevocationReason, Unlock, hex};
 use qs_proto::Suite;
@@ -41,7 +41,7 @@ usage: qs <command> --dir DIR [options]
   join     --invite TEXT [--yes]                     pair using another device's invitation
   join     --address HOST[:PORT] [--yes]             pair with a device that ran
                                                      `invite --by-address`
-  send     PEER PATH... [--note TEXT] [--connect IP:PORT] [--wait SECS]
+  send     PEER PATH... [--note TEXT] [--connect IP[:PORT]] [--wait SECS]
                                                      send files/folders; waits until verified
                                                      (gives up if the device is not reached
                                                      within SECS, default 120; 0 = no limit)
@@ -378,7 +378,7 @@ async fn cmd_send(args: &Args) -> Result<(), String> {
     let core = args.start().await?;
     let mut rx = core.subscribe();
     if let Some(a) = args.get("--connect") {
-        let addr: SocketAddr = a.parse().map_err(|_| "--connect needs IP:PORT")?;
+        let addr: SocketAddr = qs_core::parse_address(a).ok_or("--connect needs IP or IP:PORT")?;
         core.set_peer_address(&peer, addr).map_err(|e| e.to_string())?;
     }
     let wait: u64 = args.get("--wait").unwrap_or("120").parse().map_err(|_| "--wait needs a number of seconds")?;
@@ -501,7 +501,7 @@ commands:
   send PEER PATH...          send files or folders
   accept ID [DIR] | decline ID | cancel ID
   transfers                  all transfers
-  address PEER IP:PORT       where to reach a device that LAN discovery cannot see
+  address PEER IP[:PORT]     where to reach a device that LAN discovery cannot see
   rename PEER [NAME...]      your own name for a device (no NAME: its own name again)
   revoke PEER                revoke a device (permanent)
   log                        activity and security log
@@ -588,12 +588,14 @@ async fn run_command(core: &Core, w: &[&str]) -> Result<(), String> {
                 println!("no paired devices");
             }
             for p in peers {
-                let status = if p.connected {
-                    "connected"
-                } else if p.online {
-                    "online"
-                } else {
-                    "not seen"
+                let status = match (p.connected, p.path, p.rtt_ms) {
+                    (true, Some(path), Some(rtt)) => {
+                        let ip = if path == PathKind::DirectIpv6 { "IPv6" } else { "IPv4" };
+                        format!("connected (direct, {ip}, {rtt:.1} ms)")
+                    }
+                    (true, ..) => "connected".to_owned(),
+                    _ if p.online => "online".to_owned(),
+                    _ => "not seen".to_owned(),
                 };
                 println!(
                     "{}  \"{}\" ({})  {status}  {}",
@@ -643,7 +645,7 @@ async fn run_command(core: &Core, w: &[&str]) -> Result<(), String> {
             }
         }
         ["address", peer, addr] => {
-            core.set_peer_address(peer, addr.parse().map_err(|_| "need IP:PORT")?).map_err(e)?;
+            core.set_peer_address(peer, qs_core::parse_address(addr).ok_or("need IP or IP:PORT")?).map_err(e)?;
         }
         ["rename", peer, name @ ..] => core.rename_peer(peer, &name.join(" ")).map_err(e)?,
         ["revoke", peer] => core.revoke(peer, RevocationReason::Removed).map_err(e)?,

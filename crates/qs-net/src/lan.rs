@@ -141,22 +141,27 @@ impl PresenceSocket {
         self.v6.is_some()
     }
 
-    /// Sends one beacon carrying `envelope` everywhere it goes.
+    /// How many copies [`PresenceSocket::send`] sends, one for each destination: the IPv4 group,
+    /// each unicast target and each IPv6 interface.
+    #[must_use]
+    pub fn copies(&self) -> usize {
+        let main = self.main.as_ref().map_or(0, |c| c.dest.len());
+        let v6 = self.v6.as_ref().map_or(0, |m| m.ifaces.lock().unwrap_or_else(PoisonError::into_inner).len());
+        main + v6
+    }
+
+    /// Sends one beacon everywhere it goes. Each copy carries its own envelope from `seal`: a
+    /// receiver drops an envelope it has seen before as a replay, so copies that shared one
+    /// would teach it only the address of whichever copy arrived first.
     ///
     /// # Errors
-    /// [`NetError::Io`] when not one copy could be sent; [`NetError::Protocol`] if the beacon is
-    /// too large.
-    pub async fn send(&self, envelope: &[u8]) -> Result<(), NetError> {
-        let mut d = Vec::with_capacity(MAGIC.len() + envelope.len());
-        d.extend_from_slice(MAGIC);
-        d.extend_from_slice(envelope);
-        if d.len() > MAX_DATAGRAM {
-            return Err(NetError::Protocol("beacon too large"));
-        }
+    /// [`NetError::Io`] when not one copy could be sent; [`NetError::Protocol`] if a beacon is
+    /// too large; any error from `seal`.
+    pub async fn send(&self, mut seal: impl FnMut() -> Result<Vec<u8>, NetError>) -> Result<(), NetError> {
         let (mut sent, mut failed) = (false, None);
         if let Some(c) = &self.main {
             for dest in &c.dest {
-                match c.sock.send_to(&d, dest).await {
+                match c.sock.send_to(&beacon(seal()?)?, dest).await {
                     Ok(_) => sent = true,
                     Err(e) => failed = Some(NetError::io(e)),
                 }
@@ -165,6 +170,7 @@ impl PresenceSocket {
         if let Some(m) = &self.v6 {
             let ifaces = m.ifaces.lock().unwrap_or_else(PoisonError::into_inner).clone();
             for i in ifaces {
+                let d = beacon(seal()?)?;
                 // The zone of a link-local destination picks the interface; so does
                 // IPV6_MULTICAST_IF, which some systems look at instead.
                 let _ = SockRef::from(&m.sock).set_multicast_if_v6(i);
@@ -205,6 +211,17 @@ impl PresenceSocket {
             }
         }
     }
+}
+
+/// `"QS1P" ‖ envelope`, if it fits in [`MAX_DATAGRAM`].
+fn beacon(envelope: Vec<u8>) -> Result<Vec<u8>, NetError> {
+    let mut d = Vec::with_capacity(MAGIC.len() + envelope.len());
+    d.extend_from_slice(MAGIC);
+    d.extend_from_slice(&envelope);
+    if d.len() > MAX_DATAGRAM {
+        return Err(NetError::Protocol("beacon too large"));
+    }
+    Ok(d)
 }
 
 fn bind_v4(port: u16) -> Result<tokio::net::UdpSocket, NetError> {

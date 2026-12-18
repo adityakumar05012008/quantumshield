@@ -34,7 +34,7 @@ pub const PREAMBLE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAGIC_CONTROL: &[u8; 4] = b"QS1C";
 const MAGIC_BULK: &[u8; 4] = b"QS1B";
 
-/// QUIC application close codes (QS-DOC-05 §3.4).
+/// QUIC application close codes (QS-DOC-05 §3.1).
 pub mod close_code {
     /// Orderly close after QSH closed.
     pub const NORMAL: u32 = 0;
@@ -73,14 +73,14 @@ pub fn remote_address(conn: &Connection) -> SocketAddr {
 
 /// A UDP socket bound to `addr`. On the IPv6 wildcard address it is dual-stack: it fails rather
 /// than silently becoming IPv6-only, so [`Node::bind_any`] can fall back to IPv4.
-fn udp_socket(addr: SocketAddr) -> Result<std::net::UdpSocket, NetError> {
-    let s = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP)).map_err(NetError::io)?;
+fn udp_socket(addr: SocketAddr) -> std::io::Result<std::net::UdpSocket> {
+    let s = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
     if let SocketAddr::V6(v6) = addr
         && v6.ip().is_unspecified()
     {
-        s.set_only_v6(false).map_err(NetError::io)?;
+        s.set_only_v6(false)?;
     }
-    s.bind(&addr.into()).map_err(NetError::io)?;
+    s.bind(&addr.into())?;
     Ok(s.into())
 }
 
@@ -143,6 +143,10 @@ impl Node {
     /// # Errors
     /// [`NetError`] if the certificate or socket cannot be set up.
     pub fn bind(addr: SocketAddr) -> Result<Self, NetError> {
+        Self::with_socket(udp_socket(addr).map_err(NetError::io)?)
+    }
+
+    fn with_socket(socket: std::net::UdpSocket) -> Result<Self, NetError> {
         let cert = LocalCert::generate()?;
         let tls = tls::server_config(&cert)?;
         let crypto =
@@ -154,7 +158,6 @@ impl Node {
         server.max_incoming(256);
         server.incoming_buffer_size(64 * 1024);
         server.incoming_buffer_size_total(4 << 20);
-        let socket = udp_socket(addr)?;
         let endpoint =
             Endpoint::new(quinn::EndpointConfig::default(), Some(server), socket, Arc::new(quinn::TokioRuntime))
                 .map_err(NetError::io)?;
@@ -162,13 +165,18 @@ impl Node {
     }
 
     /// Binds `port` on all interfaces: one dual-stack IPv6 socket where the system allows it,
-    /// otherwise IPv4 only (no IPv6 on this machine, or no dual-stack sockets).
+    /// otherwise IPv4 only (no IPv6 on this machine, or no dual-stack sockets). A port that is
+    /// taken is an error, not a reason to settle for IPv4.
     ///
     /// # Errors
-    /// As [`Node::bind`], when neither works (for example, the port is taken).
+    /// As [`Node::bind`], for example when the port is taken.
     pub fn bind_any(port: u16) -> Result<Self, NetError> {
-        Self::bind(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)))
-            .or_else(|_| Self::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port))))
+        let socket = match udp_socket(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port))) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => return Err(NetError::io(e)),
+            Err(_) => udp_socket(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port))).map_err(NetError::io)?,
+        };
+        Self::with_socket(socket)
     }
 
     /// Binds [`DEFAULT_PORT`] on all interfaces ([`Node::bind_any`]), or any free port if it is
@@ -201,7 +209,7 @@ impl Node {
     /// # Errors
     /// [`NetError::Io`] if the new socket cannot be bound.
     pub fn rebind(&self, addr: SocketAddr) -> Result<(), NetError> {
-        let socket = udp_socket(addr)?;
+        let socket = udp_socket(addr).map_err(NetError::io)?;
         self.endpoint.rebind(socket).map_err(NetError::io)
     }
 

@@ -1,7 +1,7 @@
 //! The service object and its public API.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -20,9 +20,9 @@ use qs_transfer::{Direction, Engine, EngineConfig, Notice, Prepared};
 use tokio::sync::{Notify, broadcast, oneshot, watch};
 use zeroize::Zeroizing;
 
-use crate::addr::local_ipv4s;
+use crate::addr::local_addrs;
 use crate::{
-    Config, CoreError, CoreEvent, InviteInfo, LogEntry, ManualPairingInfo, MeInfo, PeerInfo, ReceivedFile,
+    Config, CoreError, CoreEvent, InviteInfo, LogEntry, ManualPairingInfo, MeInfo, PathKind, PeerInfo, ReceivedFile,
     SecurityLogInfo, TransferInfo, TransferState,
 };
 use qs_net::invite::{InviteAddress, hex_decode};
@@ -41,6 +41,8 @@ const MANUAL_WINDOW_S: u64 = 10 * 60;
 pub(crate) const MANUAL_MAX_FAILURES: u32 = 3;
 /// Save unfinished transfers at most this often while they change (and always on shutdown).
 const PENDING_SAVE_EVERY_MS: u64 = 10_000;
+/// Addresses remembered per paired device.
+const MAX_KNOWN_ADDRS: usize = 8;
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -62,13 +64,16 @@ pub(crate) struct SessionMeta {
     pub initiator: DeviceId,
     pub stop: watch::Sender<bool>,
     pub wake: Arc<Notify>,
+    /// The session's QUIC connection: where it runs now, and its round-trip time.
+    pub conn: quinn::Connection,
 }
 
 pub(crate) struct PeerSlot {
     pub name: String,
     pub shared: Arc<PeerShared>,
     pub session: Option<SessionMeta>,
-    pub addr: Option<SocketAddr>,
+    /// Where the device has been reached or seen, newest first (at most [`MAX_KNOWN_ADDRS`]).
+    pub addrs: Vec<SocketAddr>,
     pub cert_fp: Option<[u8; 48]>,
     pub last_seen_ms: u64,
     pub last_session_end_ms: u64,
@@ -82,6 +87,20 @@ pub(crate) struct PeerSlot {
     pub next_try_ms: u64,
 }
 
+/// Puts `addr` first in `addrs`, keeping at most [`MAX_KNOWN_ADDRS`]. IPv4-mapped addresses
+/// count as IPv4, and an IPv6 flow label is not part of an address (its zone is). True if `addr`
+/// was not there before.
+fn remember(addrs: &mut Vec<SocketAddr>, addr: SocketAddr) -> bool {
+    let addr = match qs_net::canonical(addr) {
+        SocketAddr::V6(a) => SocketAddr::V6(std::net::SocketAddrV6::new(*a.ip(), a.port(), 0, a.scope_id())),
+        a => a,
+    };
+    let known = addrs.iter().position(|a| *a == addr).map(|i| addrs.remove(i)).is_some();
+    addrs.insert(0, addr);
+    addrs.truncate(MAX_KNOWN_ADDRS);
+    !known
+}
+
 impl PeerSlot {
     fn new(cfg: &Config, me: DeviceId, peer: qs_proto::IdentityDocument) -> Self {
         let _ = cfg;
@@ -93,7 +112,7 @@ impl PeerSlot {
                 current: AtomicU64::new(0),
             }),
             session: None,
-            addr: None,
+            addrs: Vec::new(),
             cert_fp: None,
             last_seen_ms: 0,
             last_session_end_ms: 0,
@@ -105,9 +124,14 @@ impl PeerSlot {
         }
     }
 
+    /// Remembers `addr` as the device's newest address. True if it was not known before.
+    pub(crate) fn learn(&mut self, addr: SocketAddr) -> bool {
+        remember(&mut self.addrs, addr)
+    }
+
     /// Whether a background task should start a connection now.
     pub(crate) fn should_connect(&self, now: u64) -> bool {
-        if self.session.is_some() || self.connecting || self.addr.is_none() || now < self.next_try_ms {
+        if self.session.is_some() || self.connecting || self.addrs.is_empty() || now < self.next_try_ms {
             return false;
         }
         if self.want {
@@ -160,8 +184,15 @@ pub(crate) struct Inner {
     pub pairings: Mutex<HashMap<u64, oneshot::Sender<bool>>>,
     pub transfers: Mutex<BTreeMap<[u8; 32], (TransferInfo, u64)>>,
     pub log: Mutex<VecDeque<LogEntry>>,
+    /// Counters for this device's signaling messages: beacons and the envelopes that open
+    /// sessions.
     pub counter: Counter,
+    /// Replay windows for other devices' beacons.
     pub replay: Mutex<HashMap<DeviceId, ReplayWindow>>,
+    /// Replay windows for other devices' session envelopes. Apart from the beacons' windows: a
+    /// beacon sealed after an envelope can arrive before it, and would push it out of a window
+    /// they shared.
+    pub session_replay: Mutex<HashMap<DeviceId, ReplayWindow>>,
     pub shutdown: watch::Sender<bool>,
     pub next_id: AtomicU64,
     pub discovery: AtomicBool,
@@ -232,16 +263,13 @@ impl Inner {
         lock(&self.peers).get(peer).map_or_else(|| short(peer), |s| s.name.clone())
     }
 
-    /// Adds a paired device to the running service.
-    pub(crate) fn add_peer(
-        &self,
-        doc: qs_proto::IdentityDocument,
-        addr: Option<SocketAddr>,
-        cert_fp: Option<[u8; 48]>,
-    ) {
+    /// Adds a paired device to the running service, with its addresses (newest first).
+    pub(crate) fn add_peer(&self, doc: qs_proto::IdentityDocument, addrs: &[SocketAddr], cert_fp: Option<[u8; 48]>) {
         let id = *doc.device_id();
         let mut slot = PeerSlot::new(&self.cfg, self.me, doc);
-        slot.addr = addr;
+        for a in addrs.iter().rev() {
+            slot.learn(*a);
+        }
         slot.cert_fp = cert_fp;
         lock(&self.peers).insert(id, slot);
         self.emit(CoreEvent::PeersChanged);
@@ -631,7 +659,12 @@ impl Core {
     async fn start(cfg: Config, mut install: Install) -> Result<Self, CoreError> {
         std::fs::create_dir_all(&cfg.download_dir)
             .map_err(|e| CoreError::new(format!("Cannot create {}: {e}", cfg.download_dir.display())))?;
+        // On the IPv6 wildcard address: one dual-stack socket, or IPv4 only where the system has
+        // no IPv6 (QS-DOC-05 §2).
+        let dual = cfg.bind_ip == IpAddr::V6(Ipv6Addr::UNSPECIFIED);
         let node = match cfg.port {
+            None if dual => Node::bind_default(),
+            Some(p) if dual => Node::bind_any(p),
             None => Node::bind(SocketAddr::new(cfg.bind_ip, qs_net::quic::DEFAULT_PORT))
                 .or_else(|_| Node::bind(SocketAddr::new(cfg.bind_ip, 0))),
             Some(p) => Node::bind(SocketAddr::new(cfg.bind_ip, p)),
@@ -741,14 +774,19 @@ impl Core {
             log: Mutex::new(earlier),
             counter: Counter::default(),
             replay: Mutex::new(HashMap::new()),
+            session_replay: Mutex::new(HashMap::new()),
             shutdown,
             next_id: AtomicU64::new(1),
             discovery: AtomicBool::new(false),
             pending_dirty: AtomicBool::new(false),
             pending_saved_ms: AtomicU64::new(0),
         });
-        let addr = inner.node.local_addr().map(|a| a.to_string()).unwrap_or_default();
-        inner.log("info", format!("Started. Listening on UDP {addr} (QUIC, TLS 1.3 with X25519MLKEM768)."));
+        let listening = match inner.node.local_addr() {
+            Ok(a) if a.ip() == IpAddr::V6(Ipv6Addr::UNSPECIFIED) => format!("UDP port {}, IPv6 and IPv4", a.port()),
+            Ok(a) => format!("UDP {a}"),
+            Err(_) => "UDP".to_owned(),
+        };
+        inner.log("info", format!("Started. Listening on {listening} (QUIC, TLS 1.3 with X25519MLKEM768)."));
         if let Some(why) = &opened.problem {
             inner.alert(format!(
                 "The security log was changed outside QuantumShield: {why}. The files found were kept with the \
@@ -835,8 +873,8 @@ impl Core {
         }
     }
 
-    /// Where other devices can reach this one: the advertised IPs (or this machine's private
-    /// IPv4 addresses, or the loopback address it is bound to) with the QUIC port.
+    /// Where other devices can reach this one: the advertised IPs (or this machine's local
+    /// network addresses, [`local_addrs`], or the address it is bound to) with the QUIC port.
     fn reachable_at(&self) -> Vec<SocketAddr> {
         let Ok(local) = self.inner.node.local_addr() else { return Vec::new() };
         let ips = if !self.inner.cfg.advertise.is_empty() {
@@ -844,7 +882,7 @@ impl Core {
         } else if !self.inner.cfg.bind_ip.is_unspecified() {
             vec![self.inner.cfg.bind_ip]
         } else {
-            local_ipv4s()
+            local_addrs(local.is_ipv6())
         };
         ips.into_iter().map(|ip| SocketAddr::new(ip, local.port())).collect()
     }
@@ -871,6 +909,17 @@ impl Core {
                 let slot = peers.get(r.device_id())?;
                 let label = install.trust().label(r.device_id()).map(shown);
                 let own_name = shown(r.peer().display_name());
+                // While a session is up: where it runs now (QUIC may have moved it) and its
+                // round-trip time. Otherwise the newest address known.
+                let (path, rtt_ms, address) = match &slot.session {
+                    Some(m) => {
+                        let a = qs_net::quic::remote_address(&m.conn);
+                        let kind = if a.is_ipv6() { PathKind::DirectIpv6 } else { PathKind::DirectIpv4 };
+                        let rtt = (m.conn.rtt().as_secs_f64() * 10_000.0).round() / 10.0;
+                        (Some(kind), Some(rtt), Some(a))
+                    }
+                    None => (None, None, slot.addrs.first().copied()),
+                };
                 Some(PeerInfo {
                     device_id: hex(r.device_id()),
                     name: label.clone().unwrap_or_else(|| own_name.clone()),
@@ -882,7 +931,9 @@ impl Core {
                     paired_at: r.paired_at(),
                     online: slot.online(now),
                     connected: slot.session.is_some(),
-                    address: slot.addr.map(|a| a.to_string()),
+                    address: address.map(|a| a.to_string()),
+                    path,
+                    rtt_ms,
                 })
             })
             .collect();
@@ -945,8 +996,10 @@ impl Core {
     /// # Errors
     /// If this computer has no network address.
     pub fn open_manual_pairing(&self) -> Result<ManualPairingInfo, CoreError> {
-        let addrs: Vec<SocketAddr> =
+        let mut addrs: Vec<SocketAddr> =
             self.reachable_at().into_iter().filter(qs_net::invite::is_listen_address).take(4).collect();
+        // These are typed by hand: IPv4 is easier to read and type, so it comes first.
+        addrs.sort_by_key(SocketAddr::is_ipv6);
         if addrs.is_empty() {
             return Err(CoreError::new("This computer has no local network address. Connect to a network first."));
         }
@@ -980,10 +1033,8 @@ impl Core {
         if address.is_empty() || address.len() > 255 {
             return Err(bad());
         }
-        let addrs: Vec<SocketAddr> = if let Ok(a) = address.parse::<SocketAddr>() {
+        let addrs: Vec<SocketAddr> = if let Some(a) = crate::addr::parse_address(address) {
             vec![a]
-        } else if let Ok(ip) = address.parse::<std::net::IpAddr>() {
-            vec![SocketAddr::new(ip, qs_net::quic::DEFAULT_PORT)]
         } else {
             let (host, port) = match address.rsplit_once(':') {
                 Some((h, p)) => (h.to_owned(), p.parse::<u16>().map_err(|_| bad())?),
@@ -993,9 +1044,7 @@ impl Core {
                 .await
                 .map_err(|_| CoreError::new(format!("Could not find {host} on the network.")))?
                 .map_err(|_| CoreError::new(format!("Could not find {host} on the network.")))?;
-            let mut v: Vec<SocketAddr> = found.collect();
-            v.sort_by_key(|a| a.is_ipv6());
-            v
+            found.collect()
         };
         if addrs.is_empty() {
             return Err(bad());
@@ -1314,13 +1363,26 @@ impl Core {
     pub fn set_peer_address(&self, peer: &str, addr: SocketAddr) -> Result<(), CoreError> {
         let id = self.resolve(peer)?;
         if let Some(s) = lock(&self.inner.peers).get_mut(&id) {
-            s.addr = Some(addr);
+            s.learn(addr);
             s.cert_fp = None;
             s.next_try_ms = 0;
         }
         self.inner.emit(CoreEvent::PeersChanged);
         self.inner.after_engine_call(&id);
         Ok(())
+    }
+
+    /// Moves the QUIC socket to a new one bound to `addr` (port 0: any free port), as after a
+    /// change of network, and returns its address. Sessions carry on over it: the other device
+    /// sees this one's address change and QUIC migrates the connection (RFC 9000 §9). For tests;
+    /// the apps do not call it.
+    ///
+    /// # Errors
+    /// If the socket cannot be bound (the old one then stays).
+    #[doc(hidden)]
+    pub fn rebind(&self, addr: SocketAddr) -> Result<SocketAddr, CoreError> {
+        self.inner.node.rebind(addr).map_err(|e| CoreError::new(format!("Cannot open the network port: {e}")))?;
+        self.local_addr()
     }
 
     /// Connects to a paired device now (if it is reachable).
@@ -1588,6 +1650,29 @@ fn remove_stale_quarantine(download: &Path, keep: &std::collections::HashSet<Str
 #[cfg(test)]
 mod space_tests {
     use super::*;
+
+    #[test]
+    fn addresses_are_kept_newest_first_without_repeats() {
+        let a = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let mut v = Vec::new();
+        assert!(remember(&mut v, a("192.168.1.20:47801")));
+        assert!(remember(&mut v, a("[2001:db8::7]:47801")));
+        // Seen again in IPv4-mapped form (from a dual-stack socket): the same address, now newest.
+        assert!(!remember(&mut v, a("[::ffff:192.168.1.20]:47801")));
+        assert_eq!(v, [a("192.168.1.20:47801"), a("[2001:db8::7]:47801")]);
+        let labelled = SocketAddr::V6(std::net::SocketAddrV6::new("2001:db8::7".parse().unwrap(), 47801, 9, 0));
+        assert!(!remember(&mut v, labelled));
+        assert_eq!(v[0], a("[2001:db8::7]:47801"));
+        // The same link-local address on two interfaces is two addresses.
+        assert!(remember(&mut v, a("[fe80::1%2]:47801")));
+        assert!(remember(&mut v, a("[fe80::1%3]:47801")));
+        assert_eq!(v.len(), 4);
+        for port in 1..=20 {
+            remember(&mut v, SocketAddr::from(([10, 0, 0, 1], port)));
+        }
+        assert_eq!(v.len(), MAX_KNOWN_ADDRS);
+        assert_eq!(v[0], SocketAddr::from(([10, 0, 0, 1], 20)));
+    }
 
     #[test]
     fn space_rules() {

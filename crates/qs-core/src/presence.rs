@@ -69,7 +69,10 @@ pub(crate) async fn run(inner: Arc<Inner>, port: u16) {
         if !lock(&inner.replay).entry(*peer).or_default().accept(pt.counter) {
             continue;
         }
-        seen(&inner, *peer, SocketAddr::new(from.ip(), port), cert_fp);
+        // The beacon's source with the QUIC port; a link-local source keeps its zone.
+        let mut at = from;
+        at.set_port(port);
+        seen(&inner, *peer, at, cert_fp);
     }
 }
 
@@ -78,11 +81,11 @@ fn seen(inner: &Arc<Inner>, peer: DeviceId, addr: SocketAddr, cert_fp: [u8; 48])
         let mut peers = lock(&inner.peers);
         let Some(s) = peers.get_mut(&peer) else { return };
         let now = qs_net::now_ms();
-        if s.addr != Some(addr) || s.cert_fp != Some(cert_fp) {
-            // New information: a failed attempt at the old address says nothing about this one.
+        let new_addr = s.learn(addr);
+        if new_addr || s.cert_fp != Some(cert_fp) {
+            // New information: failed attempts at the old addresses say nothing about this one.
             s.next_try_ms = 0;
         }
-        s.addr = Some(addr);
         s.cert_fp = Some(cert_fp);
         s.last_seen_ms = now;
         let became = !s.was_online;
@@ -132,6 +135,8 @@ async fn send_loop(inner: Arc<Inner>, sock: Arc<PresenceSocket>) {
             _ = stop.changed() => return,
         }
         let Ok(local) = inner.node.local_addr() else { continue };
+        // Interfaces come and go (Wi-Fi joins, a cable is plugged in): follow them.
+        sock.set_ipv6_interfaces(&crate::addr::link_local_scopes());
         let fp = *inner.node.cert_fingerprint();
         let keys: Vec<(DeviceId, zeroize::Zeroizing<[u8; 32]>)> = {
             let install = lock(&inner.install);
@@ -152,14 +157,23 @@ async fn send_loop(inner: Arc<Inner>, sock: Arc<PresenceSocket>) {
         for (peer, k) in keys {
             let Ok(dk) = k_dir(&k, &inner.me, &peer) else { continue };
             let Ok(tag) = dk.lan_tag(m) else { continue };
-            let pt = SignalPlaintext {
-                sender: inner.me,
-                counter: inner.counter.next(),
-                timestamp_ms: qs_net::now_ms(),
-                body: SignalBody::Presence { port: local.port(), cert_fp: fp },
+            // A fresh envelope for each copy of the beacon, so each address it reaches the device
+            // at counts; the copies' counters come from one block, so they can arrive in any order.
+            let copies = sock.copies() as u64;
+            let block = inner.counter.reserve(copies);
+            let mut n = 0;
+            let seal = || {
+                let counter = if n < copies { block + n } else { inner.counter.next() };
+                n += 1;
+                let pt = SignalPlaintext {
+                    sender: inner.me,
+                    counter,
+                    timestamp_ms: qs_net::now_ms(),
+                    body: SignalBody::Presence { port: local.port(), cert_fp: fp },
+                };
+                dk.seal(&tag, &pt)
             };
-            let Ok(env) = dk.seal(&tag, &pt) else { continue };
-            if let Err(e) = sock.send(&env).await
+            if let Err(e) = sock.send(seal).await
                 && !warned
             {
                 {

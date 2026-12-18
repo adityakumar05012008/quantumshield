@@ -439,6 +439,12 @@ legend {
 .device-main p {
   margin: 0;
 }
+.device-main .path {
+  margin-top: 4px;
+  font-size: 0.88rem;
+  color: var(--good);
+  font-variant-numeric: tabular-nums;
+}
 details summary {
   cursor: pointer;
   color: var(--muted);

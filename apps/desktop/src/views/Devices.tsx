@@ -44,6 +44,7 @@ export function Devices({
                     {p.label && <>Calls itself “{p.own_name}” · </>}
                     {p.platform} · paired {formatDate(p.paired_at)} · {p.suite}
                   </p>
+                  {p.connected && p.path && <p className="path">{pathText(p.path, p.rtt_ms)}</p>}
                 </div>
                 <StatusDot connected={p.connected} online={p.online} />
               </div>
@@ -51,7 +52,10 @@ export function Devices({
                 <summary>Fingerprint and address</summary>
                 <Fingerprint value={p.fingerprint} />
                 <p className="muted mono">Device ID {p.device_id}</p>
-                <p className="muted">Last known address: {p.address ?? "none yet"}</p>
+                <p className="muted">
+                  {p.connected ? "Connected at" : "Last known address"}:{" "}
+                  <span className="mono">{p.address ?? "none yet"}</span>
+                </p>
               </details>
               <div className="row">
                 <button className="primary" onClick={() => onSendTo(p.device_id)}>
@@ -84,6 +88,13 @@ export function Devices({
       {renameFor && <Rename peer={renameFor} onClose={() => setRenameFor(null)} notify={notify} />}
     </section>
   );
+}
+
+/** "Direct · IPv6 · 3.2 ms": how the session reaches the device, and its round-trip time. */
+function pathText(path: NonNullable<PeerInfo["path"]>, rttMs: number | null): string {
+  const parts = ["Direct", path === "direct_ipv6" ? "IPv6" : "IPv4"];
+  if (rttMs !== null) parts.push(`${rttMs < 10 ? rttMs.toFixed(1) : Math.round(rttMs)} ms`);
+  return parts.join(" · ");
 }
 
 function Rename({ peer, onClose, notify }: { peer: PeerInfo; onClose: () => void; notify: (m: string, bad?: boolean) => void }) {
@@ -151,11 +162,11 @@ function SetAddress({ peer, onClose, notify }: { peer: PeerInfo; onClose: () => 
           a VPN). The other device shows its address under <strong>This device</strong>.
         </p>
         <label>
-          IP address and port
+          IP address (and port, if it is not 47801)
           <input
             value={addr}
             onChange={(e) => setAddr(e.target.value)}
-            placeholder="192.168.1.20:47801"
+            placeholder="192.168.1.20"
             inputMode="url"
             autoCapitalize="off"
             autoCorrect="off"

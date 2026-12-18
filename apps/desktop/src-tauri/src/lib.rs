@@ -412,10 +412,8 @@ async fn revoke(state: State<'_, AppState>, peer: String, reason: String) -> Cmd
 
 #[tauri::command]
 async fn set_peer_address(state: State<'_, AppState>, peer: String, address: String) -> CmdResult<()> {
-    let addr: SocketAddr = address
-        .trim()
-        .parse()
-        .map_err(|_| "Enter the address as IP:port, for example 192.168.1.20:47801.".to_owned())?;
+    let addr: SocketAddr = qs_core::parse_address(&address)
+        .ok_or_else(|| "Enter an IP address, with a port if it is not 47801, for example 192.168.1.20.".to_owned())?;
     state.core().await?.set_peer_address(&peer, addr).map_err(|e| e.0)
 }
 

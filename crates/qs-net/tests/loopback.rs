@@ -131,7 +131,7 @@ async fn presence_beacons_round_trip_over_loopback_multicast() {
         body: SignalBody::Presence { port: 47801, cert_fp: [3; 48] },
     };
     let env = key.seal(&key.lan_tag(1).unwrap(), &pt).unwrap();
-    if let Err(e) = a.send(&env).await {
+    if let Err(e) = a.send(|| Ok(env.clone())).await {
         eprintln!("multicast send failed ({e}): skipped");
         return;
     }
@@ -340,10 +340,39 @@ async fn presence_beacons_reach_a_dual_stack_socket_over_ipv4_and_ipv6() {
         (&v6, b"six!", Ipv6Addr::LOCALHOST.into()),
         (&dual, b"dual", std::net::IpAddr::from([127, 0, 0, 1])),
     ] {
-        sock.send(beacon).await.unwrap();
+        sock.send(|| Ok(beacon.to_vec())).await.unwrap();
         let (got, src) = tokio::time::timeout(Duration::from_secs(3), rx.recv()).await.unwrap().unwrap();
         assert_eq!((got.as_slice(), src.ip()), (beacon.as_slice(), from));
     }
+}
+
+/// Each copy of a beacon is sealed on its own (QS-DOC-05 §5): a receiver that drops repeated
+/// envelopes still learns each address the beacon reached it at.
+#[tokio::test]
+async fn each_copy_of_a_beacon_gets_its_own_envelope() {
+    let Some(port) = free_dual_port() else {
+        eprintln!("no dual-stack socket: skipped");
+        return;
+    };
+    let rx = PresenceSocket::bind_unicast(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)), Vec::new()).unwrap();
+    let targets = vec![SocketAddr::from(([127, 0, 0, 1], port)), SocketAddr::from((Ipv6Addr::LOCALHOST, port))];
+    let tx = PresenceSocket::bind_unicast(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)), targets).unwrap();
+    assert_eq!(tx.copies(), 2);
+    let mut sealed = 0u8;
+    tx.send(|| {
+        sealed += 1;
+        Ok(vec![b'#', sealed])
+    })
+    .await
+    .unwrap();
+    assert_eq!(sealed, 2);
+    let mut got = Vec::new();
+    for _ in 0..2 {
+        let (beacon, src) = tokio::time::timeout(Duration::from_secs(3), rx.recv()).await.unwrap().unwrap();
+        got.push((beacon, src.is_ipv4()));
+    }
+    got.sort();
+    assert_eq!(got, vec![(vec![b'#', 1], true), (vec![b'#', 2], false)]);
 }
 
 #[tokio::test]
@@ -368,7 +397,7 @@ async fn presence_beacons_round_trip_over_ipv6_multicast() {
     }
     a.set_ipv6_interfaces(&[lo]);
     b.set_ipv6_interfaces(&[lo]);
-    if let Err(e) = a.send(b"beacon over IPv6").await {
+    if let Err(e) = a.send(|| Ok(b"beacon over IPv6".to_vec())).await {
         eprintln!("multicast send failed ({e}): skipped");
         return;
     }
