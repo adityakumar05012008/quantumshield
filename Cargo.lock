@@ -1000,6 +1000,7 @@ dependencies = [
 name = "qs-net"
 version = "0.1.0"
 dependencies = [
+ "if-addrs",
  "qs-crypto",
  "qs-wire",
  "quinn",

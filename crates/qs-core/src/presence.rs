@@ -28,7 +28,7 @@ const LOCAL_NETWORK_HINT: &str =
 
 pub(crate) async fn run(inner: Arc<Inner>, port: u16) {
     let bound = if inner.cfg.presence_unicast.is_empty() {
-        PresenceSocket::bind(port)
+        PresenceSocket::bind(port, inner.node.is_ipv6())
     } else {
         PresenceSocket::bind_unicast(SocketAddr::new(inner.cfg.bind_ip, port), inner.cfg.presence_unicast.clone())
     };

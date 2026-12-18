@@ -9,6 +9,10 @@
 //! * [`lan`]: presence beacons on the local network, sealed the same way.
 //! * [`invite`]: the inviter's addresses and certificate pin, carried in invitations.
 //!
+//! The endpoint listens on IPv6 and IPv4 through one dual-stack socket where the system allows
+//! it (QS-DOC-05 §2). Such a socket reports IPv4 peers as IPv4-mapped IPv6 addresses;
+//! [`canonical`] writes them as IPv4 again.
+//!
 //! **L0 adds defence in depth, not the security claims.** QSH (L1) authenticates both devices
 //! and binds itself to the QUIC connection through the exporter, so an attacker who terminates
 //! QUIC on both sides (with any certificate) is detected by QSH.
@@ -59,6 +63,20 @@ impl NetError {
 
 /// A 32-byte device identifier (QS-DOC-03 §4.1).
 pub type DeviceId = [u8; 32];
+
+/// `addr` with an IPv4-mapped IPv6 address (`::ffff:a.b.c.d`, the way a dual-stack socket
+/// reports IPv4 peers) written as plain IPv4. Any other address, IPv6 zone included, is returned
+/// unchanged.
+#[must_use]
+pub fn canonical(addr: std::net::SocketAddr) -> std::net::SocketAddr {
+    match addr {
+        std::net::SocketAddr::V6(v6) => match v6.ip().to_ipv4_mapped() {
+            Some(v4) => std::net::SocketAddr::from((v4, v6.port())),
+            None => addr,
+        },
+        std::net::SocketAddr::V4(_) => addr,
+    }
+}
 
 /// Milliseconds since the Unix epoch.
 #[must_use]

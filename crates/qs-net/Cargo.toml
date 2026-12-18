@@ -18,6 +18,8 @@ socket2.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+# Finds the loopback interface for the IPv6 multicast test.
+if-addrs = "0.16"
 
 [lints]
 workspace = true
