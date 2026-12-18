@@ -143,6 +143,40 @@ pub(crate) fn decode(b: &[u8]) -> Result<Option<NodeSettings>, String> {
     Ok(s)
 }
 
+/// The node setting stored in `install`, as `(address, switched on)`: for the command-line tool,
+/// which reads and changes it without starting the service.
+///
+/// # Errors
+/// The setting cannot be read.
+pub fn stored_node(install: &mut qs_identity::Install) -> Result<Option<(String, bool)>, crate::CoreError> {
+    let bytes = install.load_network().map_err(|e| crate::CoreError::new(e.to_string()))?;
+    Ok(decode(&bytes).map_err(crate::CoreError::new)?.map(|s| (s.address.to_string(), s.enabled)))
+}
+
+/// Stores the node setting in `install` (see [`stored_node`]); `None`: no node. A running
+/// service reads it when it starts.
+///
+/// # Errors
+/// A malformed address; the setting cannot be saved.
+pub fn store_node(
+    install: &mut qs_identity::Install,
+    address: Option<&str>,
+    enabled: bool,
+) -> Result<(), crate::CoreError> {
+    let settings = match address {
+        None => None,
+        Some(a) => Some(NodeSettings {
+            address: NodeAddress::parse(a).ok_or_else(|| crate::CoreError::new(BAD_ADDRESS))?,
+            enabled,
+        }),
+    };
+    install.save_network(&encode(settings.as_ref())).map_err(|e| crate::CoreError::new(e.to_string()))
+}
+
+/// Shown for a malformed node address.
+pub(crate) const BAD_ADDRESS: &str = "This is not a node address. One looks like qsnode://name:47810/ followed by 96 \
+                                      letters and digits; ask whoever runs the node for it.";
+
 /// An address on the internet, as opposed to this device's own networks: not loopback, private
 /// (RFC 1918), shared (100.64.0.0/10, carrier-grade NAT and some VPNs), link-local, or IPv6
 /// unique local.

@@ -19,6 +19,7 @@ mod service;
 mod session;
 
 pub use addr::{local_addrs, parse_address};
+pub use coord::{store_node, stored_node};
 pub use process::disable_core_dumps;
 pub use qs_net::invite::InviteAddress;
 pub use service::Core;

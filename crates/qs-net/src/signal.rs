@@ -145,7 +145,7 @@ pub enum SignalBody {
     ///
     /// ```text
     /// body_type 0x12 Candidates { opaque cert_fp[48]; uint8 flags; uint8 count; Address addrs[count]; }
-    /// flags: bit 0 = connect (the sender is connecting now: connect back); other bits ignored
+    /// flags: bit 0 = connect (the sender is connecting now: connect back); other bits 0
     /// ```
     Candidates {
         /// Current TLS certificate fingerprint.
@@ -175,14 +175,21 @@ pub(crate) fn write_address(w: &mut Writer, addr: SocketAddr) {
     }
 }
 
-/// Reads what [`write_address`] writes.
+/// Reads what [`write_address`] writes, and only that: an IPv4 address written as IPv4-mapped
+/// IPv6 is refused, so what is read re-encodes to the same bytes.
 pub(crate) fn read_address(r: &mut Reader<'_>) -> qs_wire::Result<SocketAddr> {
     let ip = match r.u8()? {
         4 => IpAddr::V4(Ipv4Addr::from(r.fixed::<4>()?)),
-        6 => IpAddr::V6(Ipv6Addr::from(r.fixed::<16>()?)),
+        6 => {
+            let v6 = Ipv6Addr::from(r.fixed::<16>()?);
+            if v6.to_ipv4_mapped().is_some() {
+                return Err(WireError::InvalidValue);
+            }
+            IpAddr::V6(v6)
+        }
         _ => return Err(WireError::InvalidValue),
     };
-    Ok(crate::canonical(SocketAddr::new(ip, r.u16()?)))
+    Ok(SocketAddr::new(ip, r.u16()?))
 }
 
 /// The sealed content of an envelope.
@@ -241,7 +248,11 @@ impl<'a> Decode<'a> for SignalPlaintext {
             BODY_DIRECT_CONNECT => SignalBody::DirectConnect { channel_binding: b.fixed()? },
             BODY_CANDIDATES => {
                 let cert_fp = b.fixed()?;
-                let connect = b.u8()? & 1 == 1;
+                let connect = match b.u8()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(WireError::InvalidValue),
+                };
                 let n = usize::from(b.u8()?);
                 if n == 0 || n > MAX_CANDIDATES {
                     return Err(WireError::InvalidValue);
@@ -440,6 +451,21 @@ mod tests {
             w.vec(Prefix::U16, &b.into_bytes()).unwrap();
             assert!(SignalPlaintext::from_bytes(&w.into_bytes()).is_err(), "{bad}");
         }
+
+        // Only one encoding is accepted: no other flag bits, and no IPv4 address written as
+        // IPv4-mapped IPv6.
+        let body = |flags: u8, family: u8, ip: &[u8]| {
+            let mut w = Writer::new();
+            w.fixed(&[1; 32]).u64(5).u64(now_ms()).u8(BODY_CANDIDATES);
+            let mut b = Writer::new();
+            b.fixed(&[3; 48]).u8(flags).u8(1).u8(family).fixed(ip).u16(47801);
+            w.vec(Prefix::U16, &b.into_bytes()).unwrap();
+            w.into_bytes()
+        };
+        let mapped = "::ffff:203.0.113.7".parse::<Ipv6Addr>().unwrap().octets();
+        assert!(SignalPlaintext::from_bytes(&body(1, 4, &[203, 0, 113, 7])).is_ok());
+        assert!(SignalPlaintext::from_bytes(&body(2, 4, &[203, 0, 113, 7])).is_err());
+        assert!(SignalPlaintext::from_bytes(&body(0, 6, &mapped)).is_err());
     }
 
     #[test]

@@ -313,6 +313,8 @@ The pairing session is then closed. PS, `inv_prk` and all invitation state are e
 
 The signaling server relays messages between **mailboxes** (32-byte random IDs, rotatable, registered with a bearer token the server stores only as a hash). It never sees identities.
 
+> **As built (stage N2, 2026-12-18).** The coordination node does not use random mailbox IDs. Each pair derives its mailboxes and their tokens from `K_dir`, so they need no exchange and change whenever `K_sig` advances (QS-DOC-05 §9.3). The `mailboxes` exchanged at pairing are kept in trust records but not used. This change is awaiting review.
+
 **Pairwise signaling keys.** For each trusted pair and current signaling epoch `e`:
 
 ```

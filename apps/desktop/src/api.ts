@@ -112,6 +112,17 @@ export interface ManualPairingInfo {
   expires_at: number;
 }
 
+/** The coordination node, through which paired devices on different networks find each other. */
+export interface NodeInfo {
+  /** `qsnode://host:port/fingerprint`, or null when no node is set. */
+  address: string | null;
+  enabled: boolean;
+  state: "off" | "connecting" | "connected" | "unreachable";
+  /** This device's address as the node sees it, while connected. */
+  observed: string | null;
+  problem: string | null;
+}
+
 export type CoreEvent =
   | { type: "peers_changed" }
   | {
@@ -130,6 +141,7 @@ export type CoreEvent =
   | { type: "manual_pairing_closed" }
   | ({ type: "transfer" } & TransferInfo)
   | ({ type: "log" } & LogEntry)
+  | ({ type: "node_changed" } & NodeInfo)
   | { type: "resync" }
   /** Locked from the menu bar or after a time without use: show the unlock screen. */
   | { type: "locked" };
@@ -168,6 +180,9 @@ export const api = {
   setPeerAddress: (peer: string, address: string) => invoke<void>("set_peer_address", { peer, address }),
   connect: (peer: string) => invoke<void>("connect", { peer }),
   renamePeer: (peer: string, name: string) => invoke<void>("rename_peer", { peer, name }),
+  nodeInfo: () => invoke<NodeInfo>("node_info"),
+  setNode: (address: string | null) => invoke<NodeInfo>("set_node", { address }),
+  setNodeEnabled: (enabled: boolean) => invoke<NodeInfo>("set_node_enabled", { enabled }),
 };
 
 export function onCoreEvent(handler: (e: CoreEvent) => void): Promise<UnlistenFn> {

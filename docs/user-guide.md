@@ -3,10 +3,10 @@
 | | |
 |---|---|
 | Document | Installation guide and user guide (required documents, QS-DOC-04 §6) |
-| Date | 2026-12-11 |
+| Date | 2026-12-18 |
 | Applies to | Version 0.1 (development): the desktop app, the Android and iOS apps (in development) and the `qs` command-line client |
 
-> **Before you rely on it.** QuantumShield 0.1 has not been audited, and its builds are not code-signed. Read [Known limitations](known-limitations.md) first. Most importantly, both devices must be on the same network (or reachable over a VPN); there is no internet relay yet.
+> **Before you rely on it.** QuantumShield 0.1 has not been audited, and its builds are not code-signed. Read [Known limitations](known-limitations.md) first. Most importantly, devices on different networks need a coordination node (section 6.1) or a VPN, and even then some networks stop them connecting: there is no relay yet.
 
 ## 1. Install
 
@@ -188,8 +188,25 @@ A's window closes after one device pairs, after 10 minutes, or after 3 attempts 
 3. Allow QuantumShield through any firewall: UDP 47801 (connections) and UDP 47802 (discovery).
 4. Some networks block discovery: guest Wi-Fi, "client isolation", some mesh systems. Use **Set address…** on the device card. Enter the other computer's address shown under its **This device → Reachable at**, for example `192.168.1.20:47801`.
 5. Over a VPN (for example WireGuard or Tailscale), use **Set address…** with the other device's VPN address.
+6. On different networks (home and work, or mobile data), use a coordination node: section 6.1.
 
 **Activity** lists connection attempts, refusals and verification results, and **Security events only** filters them. What you did not do yourself, such as a refused connection or pairing request, a failed handshake, or a security log changed on disk, appears at once as a red alert. Security events are also kept on disk in the security log, so they are still listed after a restart. The **Security log** box at the top checks that the log on disk has not been changed; if it has, it says what was changed.
+
+### 6.1 Devices on other networks: a coordination node
+
+A coordination node is a small server that passes sealed messages between your paired devices, so that they learn where to connect when they are on different networks. Files still go straight from one device to the other. Someone you trust runs it: you, on a computer or server with a public address ([Running a coordination node](node-guide.md)), or a friend.
+
+1. Pair the devices first, on one network (section 3). Pairing through a node is not possible yet.
+2. Get the node's address from whoever runs it. It looks like `qsnode://node.example.org:47810/` followed by 96 letters and digits.
+3. On **each** device: **This device → Devices on other networks**, paste the address and choose **Join**. It shows **Connected to the node** when it reaches it, and the address the node sees the device at. CLI: `qs node 'qsnode://…'` (then `qs node` shows it, `qs node --off` and `--on` switch it, `qs node --remove` removes it).
+4. That is all: your paired devices on that node now show as online wherever they are, and sending works as usual.
+
+What to know:
+
+* **The node cannot read your files or messages, or pass as one of your devices.** It does see your devices' internet addresses, when they are online, and roughly how often they talk. Use a node run by someone you trust with that.
+* **Some networks still stop devices connecting**, even through a node: those that block unsolicited traffic or give each connection a different port (common on mobile networks and in offices). Then the device shows as online but does not connect. There is no relay for that case yet.
+* **While a node is on**, this device accepts connections from the internet only from your devices on the same node. Devices on your own network, or on a VPN such as Tailscale, connect as before.
+* **Turn off** keeps the address; **Remove node** forgets it.
 
 ## 7. Where things are
 
@@ -201,6 +218,7 @@ A's window closes after one device pairs, after 10 minutes, or after 3 attempts 
 * The key files are encrypted under your passphrase. The trust store (paired devices) is encrypted and authenticated with a storage key, which is itself kept encrypted under your passphrase.
 * The transfer history (`history.db`) is encrypted the same way. It holds the last 500 finished transfers: device names, file names, sizes, notes, where received files were saved and their SHA-384 hashes. **Transfers → Clear history…** empties it.
 * Unfinished transfers (`pending.db`) are encrypted the same way, with their own key. They include the keys of those transfers, the paths of the files being sent, and which parts have arrived. Partly received files stay in a hidden `.qs-partial` folder inside the destination folder until they finish.
+* The coordination node setting (`network.db`), if you set one, is encrypted the same way.
 * The security log (`security.log`, `security.log.1` and `security.head`) is encrypted the same way, and each entry is chained to the one before it with a MAC. It holds pairings, refusals, revocations and failed checks, with device names and network addresses, never keys. It keeps about the last 2 MiB of entries.
 * Nothing else is stored. The rest of the activity log stays in memory only.
 * To remove QuantumShield completely, delete the app and the identity folder. Deleting the identity is permanent: you would pair again with a new one.

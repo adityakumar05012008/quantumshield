@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, errorText, type LogEntry, type MeInfo, type SecurityLogInfo } from "../api";
+import { api, errorText, onCoreEvent, type LogEntry, type MeInfo, type NodeInfo, type SecurityLogInfo } from "../api";
 import { Fingerprint, formatTime } from "../ui";
 import { isMobile, osName, shownFolder } from "../platform";
 
@@ -148,6 +148,118 @@ function AutoLockSetting() {
   );
 }
 
+/** `host:port` of a `qsnode://host:port/fingerprint` address. */
+function nodeHost(address: string): string {
+  return address.replace(/^qsnode:\/\//i, "").split("/")[0] ?? address;
+}
+
+/** The coordination node, through which paired devices on different networks find each other. */
+function NodeSetting() {
+  const [info, setInfo] = useState<NodeInfo | null>(null);
+  const [text, setText] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let live = true;
+    let stop: (() => void) | undefined;
+    const reload = () => api.nodeInfo().then((i) => live && setInfo(i), (e) => live && setError(errorText(e)));
+    void reload();
+    onCoreEvent((e) => {
+      if (e.type === "node_changed") {
+        const { type: _type, ...i } = e;
+        setInfo(i);
+      } else if (e.type === "resync") {
+        void reload();
+      }
+    }).then((f) => {
+      if (live) stop = f;
+      else f();
+    });
+    return () => {
+      live = false;
+      stop?.();
+    };
+  }, []);
+  const change = async (f: () => Promise<NodeInfo>) => {
+    setBusy(true);
+    try {
+      setInfo(await f());
+      setError("");
+      setText("");
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const status = !info?.address
+    ? ""
+    : !info.enabled || info.state === "off"
+      ? "Off. Your devices find each other only on the same network."
+      : info.state === "connected"
+        ? `Connected to the node at ${nodeHost(info.address)}.`
+        : info.state === "connecting"
+          ? `Connecting to the node at ${nodeHost(info.address)}…`
+          : `Cannot reach the node at ${nodeHost(info.address)}${info.problem ? `: ${info.problem}` : ""}. Trying again.`;
+  return (
+    <div>
+      <h3>Devices on other networks</h3>
+      <div className="stack">
+        {info?.address ? (
+          <>
+            <p className={info.state === "unreachable" && info.enabled ? "error" : undefined}>{status}</p>
+            {info.observed && info.enabled && (
+              <p className="hint">
+                The node sees this device at <span className="mono">{info.observed}</span>.
+              </p>
+            )}
+            <div className="row">
+              <button disabled={busy} onClick={() => void change(() => api.setNodeEnabled(!info.enabled))}>
+                {info.enabled ? "Turn off" : "Turn on"}
+              </button>
+              <button disabled={busy} onClick={() => void change(() => api.setNode(null))}>
+                Remove node
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <p>
+              Your devices find each other on the same network by themselves. To reach them on other networks (home and work, or
+              mobile data), join a coordination node that someone you trust runs: paste its address here, on each of your devices.
+            </p>
+            <div className="row">
+              <input
+                className="grow mono"
+                placeholder="qsnode://…"
+                value={text}
+                spellCheck={false}
+                autoCapitalize="off"
+                autoCorrect="off"
+                onChange={(e) => setText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && text.trim()) void change(() => api.setNode(text));
+                }}
+              />
+              <button className="primary" disabled={busy || !text.trim()} onClick={() => void change(() => api.setNode(text))}>
+                Join
+              </button>
+            </div>
+          </>
+        )}
+        {error && <p className="error">{error}</p>}
+        <p className="hint">
+          The node passes sealed messages between your paired devices, so they learn where to connect. It cannot read or change
+          them, and cannot pass as one of your devices; it does see their internet addresses and when they are online. Files go
+          straight between the devices. Some networks block direct connections; devices behind them cannot connect yet, even with
+          a node.
+        </p>
+      </div>
+    </div>
+  );
+}
+
 export function ThisDevice({ me, downloadDir, onLock }: { me: MeInfo; downloadDir: string; onLock: () => void }) {
   // Not the user agent: an iPhone's says "like Mac OS X" and an iPad's "Macintosh".
   const isMac = osName() === "macOS";
@@ -209,6 +321,7 @@ export function ThisDevice({ me, downloadDir, onLock }: { me: MeInfo; downloadDi
             )}
           </div>
         </div>
+        <NodeSetting />
         <div>
           <h3>Received files go to</h3>
           <p className="mono">{shownFolder(downloadDir)}</p>

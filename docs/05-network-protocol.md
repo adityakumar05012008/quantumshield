@@ -3,11 +3,11 @@
 | | |
 |---|---|
 | Document | QS-DOC-05 (required document #5) |
-| Status | **Draft v0.2, "Stage 4-lite" and private network stage N1.** Implemented in `crates/qs-net` and `crates/qs-core`. Not externally reviewed. |
-| Date | 2026-12-18 (v0.1: 2026-12-10). v0.2 adds IPv6, parallel connection attempts, the path and round-trip time, and connection migration. |
+| Status | **Draft v0.3, "Stage 4-lite" and private network stages N1 and N2.** Implemented in `crates/qs-net`, `crates/qs-core` and `crates/qs-node`. Not externally reviewed. |
+| Date | 2026-12-18 (v0.1: 2026-12-10). v0.2 adds IPv6, parallel connection attempts, the path and round-trip time, and connection migration. v0.3 adds the coordination node (§9). |
 | Depends on | QS-DOC-03 §3 (layers), §5 (pairing), §6 (signaling security), §7–§10 (QSH), QS-DOC-06 (transfers) |
 
-> This document fixes how two QuantumShield devices find each other and connect **directly**, over IPv6 or IPv4: on the same local network, or at any address one of them can reach. It covers the transport (L0), the connection layout around QSH, the signaling envelope and LAN presence. **It does not yet cover** the rendezvous server, ICE/NAT traversal or TURN relays of QS-DOC-04 Stage 4. Those need a server with a public address (§9).
+> This document fixes how two QuantumShield devices find each other and connect **directly**, over IPv6 or IPv4: on the same local network, at any address one of them can reach, or on different networks through a coordination node that passes sealed signals between them (§9). It covers the transport (L0), the connection layout around QSH, the signaling envelope, LAN presence and the coordination node. **It does not yet cover** full ICE/NAT traversal or TURN relays (QS-DOC-04 Stage 4, private network stage N3): devices behind networks that block direct connections cannot connect yet (§10).
 
 ---
 
@@ -48,7 +48,7 @@ Every security claim rests on QSH (L1), as QS-DOC-03 §3 says: QSH authenticates
 | Flow control | 16 MiB per stream, 32 MiB per connection; at most 2 bidirectional streams, no unidirectional streams |
 | Resumption / 0-RTT | None. The server sends no session tickets and keeps no session cache, the client never resumes, and TLS early data is off, so every connection runs a full handshake and the pin is checked every time. Nothing can be replayed as 0-RTT data. |
 | Waiting connections | At most 256 not yet decided on, with 64 KiB of buffered packets each and 4 MiB in total (§2.1). |
-| Migration | QUIC connection migration (RFC 9000 §9), quinn's default. If the device that opened a connection moves to another address or port, the other device validates the new path and follows it. QUIC does not let the other side move (§9). |
+| Migration | QUIC connection migration (RFC 9000 §9), quinn's default. If the device that opened a connection moves to another address or port, the other device validates the new path and follows it. QUIC does not let the other side move (§10). |
 
 ### 2.1 Admission (resource limits before any handshake)
 
@@ -141,7 +141,7 @@ A paired device may be known at several addresses: from the invitation or the pa
 
 ### 3.7 Path and round-trip time
 
-For each connected device the service reports the path, `direct_ipv6` or `direct_ipv4` (from the session's current remote address; an IPv4-mapped address counts as IPv4), and QUIC's smoothed round-trip time (`quinn::Connection::rtt()`, RFC 9002 §5.3) in milliseconds, to 0.1 ms. The desktop app shows them in the device list, for example "Direct · IPv6 · 3.2 ms", and the CLI's `peers` prints them. There are no relayed paths yet (§9).
+For each connected device the service reports the path, `direct_ipv6` or `direct_ipv4` (from the session's current remote address; an IPv4-mapped address counts as IPv4), and QUIC's smoothed round-trip time (`quinn::Connection::rtt()`, RFC 9002 §5.3) in milliseconds, to 0.1 ms. The desktop app shows them in the device list, for example "Direct · IPv6 · 3.2 ms", and the CLI's `peers` prints them. There are no relayed paths yet (§10).
 
 ## 4. Signaling envelope
 
@@ -156,13 +156,15 @@ struct { opaque sender_device_id[32]; uint64 counter; uint64 timestamp_ms;
          uint8 body_type; opaque body<0..2^16-1>; } SignalPlaintext;
 body_type 0x10 Presence { uint16 port; opaque cert_fp[48]; }
 body_type 0x11 DirectConnect { opaque channel_binding[48]; }
+body_type 0x12 Candidates { opaque cert_fp[48]; uint8 flags; uint8 count; Address addrs[count]; }   (§9.4)
+struct { uint8 family; opaque ip[4 or 16]; uint16 port; } Address;   family 4 or 6, no zone
 ```
 
 * **Clarification.** DOC-03 §6 writes `HKDF-Expand-Label(K_sig_e, …)`. `K_sig` is 32 bytes and HKDF-SHA-384 expects a 48-byte PRK, so the implementation runs HKDF-Extract with an empty salt first (RFC 5869 §3.3).
 * `tag` is DOC-03's `recipient_mailbox`: opaque routing data, authenticated as AAD.
 * **Counter.** `max(previous + 1, now_ms × 1024)`. It increases strictly per sender across restarts without storage, as long as the clock does not jump back by more than the time since the last message.
 * **Counter blocks.** Messages that can arrive in any order take their counters from one block of consecutive values, reserved at once: the copies of one beacon (§5) and the envelopes of one round of connection attempts (§3.6). Counters read from the clock a millisecond apart are 1024 apart, outside a 64-message window.
-* **Replay windows.** A receiver keeps two 64-message windows per sender: one for beacons and one for session envelopes. A beacon sealed after an envelope can arrive before it, and in a shared window would push the envelope out.
+* **Replay windows.** A receiver keeps three 64-message windows per sender: one for beacons, one for session envelopes and one for envelopes through the coordination node (§9). A beacon sealed after an envelope can arrive before it, and in a shared window would push the envelope out.
 
 ## 5. LAN presence
 
@@ -213,7 +215,8 @@ Addresses that do not fit in 255 bytes are left out, in order; four IPv6 address
 * **Parallel attempts.** One connection attempt opens up to 8 QUIC connections to the same device, each with its own envelope, and keeps one. The responder's admission limits (§2.1) apply to each. Only the winner sends QSH's last flight, so at most one session results. A dropped attempt leaves the responder an unfinished QSH that ends at `SUPERSEDED` or at the handshake timeout.
 * **Addresses.** Invitations and beacons now include IPv6 addresses. A global IPv6 address can say more about a device than a private IPv4 address, which is why the temporary address is used where the system has one. Invitations stay secret; beacons stay on the local link.
 * **Downgrade.** The transport offers no classical key exchange. QSH has its own downgrade protection (DOC-03 §7).
-* **Revocation.** A revoked device's keys are no longer tried (§3.2), so its connections end at `UNKNOWN_PEER` and it is told nothing more.
+* **Revocation.** A revoked device's keys are no longer tried (§3.2), so its connections end at `UNKNOWN_PEER` and it is told nothing more. Its node mailboxes are no longer claimed and it is sent no candidates (§9).
+* **The coordination node** sees addresses and timing, not identities or contents, and cannot make a device connect to the wrong device. While a node is in use, connections from internet addresses are accepted only after a signal (F9). See §9.5 and §9.6.
 
 ## 8. Implementation status and tests
 
@@ -235,12 +238,108 @@ Stage N1 (2026-12-18) added tests for:
 
 All of these ran on one machine, over loopback. Not yet tested: two real machines, an IPv6-only network with NAT64, and moving between Wi-Fi and wired during a transfer.
 
-## 9. Not yet implemented (QS-DOC-04 Stage 4)
+Stage N2 (2026-12-18) added tests for:
+- the node protocol: frames, envelope sizes and node addresses (`crates/qs-net`), and a real node on loopback (`crates/qs-node/tests/node.rs`): delivery, envelopes waiting for a claim, token binding and the latest holder, release when a connection closes, every limit, the queue time limit, protocol errors, the certificate pin and ALPN, and the observed address after the device moves to a new socket;
+- the node key file: encrypted, owner-only, never overwritten, refused with a wrong passphrase, a changed byte or weak parameters;
+- two devices that know no address of each other after a restart, with LAN discovery off, finding each other through a real node and sending files both ways (`crates/qs-core/tests/node.rs`);
+- a dishonest node that drops posts, injects random and altered envelopes, reports another device's address as each device's own, and delivers everything again after a device stopped: no session forms with the wrong device (the device at the false address is one both trust), nothing forged is accepted, a replay does not show a stopped device as online, and once the node is honest again the transfer completes;
+- the node setting: sealed on disk (`network.db`), kept across restarts, set from the CLI (`qs node`).
+
+These also ran on one machine. Not yet tested: a node on a public server, devices on two real networks, and NATs.
+
+## 9. Coordination node (private network stage N2)
+
+A coordination node lets paired devices on different networks find each other. It passes sealed signaling envelopes (§4) between them and tells each device the address it sees it at. It never carries files and holds no device keys: it cannot open, change or forge the envelopes. Anyone can run one (`qs-node`, `crates/qs-node`; see `docs/node-guide.md`). Devices that should reach each other set the same node.
+
+### 9.1 Node address and key
+
+```text
+qsnode://HOST:PORT/FINGERPRINT
+```
+
+HOST is a DNS name or an IP address (IPv6 in brackets); PORT is usually 47810; FINGERPRINT is the SHA-384 of the node's TLS certificate, 96 hex digits. The device pins it: a node with another certificate is refused. The node keeps its certificate and key in an encrypted key file (Argon2id from a passphrase, then AES-256-GCM, the header authenticated; owner-only, never overwritten), so its address stays the same across restarts.
+
+### 9.2 Transport and frames
+
+QUIC as in §2, ALPN `qs1-node`, X25519MLKEM768 only, one bidirectional stream. The device connects from its own QUIC socket, the one it listens on, so the node sees the address and port that devices on other networks would reach it at, if its NAT keeps one mapping for all destinations (RFC 4787 §4.1). The device tries the node's IPv4 addresses first: over IPv4 the node sees the NAT's public address, which the device cannot learn otherwise; its global IPv6 address it knows from its interfaces.
+
+```text
+struct { uint8 type; uint16 length; opaque body[length]; } Frame;
+```
+
+| Type | Direction | Body |
+|---|---|---|
+| 0x01 Hello | device → node | `uint8 version` (1) |
+| 0x02 Claim | device → node | `opaque mailbox[32]; opaque token[32]` |
+| 0x03 Release | device → node | `opaque mailbox[32]` |
+| 0x04 Post | device → node | a `SignalEnvelope` (§4), 63 to 1024 bytes; its tag is the mailbox |
+| 0x81 Welcome | node → device | `uint8 version; Address observed` |
+| 0x82 Deliver | node → device | a `SignalEnvelope` |
+| 0x83 Claimed | node → device | `opaque mailbox[32]; uint8 status` (0 ok, 1 taken, 2 limit) |
+| 0x84 Observed | node → device | `Address observed`, when it changes (a NAT rebinding, a new network) |
+
+Anything else, an unknown version, or a Hello not within 10 s closes the connection.
+
+### 9.3 Mailboxes
+
+```text
+mailbox(X→Y) = HKDF-Expand-Label(HKDF-Extract("", K_dir(X→Y)), "node mailbox", "", 32)
+token(X→Y)   = HKDF-Expand-Label(HKDF-Extract("", K_dir(X→Y)), "node token",   "", 32)
+```
+
+* Y claims `mailbox(X→Y)` for every paired device X, under the current K_sig and the previous one while it is kept; X posts to it. Only X and Y can compute either value.
+* The node stores SHA-384(token). The first claim binds the mailbox to the token. A claim with the same token takes over delivery (the latest holder receives: a device that reconnected); one with another token is refused (`taken`). Posting needs no token. Envelopes for a mailbox nobody holds wait up to 2 minutes.
+* Mailboxes change whenever K_sig advances, after each session (QS-DOC-03 §6), which limits how long the node can link a pair's traffic by its mailbox.
+* **Change from QS-DOC-03 §6, for review.** DOC-03 gives each device random mailbox IDs, exchanged at pairing. Derived mailboxes need no exchange, so devices paired before the node existed can use it, and they rotate with K_sig. The random IDs stored in trust records are not used.
+
+### 9.4 Candidates, and a signal before every session
+
+```text
+body_type 0x12 Candidates { opaque cert_fp[48]; uint8 flags; uint8 count; Address addrs[count]; }
+flags: bit 0 = connect (the sender is connecting now: connect back); other bits ignored
+```
+
+`count` is 1 to 8; no address may be unspecified, multicast or broadcast, or have port 0.
+
+* **Announcements.** Every 8 seconds, while connected to the node, a device posts each paired device its candidates: the address the node sees first, then its own addresses ("Reachable at", without link-local ones).
+* **Signal before every session (F9).** Before each connection attempt (§3.6) the device posts the device it connects to its candidates with `connect` set, at most once every 3 seconds per device. The other device then expects that address (§9.5) and connects back at the same time. Both sides sending first gets through many NATs ("simultaneous open"); the duplicate is resolved as in §3.3. A device connecting back sends no signal of its own.
+* **Receiving.** The envelope is opened with the key of the mailbox it came to; the sender, the time (±5 minutes) and the node replay window (§4) are checked. Then, as for a LAN beacon (§5): the addresses are learned, the sender's first choice first; the certificate fingerprint is pinned; the device shows as online; and it is connected to if something waits for it or `connect` is set.
+
+### 9.5 Admission from the internet (F9)
+
+While a node is set and switched on, a connection from an internet address is accepted before any handshake only if a paired device announced that IP address in the last 2 minutes (§9.4), or a paired device was reached there before. Anything else is dropped without an answer. Loopback, private (RFC 1918), shared (100.64.0.0/10: carrier-grade NAT, Tailscale), link-local and IPv6 unique local addresses are not internet addresses and are never filtered. Without a node nothing changes.
+
+So a device that does not use the same node cannot reach this one from the internet. Pairing over the internet is not possible while a node is in use; pair on one network (or over a VPN) first.
+
+### 9.6 What the node sees and can do
+
+* **Sees:** the addresses of the devices that connect to it and when, how many mailboxes each claims, and the size and timing of envelopes. From these it may guess which devices belong together. It does not see device IDs, names, keys or files.
+* **Can:** drop, delay, reorder or replay envelopes; refuse service; report a false observed address.
+* **Cannot:** read or forge envelopes (AES-256-GCM under keys only the pair has); connect a device to the wrong device (the certificate pin and QSH authenticate the device at the other end); make a device accept a session it would not accept otherwise.
+* **A false observed address** makes the paired devices try an address the node chose: a few QUIC Initial packets of 1200 bytes per attempt, paced by the usual backoff (§3.6). Tested (§8).
+* **Replay after a restart.** Replay windows are kept in memory. After a device restarts, a node can deliver an envelope from the last 5 minutes once more: it only repeats where the sender was.
+* **Logs.** `qs-node` prints counts every 10 minutes. It logs no addresses, mailboxes or envelopes.
+
+### 9.7 Node limits (defaults)
+
+| Limit | Default |
+|---|---|
+| Connections: all, per IP address | 4096; 32 |
+| New connections per IP address | 20 in a burst, 60 a minute; every unvalidated address must complete a QUIC Retry first (§2.1) |
+| Mailboxes: per connection, in all | 256; 100 000 |
+| Waiting envelopes: per mailbox, in all | 16 (the oldest goes first); 32 MiB |
+| How long an envelope waits for a claim | 2 minutes |
+| How long a mailbox stays bound to its token after its last claim | 24 hours |
+| Posts per connection | 20 a second, 100 in a burst; more closes the connection |
+| Idle connection | closed after 60 s (devices send keep-alives) |
+
+## 10. Not yet implemented (QS-DOC-04 Stage 4)
 
 | Item | Status |
 |---|---|
-| Rendezvous/signaling server (mailboxes, WSS) | Not started. **Needs a server with a public address and a domain** (QS-DOC-04 Stage 4, "Needs from you"). |
-| ICE (NAT traversal) and TURN relay | Not started (same dependency). Until then, devices must be on the same network or one must be reachable at a routable address (for example over a VPN). |
+| Rendezvous/signaling server (mailboxes) | **Implemented** as the coordination node (§9), over QUIC rather than WSS. Tested on loopback only; to be useful it needs a machine with a public address (the owner's, or a rented server). |
+| ICE (NAT traversal) and TURN relay | Not started (stage N3). Through a node, devices try each other's addresses at the same time (§9.4), which gets through many NATs but not all: networks that change the port for each destination (symmetric NAT) or block unsolicited traffic stop it, and there is no relay yet. Without a node, devices must be on the same network or one must be reachable at a routable address (for example over a VPN). |
+| Joining a network from an invitation | Not yet: the node address is entered on each device. Pairing through the node (DOC-03 `inv_mailbox`) is not implemented, so pairing still needs one network or a VPN. |
 | IPv6 | **Implemented** (stage N1): dual-stack socket, invitations, presence, parallel attempts, path shown. Tested on loopback only (§8). On an IPv6-only network IPv4 addresses cannot be reached: QuantumShield does not form NAT64 addresses (RFC 6052) from them. Devices on such a network should reach each other over IPv6; not tested. |
 | L0 mutual authentication (client certificate fingerprints in ConnectOffer) | Not yet: the client is authenticated by the envelope and QSH, not at L0. |
 | Manual (fingerprint) pairing over the network | Implemented by address on a local network. The lookup code (DOC-03 §5.2) waits for the rendezvous server. |

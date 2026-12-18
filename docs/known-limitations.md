@@ -24,9 +24,13 @@ This list is meant to be complete and plain. If something is not here and you th
 
 ## 2. Connectivity
 
-* **Same network only.** There is no rendezvous server, NAT traversal or relay yet (QS-DOC-05 §9).
-  - Two devices can connect when they are on the same local network, or when one is reachable at a routable address (for example over a VPN such as WireGuard or Tailscale).
-  - Internet connectivity needs a server with a public address and a domain.
+* **Other networks need a coordination node, and some still fail.** A coordination node (QS-DOC-05 §9, [node guide](node-guide.md)) tells paired devices on different networks where to connect, and both then try at the same time. There is no relay and no full NAT traversal yet (stage N3).
+  - Without a node, two devices connect when they are on the same local network, or when one is reachable at a routable address (for example over a VPN such as WireGuard or Tailscale).
+  - With a node, they also connect across many home routers. They do not where a network blocks unsolicited traffic or changes the port for each destination (symmetric NAT, common on mobile networks and in offices); the device then shows as online but does not connect.
+  - The node was tested on one computer, over loopback, including a dishonest node. It has not been run on a public server, or between real networks and NATs.
+  - Someone has to run the node on a machine with a public address. The node sees devices' addresses and when they are online (QS-DOC-05 §9.6).
+  - While a node is in use, connections from internet addresses are accepted only from devices that announced themselves through it (F9). A device that does not use the same node cannot connect from the internet, and pairing over the internet is not possible: pair on one network or over a VPN first.
+  - The node address is entered on each device; invitations do not carry it yet.
 * **IPv6 is new, and tested on one computer only.** Devices connect over IPv6 or IPv4, whichever answers first, and the device list shows which, with the round-trip time. This was tested over loopback on one computer: not yet between two computers, or on a real IPv6 network.
   - On an IPv6-only network (one with NAT64), IPv4 addresses cannot be reached: QuantumShield does not translate them. Devices on the same such network should still reach each other over IPv6; that is untested.
   - A session survives the device that opened it moving to another address, but not the other device moving. QuantumShield does not react to network changes by itself, and moving between Wi-Fi and wired during a transfer has not been tried. If the session breaks, the transfer carries on when the devices reconnect.

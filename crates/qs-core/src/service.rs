@@ -1425,12 +1425,8 @@ impl Core {
         let settings = match address.map(str::trim).filter(|a| !a.is_empty()) {
             None => None,
             Some(a) => Some(crate::coord::NodeSettings {
-                address: qs_net::node::NodeAddress::parse(a).ok_or_else(|| {
-                    CoreError::new(
-                        "This is not a node address. One looks like qsnode://name:47810/ followed by 96 letters \
-                         and digits; ask whoever runs the node for it.",
-                    )
-                })?,
+                address: qs_net::node::NodeAddress::parse(a)
+                    .ok_or_else(|| CoreError::new(crate::coord::BAD_ADDRESS))?,
                 enabled: true,
             }),
         };

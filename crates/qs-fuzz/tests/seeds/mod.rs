@@ -236,6 +236,7 @@ pub fn transfer() -> Vec<Vec<u8>> {
 }
 
 pub fn network() -> Vec<Vec<u8>> {
+    use qs_net::node::{ClaimStatus, FromNode, ToNode};
     use qs_net::signal::{SignalBody, SignalPlaintext};
     let presence = SignalPlaintext {
         sender: [1; 32],
@@ -249,6 +250,16 @@ pub fn network() -> Vec<Vec<u8>> {
         timestamp_ms: 1_796_852_449_001,
         body: SignalBody::DirectConnect { channel_binding: [0x7E; 48] },
     };
+    let candidates = SignalPlaintext {
+        sender: [1; 32],
+        counter: 1_796_852_449_002 * 1024,
+        timestamp_ms: 1_796_852_449_002,
+        body: SignalBody::Candidates {
+            cert_fp: [0xC3; 48],
+            addrs: vec!["203.0.113.7:47801".parse().unwrap(), "[2001:db8::7]:47801".parse().unwrap()],
+            connect: true,
+        },
+    };
     let k = qs_fuzz::network_key();
     let fp = "c3".repeat(48);
     vec![
@@ -258,7 +269,28 @@ pub fn network() -> Vec<Vec<u8>> {
         tagged(1, k.seal(&[0x22; 32], &direct).unwrap()),
         tagged(2, format!("quic://192.168.1.20:47801,10.0.0.5:47801/{fp}").into_bytes()),
         tagged(2, format!("quic://[fe80::1]:47801,169.254.10.2:5000/{fp}").into_bytes()),
+        tagged(0, candidates.to_bytes().unwrap()),
+        tagged(1, k.seal(&[0x33; 32], &candidates).unwrap()),
+        tagged(3, node_frame((ToNode::Claim { mailbox: [0x44; 32], token: [0x55; 32] }).encode().unwrap())),
+        tagged(3, node_frame((ToNode::Post { envelope: k.seal(&[0x33; 32], &candidates).unwrap() }).encode().unwrap())),
+        tagged(
+            4,
+            node_frame(
+                (FromNode::Welcome { version: 1, observed: "203.0.113.7:47801".parse().unwrap() }).encode().unwrap(),
+            ),
+        ),
+        tagged(
+            4,
+            node_frame((FromNode::Claimed { mailbox: [0x44; 32], status: ClaimStatus::Taken }).encode().unwrap()),
+        ),
+        tagged(5, format!("qsnode://node.example.org:47810/{fp}").into_bytes()),
+        tagged(5, format!("qsnode://[2001:db8::1]:47810/{fp}").into_bytes()),
     ]
+}
+
+/// A node frame as the fuzz target takes it: `type ‖ body`, without the length.
+fn node_frame(frame: Vec<u8>) -> Vec<u8> {
+    [&frame[..1], &frame[3..]].concat()
 }
 
 /// Files on disk: genuine ones made with the fuzz key, plus cut and damaged copies.

@@ -312,3 +312,24 @@ fn weak_passphrase_and_usage_errors() {
     let out = qs(&d.0, PASS_A, &["join", "--invite", "QS1INV:AAAA", "--yes"]).limited();
     assert!(!out.status.success(), "no identity yet");
 }
+
+#[test]
+fn node_setting() {
+    let d = tempdir("node");
+    init(&d.0, PASS_A, "Alice");
+    assert!(run_ok(&d.0, PASS_A, &["node"]).contains("no coordination node"));
+    let fp = "0f".repeat(48);
+    let address = format!("qsnode://node.example.org:47810/{fp}");
+    let out = run_ok(&d.0, PASS_A, &["node", &address]);
+    assert!(out.contains(&format!("coordination node: {address} (on)")), "{out}");
+    assert!(run_ok(&d.0, PASS_A, &["node", "--off"]).contains("(off)"));
+    assert!(run_ok(&d.0, PASS_A, &["node"]).contains(&format!("{address} (off)")));
+    assert!(run_ok(&d.0, PASS_A, &["node", "--on"]).contains("(on)"));
+    for bad in [&["node", "qsnode://node.example.org:47810/abc"][..], &["node", "--on", "--off"]] {
+        let out = qs(&d.0, PASS_A, bad).limited();
+        assert!(!out.status.success(), "{bad:?}");
+    }
+    assert!(run_ok(&d.0, PASS_A, &["node", "--remove"]).contains("no coordination node"));
+    let out = qs(&d.0, PASS_A, &["node", "--on"]).limited();
+    assert!(!out.status.success(), "nothing to switch on");
+}

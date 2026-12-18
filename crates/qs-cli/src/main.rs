@@ -33,6 +33,10 @@ usage: qs <command> --dir DIR [options]
   rename   PEER [NAME...]                            your own name for a paired device
                                                      (no NAME: back to the name it gave itself)
   revoke   PEER [--reason lost|compromised|removed]  revoke a paired device (permanent)
+  node     [ADDRESS | --on | --off | --remove]       devices on other networks: use the
+                                                     coordination node at ADDRESS
+                                                     (qsnode://HOST:PORT/FINGERPRINT), switch
+                                                     it on or off, or remove it; alone, show it
 
   invite   [--yes]                                   show an invitation; pair with one device
   invite   --by-address [--yes]                      fallback without an invitation: wait 10
@@ -59,8 +63,18 @@ struct Args {
     opts: Vec<(String, Option<String>)>,
 }
 
-const FLAGS: &[&str] =
-    &["--high", "--low-memory", "--yes", "--passphrase-stdin", "--once", "--no-discovery", "--by-address"];
+const FLAGS: &[&str] = &[
+    "--high",
+    "--low-memory",
+    "--yes",
+    "--passphrase-stdin",
+    "--once",
+    "--no-discovery",
+    "--by-address",
+    "--on",
+    "--off",
+    "--remove",
+];
 
 impl Args {
     fn parse() -> Result<Self, String> {
@@ -232,6 +246,35 @@ fn cmd_rename(args: &Args) -> Result<(), String> {
     match install.trust().label(&id).map(neutralize_bidi) {
         Some(l) => println!("{} is now called \"{l}\" on this device", hex(&id)),
         None => println!("{} uses the name it gave itself again", hex(&id)),
+    }
+    Ok(())
+}
+
+fn cmd_node(args: &Args) -> Result<(), String> {
+    let mut install = args.unlock_files()?;
+    let current = qs_core::stored_node(&mut install).map_err(|e| e.0)?;
+    let (on, off, remove) = (args.flag("--on"), args.flag("--off"), args.flag("--remove"));
+    let changes = usize::from(on) + usize::from(off) + usize::from(remove) + args.positional.len();
+    if changes > 1 {
+        return Err(format!("node takes one of ADDRESS, --on, --off or --remove\n\n{USAGE}"));
+    }
+    let change = |install: &mut Install, address: Option<&str>, enabled: bool| {
+        qs_core::store_node(install, address, enabled).map_err(|e| e.0)
+    };
+    match (args.positional.first(), current) {
+        (Some(address), _) => change(&mut install, Some(address.trim()), true)?,
+        (None, None) if on || off => return Err("no coordination node is set".into()),
+        (None, Some((address, _))) if on || off => change(&mut install, Some(&address), on)?,
+        (None, _) if remove => change(&mut install, None, false)?,
+        (None, _) => {}
+    }
+    match qs_core::stored_node(&mut install).map_err(|e| e.0)? {
+        None => println!("no coordination node: devices find each other on the same network only"),
+        Some((address, true)) => println!("coordination node: {address} (on)"),
+        Some((address, false)) => println!("coordination node: {address} (off)"),
+    }
+    if changes > 0 {
+        println!("used from the next start of `qs send`, `qs receive` or `qs run`");
     }
     Ok(())
 }
@@ -668,6 +711,7 @@ fn run() -> Result<(), String> {
         "peers" => cmd_peers(&args),
         "rename" => cmd_rename(&args),
         "revoke" => cmd_revoke(&args),
+        "node" => cmd_node(&args),
         "invite" => runtime()?.block_on(cmd_invite(&args)),
         "join" => runtime()?.block_on(cmd_join(&args)),
         "send" => runtime()?.block_on(cmd_send(&args)),
