@@ -4,7 +4,7 @@
 |---|---|
 | Document | Installation guide and user guide (required documents, QS-DOC-04 §6) |
 | Date | 2026-12-11 |
-| Applies to | Version 0.1 (development): the desktop app, the Android app (in development) and the `qs` command-line client |
+| Applies to | Version 0.1 (development): the desktop app, the Android and iOS apps (in development) and the `qs` command-line client |
 
 > **Before you rely on it.** QuantumShield 0.1 has not been audited, and its builds are not code-signed. Read [Known limitations](known-limitations.md) first. Most importantly, both devices must be on the same network (or reachable over a VPN); there is no internet relay yet.
 
@@ -70,7 +70,43 @@ The APK is under `apps/desktop/src-tauri/gen/android/app/build/outputs/apk/`. A 
 
 **Installing on a phone.** Copy the APK to the phone and open it. Android asks you to allow installing apps from the app you opened it with (Files, a browser); allow it for that install only, then turn it off again. Google Play Protect may warn that it does not know the app. Install only an APK you built yourself or got from someone you trust.
 
-### 1.4 Build the command-line client
+### 1.4 Build the iOS app (development)
+
+The iOS app is the same app with the phone layout. It needs iOS 15 or later, on an iPhone or iPad. There is no App Store or TestFlight release, and no signed build: so far it has been tried only in the iOS Simulator.
+
+Prerequisites, in addition to 1.1, on a Mac: Xcode with the iOS platform, and the Rust targets (`rustup target add aarch64-apple-ios aarch64-apple-ios-sim`). The Xcode project is in the repository (`apps/desktop/src-tauri/gen/apple`); only regenerating it (`npx tauri ios init`) also needs XcodeGen and CocoaPods (`brew install xcodegen cocoapods`).
+
+**In the Simulator** (no signing needed):
+
+```bash
+cd apps/desktop && npm ci && npx tauri ios build --debug --target aarch64-sim
+```
+
+The app is `apps/desktop/src-tauri/gen/apple/build/arm64-sim/QuantumShield.app`. Install it with `xcrun simctl install booted <path to the app>`, or drag it onto the Simulator window. `scripts/ios-sim-test.sh` runs the engine's tests inside the Simulator.
+
+**On your own iPhone or iPad.** iOS installs only apps signed by an Apple Developer team. A free Apple ID gives you a Personal Team, which is enough for your own devices; the paid Apple Developer Program is needed only for TestFlight, the App Store, or apps that keep working for more than 7 days. This has not been tried on a real device yet.
+
+Once:
+
+1. Sign in to Xcode with your Apple ID: Xcode → Settings → Accounts → **+** → Apple Account.
+2. Connect the iPhone or iPad to the Mac by cable, unlock it, and tap **Trust**.
+3. On the device, turn on **Developer Mode** (Settings → Privacy & Security → Developer Mode; it is listed once the device has been connected to the Mac) and let it restart.
+
+Then, from the repository:
+
+```bash
+scripts/ios-device-install.sh
+```
+
+It finds the connected device and the team signed in to Xcode, builds the app (release) signed by that team, installs it and starts it. With more than one device or team, name the device as an argument or set `APPLE_DEVELOPMENT_TEAM` to the team ID; the script lists them. Run it from Terminal rather than building in Xcode's window: the build runs `npm` and `cargo`, which Xcode usually cannot find on its own.
+
+The first time, iOS will not open the app until you trust your certificate on the device: Settings → General → VPN & Device Management → your Apple ID → **Trust**. With a Personal Team, the app stops opening after 7 days; run the script again to reinstall it. Installing over the app keeps its data (identity, paired devices, received files).
+
+Finding other devices over Wi-Fi needs Apple's multicast networking entitlement, which Apple grants only to paid developer accounts, on request. Without it, devices are not found automatically: on a device's card, use **Set address…** with the address shown under the other device's **This device → Reachable at** (§6).
+
+When QuantumShield first looks for your devices, iOS asks to let it **find devices on your local network**. Choose **Allow**. If you declined, turn on QuantumShield in Settings → Privacy & Security → Local Network.
+
+### 1.5 Build the command-line client
 
 ```bash
 cargo build --release --bin qs
@@ -122,11 +158,11 @@ A's window closes after one device pairs, after 10 minutes, or after 3 attempts 
 
 ## 4. Send and receive files
 
-* **Send.** Choose **Send** or a device's **Send files**. Tick one or more devices, then add files and folders (or drop them on the window), add a note if you like, and choose **Send**. On a phone, **Add files…** opens Android's file picker; folders cannot be sent from a phone yet.
+* **Send.** Choose **Send** or a device's **Send files**. Tick one or more devices, then add files and folders (or drop them on the window), add a note if you like, and choose **Send**. On a phone, **Add files…** opens the system file picker; folders cannot be sent from a phone yet.
   - Sending to several devices hashes the files once, then gives each device a transfer of its own, signed for it alone. Each device accepts or declines on its own.
   - QuantumShield first hashes every file and signs a list of them.
   - If the other device is not reachable, the transfer waits until it is, as long as both apps stay open.
-* **Receive.** An incoming offer appears under **Transfers → Needs your decision**, with the sender, file names, size and note. Choose **Accept** (saves to `Downloads/QuantumShield`; on Android, `Download/QuantumShield`, which the Files app shows), **Accept to folder…** (computers only), or **Decline**. Nothing is saved without your approval.
+* **Receive.** An incoming offer appears under **Transfers → Needs your decision**, with the sender, file names, size and note. Choose **Accept** (saves to `Downloads/QuantumShield`; on Android, `Download/QuantumShield`, which the Files app shows; on iOS, the Files app's On My iPhone › QuantumShield), **Accept to folder…** (computers only), or **Decline**. Nothing is saved without your approval.
   - If the offer includes apps, installers, scripts or other files that can run programs when opened, it says so and names them. Accept only if you expected them from that device: a paired device can still send something harmful if it has been taken over. Received files are never made executable, and macOS asks before opening anything downloaded.
 * **Verification.**
   - Every chunk is authenticated as it arrives, and every file is checked against the sender's signed hash before it appears under its real name.
@@ -148,19 +184,19 @@ A's window closes after one device pairs, after 10 minutes, or after 3 attempts 
 ## 6. When devices cannot find each other
 
 1. Check that both are on the same network, and that the app is open and unlocked on both.
-2. On macOS, check System Settings → Privacy & Security → **Local Network**, and allow QuantumShield.
+2. On macOS, check System Settings → Privacy & Security → **Local Network**, and allow QuantumShield. On iOS, the same switch is in Settings → Privacy & Security → **Local Network**.
 3. Allow QuantumShield through any firewall: UDP 47801 (connections) and UDP 47802 (discovery).
 4. Some networks block discovery: guest Wi-Fi, "client isolation", some mesh systems. Use **Set address…** on the device card. Enter the other computer's address shown under its **This device → Reachable at**, for example `192.168.1.20:47801`.
 5. Over a VPN (for example WireGuard or Tailscale), use **Set address…** with the other device's VPN address.
 
-**Activity** lists connection attempts, refusals and verification results, and **Security events only** filters them. Security events are also kept on disk in the security log, so they are still listed after a restart. The **Security log** box at the top checks that the log on disk has not been changed; if it has, it says what was changed.
+**Activity** lists connection attempts, refusals and verification results, and **Security events only** filters them. What you did not do yourself, such as a refused connection or pairing request, a failed handshake, or a security log changed on disk, appears at once as a red alert. Security events are also kept on disk in the security log, so they are still listed after a restart. The **Security log** box at the top checks that the log on disk has not been changed; if it has, it says what was changed.
 
 ## 7. Where things are
 
-| | macOS | Windows | Linux | Android |
-|---|---|---|---|---|
-| Identity, keys, paired devices | `~/Library/Application Support/app.quantumshield.desktop/` | `%APPDATA%\app.quantumshield.desktop\` | `~/.local/share/app.quantumshield.desktop/` | the app's private storage (other apps and the Files app cannot open it) |
-| Received files (default) | `~/Downloads/QuantumShield/` | `Downloads\QuantumShield\` | `~/Downloads/QuantumShield/` | `Download/QuantumShield` (Files app → Downloads) |
+| | macOS | Windows | Linux | Android | iOS |
+|---|---|---|---|---|---|
+| Identity, keys, paired devices | `~/Library/Application Support/app.quantumshield.desktop/` | `%APPDATA%\app.quantumshield.desktop\` | `~/.local/share/app.quantumshield.desktop/` | the app's private storage (other apps and the Files app cannot open it) | the app's `Library/Application Support` (the Files app does not show it) |
+| Received files (default) | `~/Downloads/QuantumShield/` | `Downloads\QuantumShield\` | `~/Downloads/QuantumShield/` | `Download/QuantumShield` (Files app → Downloads) | the app's Documents (Files app → On My iPhone › QuantumShield) |
 
 * The key files are encrypted under your passphrase. The trust store (paired devices) is encrypted and authenticated with a storage key, which is itself kept encrypted under your passphrase.
 * The transfer history (`history.db`) is encrypted the same way. It holds the last 500 finished transfers: device names, file names, sizes, notes, where received files were saved and their SHA-384 hashes. **Transfers → Clear history…** empties it.

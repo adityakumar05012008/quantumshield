@@ -105,6 +105,35 @@ jobs:
       - run: cargo test
         working-directory: apps/desktop/src-tauri
 
+  ios:
+    name: iOS app (Simulator)
+    needs: policy
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install && rustup target add aarch64-apple-ios-sim aarch64-apple-ios
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> target
+            apps/desktop/src-tauri -> target
+      # The engine's tests, run inside an iOS Simulator: QUIC, pairing, transfers and files on iOS.
+      - run: scripts/ios-sim-test.sh
+      - run: npm ci
+        working-directory: apps/desktop
+      # The app's iOS-only code, linted for a device.
+      - run: cargo clippy --target aarch64-apple-ios --lib -- -D warnings
+        working-directory: apps/desktop/src-tauri
+      # The app itself, built for the Simulator (no signing needed there).
+      - run: npx tauri ios build --debug --target aarch64-sim --ci
+        working-directory: apps/desktop
+
   sbom:
     name: bill of materials (CycloneDX)
     needs: policy

@@ -76,6 +76,8 @@ export interface LogEntry {
   time_ms: number;
   level: "info" | "warning" | "security";
   message: string;
+  /** Something the user did not do (a refused connection, a failed handshake): shown as an alert. */
+  alert: boolean;
 }
 
 export interface SecurityLogInfo {

@@ -176,8 +176,16 @@ impl Inner {
     }
 
     pub(crate) fn log(&self, level: &'static str, message: impl Into<String>) {
-        let entry = LogEntry { time_ms: qs_net::now_ms(), level, message: message.into() };
-        if level == "security" {
+        self.push(LogEntry { time_ms: qs_net::now_ms(), level, message: message.into(), alert: false });
+    }
+
+    /// A security event the user did not cause, shown to them straight away ([`LogEntry::alert`]).
+    pub(crate) fn alert(&self, message: impl Into<String>) {
+        self.push(LogEntry { time_ms: qs_net::now_ms(), level: "security", message: message.into(), alert: true });
+    }
+
+    fn push(&self, entry: LogEntry) {
+        if entry.level == "security" {
             self.record(&entry);
         }
         {
@@ -200,6 +208,7 @@ impl Inner {
                 message:
                     "Could not write to the security log on disk (is the disk full?). Events are still shown here."
                         .to_owned(),
+                alert: true,
             };
             lock(&self.log).push_back(warn.clone());
             self.emit(CoreEvent::Log(warn));
@@ -710,7 +719,7 @@ impl Core {
         // Earlier sessions' security events, so Activity shows them after a restart.
         let earlier: VecDeque<LogEntry> = opened.entries[opened.entries.len().saturating_sub(MAX_LOG / 2)..]
             .iter()
-            .map(|e| LogEntry { time_ms: e.time_ms, level: "security", message: e.message.clone() })
+            .map(|e| LogEntry { time_ms: e.time_ms, level: "security", message: e.message.clone(), alert: false })
             .collect();
         let admission = qs_net::admission::Admission::new(cfg.admission);
         let inner = Arc::new(Inner {
@@ -741,13 +750,10 @@ impl Core {
         let addr = inner.node.local_addr().map(|a| a.to_string()).unwrap_or_default();
         inner.log("info", format!("Started. Listening on UDP {addr} (QUIC, TLS 1.3 with X25519MLKEM768)."));
         if let Some(why) = &opened.problem {
-            inner.log(
-                "security",
-                format!(
-                    "The security log was changed outside QuantumShield: {why}. The files found were kept with the \
+            inner.alert(format!(
+                "The security log was changed outside QuantumShield: {why}. The files found were kept with the \
                      extension .damaged, and a new log starts here."
-                ),
-            );
+            ));
         }
         if opened.repaired {
             inner.log(

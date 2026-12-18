@@ -217,6 +217,11 @@ pub struct LogEntry {
     pub level: &'static str,
     /// What happened.
     pub message: String,
+    /// Something the user did not do and should see straight away: a refused connection, a
+    /// failed handshake, a security log changed on disk. The app shows it as an alert. The
+    /// user's own actions (an invitation, a pairing, a revocation) are logged without one, as
+    /// is anything the app already reports in its own way.
+    pub alert: bool,
 }
 
 /// A live invitation.

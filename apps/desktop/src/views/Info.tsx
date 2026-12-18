@@ -149,7 +149,8 @@ function AutoLockSetting() {
 }
 
 export function ThisDevice({ me, downloadDir, onLock }: { me: MeInfo; downloadDir: string; onLock: () => void }) {
-  const isMac = navigator.userAgent.includes("Mac");
+  // Not the user agent: an iPhone's says "like Mac OS X" and an iPad's "Macintosh".
+  const isMac = osName() === "macOS";
   return (
     <section>
       <div className="section-head">
@@ -200,6 +201,12 @@ export function ThisDevice({ me, downloadDir, onLock }: { me: MeInfo; downloadDi
                 Security → Local Network.
               </p>
             )}
+            {osName() === "iOS" && (
+              <p className="hint">
+                iOS asks to allow access to devices on your local network. If you declined, turn on QuantumShield in Settings →
+                Privacy &amp; Security → Local Network.
+              </p>
+            )}
           </div>
         </div>
         <div>
@@ -210,8 +217,10 @@ export function ThisDevice({ me, downloadDir, onLock }: { me: MeInfo; downloadDi
           <div>
             <h3>When you leave the app</h3>
             <p>
-              {osName()} may pause QuantumShield while it is in the background, so keep it open while you send or receive. Back on
-              the Devices screen closes it and locks it; so does Lock, above.
+              {osName()} may pause QuantumShield while it is in the background, so keep it open while you send or receive.{" "}
+              {osName() === "iOS"
+                ? "Closing it in the app switcher locks it; so does Lock, above."
+                : "Back on the Devices screen closes it and locks it; so does Lock, above."}
             </p>
           </div>
         ) : (

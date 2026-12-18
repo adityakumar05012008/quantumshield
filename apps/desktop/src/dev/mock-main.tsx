@@ -9,8 +9,8 @@ const now = Date.now();
 const fp = "26958 36017 98958 58904 95092 85074 89111 15361";
 let unlocked = false;
 const exists = !location.search.includes("fresh");
-// `?android` shows the phone version of the interface.
-const platform = location.search.includes("android") ? "android" : "macos";
+// `?android` and `?ios` show the phone versions of the interface.
+const platform = location.search.includes("android") ? "android" : location.search.includes("ios") ? "ios" : "macos";
 // A stand-in pattern with the three corner squares of a real code; it decodes to nothing.
 const qrSize = 33;
 const qr = Array.from({ length: qrSize * qrSize }, (_, i) => {
@@ -148,10 +148,10 @@ const transfers: TransferInfo[] = [
   },
 ];
 const log: LogEntry[] = [
-  { time_ms: now - 3_600_000, level: "info", message: "Started. Listening on UDP 0.0.0.0:47801 (QUIC, TLS 1.3 with X25519MLKEM768)." },
-  { time_ms: now - 600_000, level: "info", message: 'Secure session c0e52812 with "Travel laptop" (Standard (X25519 + ML-KEM-768, ML-DSA)).' },
-  { time_ms: now - 300_000, level: "security", message: "Refused a connection from 192.168.1.77:52110: it is not from a paired device." },
-  { time_ms: now - 200_000, level: "warning", message: 'Could not reach "Office PC" at 192.168.1.40:47801: no answer' },
+  { time_ms: now - 3_600_000, level: "info", alert: false, message: "Started. Listening on UDP 0.0.0.0:47801 (QUIC, TLS 1.3 with X25519MLKEM768)." },
+  { time_ms: now - 600_000, level: "info", alert: false, message: 'Secure session c0e52812 with "Travel laptop" (Standard (X25519 + ML-KEM-768, ML-DSA)).' },
+  { time_ms: now - 300_000, level: "security", alert: true, message: "Refused a connection from 192.168.1.77:52110: it is not from a paired device." },
+  { time_ms: now - 200_000, level: "warning", alert: false, message: 'Could not reach "Office PC" at 192.168.1.40:47801: no answer' },
 ];
 
 let autoLock = 30;
@@ -166,7 +166,10 @@ mockIPC(
           exists,
           unlocked,
           platform,
-          download_dir: platform === "android" ? "/storage/emulated/0/Download/QuantumShield" : "/Users/me/Downloads/QuantumShield",
+          download_dir: ({
+            android: "/storage/emulated/0/Download/QuantumShield",
+            ios: "/var/mobile/Containers/Data/Application/0C5E2B9A-7F1D-4E36-9A43-2D8C1B7E6F50/Documents",
+          } as Record<string, string>)[platform] ?? "/Users/me/Downloads/QuantumShield",
         };
       case "passphrase_ok":
         return String(a.passphrase ?? "").length >= 16;

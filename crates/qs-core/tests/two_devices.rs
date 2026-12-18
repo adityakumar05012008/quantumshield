@@ -183,7 +183,10 @@ async fn unpaired_and_revoked_devices_are_refused() {
     std::fs::write(&f, b"x").unwrap();
     let id = c.send(&a.me().device_id, vec![f], String::new()).await.unwrap();
     wait_for(&mut ea, "refusal logged", |e| match e {
-        CoreEvent::Log(l) if l.level == "security" && l.message.contains("not from a paired device") => Some(()),
+        CoreEvent::Log(l) if l.level == "security" && l.message.contains("not from a paired device") => {
+            assert!(l.alert, "a refused connection is shown to the user: {l:?}");
+            Some(())
+        }
         _ => None,
     })
     .await;
@@ -593,6 +596,9 @@ async fn security_events_are_kept_and_a_changed_log_is_reported() {
     assert!(info.available && info.problem.is_none() && info.earlier_problem.is_none(), "{info:?}");
     assert!(info.recorded >= 3, "invitation, pairing and revocation: {info:?}");
     assert_eq!(info.kept, info.recorded);
+    // The user's own actions are logged without an alert: the app reports them in its own way.
+    let own: Vec<_> = a.log().into_iter().filter(|e| e.level == "security").collect();
+    assert!(own.len() >= 3 && own.iter().all(|e| !e.alert), "{own:?}");
     a.shutdown().await;
     drop(a);
     b.shutdown().await;
@@ -618,7 +624,13 @@ async fn security_events_are_kept_and_a_changed_log_is_reported() {
     assert!(why.contains("removed"), "{why}");
     assert!(after.problem.is_none(), "the new log verifies");
     assert!(after.recorded > info.recorded, "numbering continues");
-    assert!(a.log().iter().any(|e| e.level == "security" && e.message.contains("changed outside QuantumShield")));
+    assert!(
+        a.log().iter().any(|e| e.level == "security" && e.alert && e.message.contains("changed outside QuantumShield"))
+    );
+    assert!(
+        a.log().iter().filter(|e| !e.message.contains("changed outside")).all(|e| !e.alert),
+        "earlier events replay quietly"
+    );
     assert!(path.with_extension("log.damaged").exists());
     a.shutdown().await;
 }
