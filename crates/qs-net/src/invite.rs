@@ -96,7 +96,7 @@ pub fn is_listen_address(a: &SocketAddr) -> bool {
     ip_ok && a.port() != 0
 }
 
-fn hex(b: &[u8]) -> String {
+pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 

@@ -6,6 +6,7 @@
 //! it returns or emits contains key material.
 
 mod addr;
+mod coord;
 #[doc(hidden)]
 pub mod fuzzing;
 mod history;
@@ -18,6 +19,7 @@ mod service;
 mod session;
 
 pub use addr::{local_addrs, parse_address};
+pub use coord::{store_node, stored_node};
 pub use process::disable_core_dumps;
 pub use qs_net::invite::InviteAddress;
 pub use service::Core;
@@ -318,4 +320,21 @@ pub enum CoreEvent {
     Transfer(TransferInfo),
     /// A log line.
     Log(LogEntry),
+    /// The coordination node setting or connection changed.
+    NodeChanged(NodeInfo),
+}
+
+/// The coordination node (QS-DOC-05 §9), as the UI shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NodeInfo {
+    /// The node address (`qsnode://host:port/fingerprint`); `None` if no node is set.
+    pub address: Option<String>,
+    /// Whether this device uses it.
+    pub enabled: bool,
+    /// `"off"`, `"connecting"`, `"connected"` or `"unreachable"`.
+    pub state: &'static str,
+    /// This device's address as the node sees it, while connected.
+    pub observed: Option<String>,
+    /// Why the node cannot be reached, if it cannot.
+    pub problem: Option<String>,
 }

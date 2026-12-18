@@ -8,6 +8,8 @@
 //! <dir>/history.db    TableFile: transfer history (opaque to this crate) under K_tbl("history");
 //!                     absent until the first save
 //! <dir>/pending.db    TableFile: unfinished transfers under K_tbl("pending")
+//! <dir>/network.db    TableFile: network settings (the coordination node) under K_tbl("network");
+//!                     absent until the first save
 //! <dir>/security.*    the security log (see crate::seclog)
 //!
 //! struct { uint16 sig_alg; opaque seed[32]; IdentityDocument doc; } IdentitySecret;
@@ -45,6 +47,7 @@ const DSK_DOMAIN: &str = "qs1 dsk file";
 pub(crate) const TRUST_DOMAIN: &str = "qs1 trust store";
 pub(crate) const HISTORY_DOMAIN: &str = "qs1 history";
 pub(crate) const PENDING_DOMAIN: &str = "qs1 pending transfers";
+pub(crate) const NETWORK_DOMAIN: &str = "qs1 network settings";
 const TABLE_VERSION: u16 = 1;
 const DSK_LEN: usize = 32;
 /// OS keystore service name.
@@ -82,6 +85,8 @@ pub struct Install {
     history_seals: u64,
     pending_key: StorageKey,
     pending_seals: u64,
+    network_key: StorageKey,
+    network_seals: u64,
     log_keys: Option<LogKeys>,
 }
 
@@ -282,6 +287,8 @@ impl Install {
             history_seals: 0,
             pending_key: table_key(dsk.as_ref(), "pending")?,
             pending_seals: 0,
+            network_key: table_key(dsk.as_ref(), "network")?,
+            network_seals: 0,
             log_keys: Some(log_keys(dsk.as_ref())?),
         };
         install.save_trust()?;
@@ -337,6 +344,7 @@ impl Install {
         let trust_key = table_key(&dsk, "trust")?;
         let history_key = table_key(&dsk, "history")?;
         let pending_key = table_key(&dsk, "pending")?;
+        let network_key = table_key(&dsk, "network")?;
         let log_keys = Some(log_keys(&dsk)?);
         drop(dsk);
 
@@ -352,6 +360,8 @@ impl Install {
             history_seals: 0,
             pending_key,
             pending_seals: 0,
+            network_key,
+            network_seals: 0,
             log_keys,
         })
     }
@@ -418,6 +428,33 @@ impl Install {
         let id = *self.identity.doc().device_id();
         self.pending_seals =
             write_table(&self.paths.pending, &self.pending_key, PENDING_DOMAIN, &id, self.pending_seals, pt)?;
+        Ok(())
+    }
+
+    /// Reads the saved network settings (their encoding belongs to the caller). Empty if none
+    /// have been saved.
+    ///
+    /// # Errors
+    /// [`IdentityError::WrongPassphraseOrCorrupt`] if the file was modified or swapped in from
+    /// another table or device; file errors.
+    pub fn load_network(&mut self) -> Result<Zeroizing<Vec<u8>>, IdentityError> {
+        if !self.paths.network.exists() {
+            return Ok(Zeroizing::new(Vec::new()));
+        }
+        let id = *self.identity.doc().device_id();
+        let (seals, pt) = read_table(&self.paths.network, &self.network_key, NETWORK_DOMAIN, &id)?;
+        self.network_seals = self.network_seals.max(seals);
+        Ok(pt)
+    }
+
+    /// Encrypts and writes the network settings, replacing the previous ones.
+    ///
+    /// # Errors
+    /// [`IdentityError::KeyRotationRequired`] at the storage-key use limit; file errors.
+    pub fn save_network(&mut self, pt: &[u8]) -> Result<(), IdentityError> {
+        let id = *self.identity.doc().device_id();
+        self.network_seals =
+            write_table(&self.paths.network, &self.network_key, NETWORK_DOMAIN, &id, self.network_seals, pt)?;
         Ok(())
     }
 
@@ -601,6 +638,22 @@ mod tests {
         let mut again = Install::unlock(&d.0, Unlock::OsKeystore(&store)).unwrap();
         assert_eq!(again.load_history().unwrap().as_slice(), b"third");
         assert_eq!(again.history_seals, 3);
+    }
+
+    #[test]
+    fn network_settings_are_sealed_apart_from_other_tables() {
+        let d = TempDir::new("network");
+        let store = MemorySecretStore::default();
+        let mut inst = Install::create(&d.0, KwkSource::OsKeystore(&store), SigAlg::MlDsa65, fields("A")).unwrap();
+        assert!(inst.load_network().unwrap().is_empty());
+        inst.save_network(b"node settings").unwrap();
+        inst.save_pending(b"transfer keys").unwrap();
+        let p = Paths::new(&d.0);
+        let mut opened = Install::unlock(&d.0, Unlock::OsKeystore(&store)).unwrap();
+        assert_eq!(opened.load_network().unwrap().as_slice(), b"node settings");
+        // A table of another kind put in its place does not open as network settings.
+        std::fs::copy(&p.pending, &p.network).unwrap();
+        assert!(opened.load_network().is_err());
     }
 
     #[test]

@@ -88,6 +88,9 @@ pub(crate) fn ensure_session(inner: Arc<Inner>, peer: DeviceId) {
         slot.connecting = true;
         (slot.addrs.clone(), slot.cert_fp)
     };
+    // F9: tell the device first, through the coordination node if one is in use, so that it
+    // accepts this connection from the internet and connects back at the same time.
+    crate::coord::signal(&inner, peer);
     tokio::spawn(async move {
         let addrs = attempt_order(&known, &link_local_scopes(), inner.node.is_ipv6());
         let r = connect(inner.clone(), peer, addrs, pin).await;

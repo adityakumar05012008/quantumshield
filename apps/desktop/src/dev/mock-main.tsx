@@ -159,6 +159,13 @@ const log: LogEntry[] = [
 ];
 
 let autoLock = 30;
+let node: { address: string | null; enabled: boolean } = { address: null, enabled: false };
+const nodeInfo = () => ({
+  ...node,
+  state: !node.address || !node.enabled ? "off" : "connected",
+  observed: node.address && node.enabled ? "203.0.113.24:47801" : null,
+  problem: null,
+});
 
 mockWindows("main");
 mockIPC(
@@ -245,6 +252,21 @@ mockIPC(
         setTimeout(() => void emit("qs://event", { type: "peers_changed" }), 0);
         return null;
       }
+      case "node_info":
+        return nodeInfo();
+      case "set_node": {
+        const text = typeof a.address === "string" ? a.address.trim() : "";
+        if (text && !/^qsnode:\/\/[^/]+:\d+\/[0-9a-f]{96}$/i.test(text))
+          throw "This is not a node address. One looks like qsnode://name:47810/ followed by 96 letters and digits; ask whoever runs the node for it.";
+        node = { address: text || null, enabled: !!text };
+        setTimeout(() => void emit("qs://event", { type: "node_changed", ...nodeInfo() }), 0);
+        return nodeInfo();
+      }
+      case "set_node_enabled":
+        if (!node.address) throw "No coordination node is set.";
+        node = { ...node, enabled: !!a.enabled };
+        setTimeout(() => void emit("qs://event", { type: "node_changed", ...nodeInfo() }), 0);
+        return nodeInfo();
       case "plugin:dialog|open":
         return ["/Users/me/Documents/report.pdf"];
       default:

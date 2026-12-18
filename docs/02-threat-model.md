@@ -142,7 +142,7 @@ STRIDE category in brackets: **S**poofing, **T**ampering, **R**epudiation, **I**
 | T-5 | [T] Replay of records within or across sessions | AD-2 | Implicit sequence numbers per (session, direction, stream, epoch) key. Keys never reused across sessions. | none |
 | T-6 | [T] Replay or forgery of signaling messages (fake ICE candidates, fake "come online") | AD-3 | Signaling payloads are AEAD-encrypted under pairwise signaling keys (K_sig) with message IDs, counters and a ±5 min window. The server cannot forge or read them. | Server can drop or delay (DoS) and observe timing. |
 | T-7 | [T/D] Downgrade to a weaker suite, older version, classical-only crypto or plaintext | AD-2, AD-3 | No in-band negotiation: the suite is **pinned per pair** at pairing. Version and suite are in the signed transcript. No code path exists for unencrypted transfer. Outer TLS is configured with PQ groups only. | A user could deliberately lower a pair's policy (both devices must confirm, and the change is logged). |
-| T-8 | [I] Server learns the social graph and activity patterns | AD-3 | No accounts. Random mailbox IDs. Encrypted signaling. Presence is opt-in. Self-hostable server. | IPs, timing and mailbox linkage visible to the server (§8). **Accepted.** |
+| T-8 | [I] Server learns the social graph and activity patterns | AD-3 | No accounts. Mailbox IDs derived per pair and changed after each session (QS-DOC-05 §9.3). Encrypted signaling. Presence is opt-in. Self-hostable server. | IPs, timing and mailbox linkage visible to the server (§8). **Accepted.** |
 | T-9 | [S] MITM at **pairing** time | AD-2, AD-3 | Pairing needs either (a) a QR/invitation carrying the inviter's device ID (a hash of its ML-DSA key) **and** a 256-bit invitation secret, or (b) human comparison of ≥128-bit fingerprints per device. Both require explicit approval on both devices, showing the other device's name and fingerprint. | If the user skips comparison in mode (b), or scans an attacker's QR code (AD-9). UI design must make this hard (§9). |
 | T-10 | [I] Relay (TURN) reads data | AD-4 | TURN only ever sees QUIC ciphertext. The E2E session keys never leave endpoints. | IPs and volume visible to the relay. |
 | T-11 | [D] DoS on signaling, TURN or endpoints | AD-2..AD-4, AD-6 | Rate limits. ICE/QUIC only starts after an authenticated signaling message from a paired device. Cheap rejects before expensive crypto. | **Non-goal** to fully prevent (§7). |
@@ -200,12 +200,14 @@ Evidence names a test, a document or an entry in the [vulnerability register](vu
 | EP-7 | Stored state: identity, trust store, `history.db`, `pending.db`, security log | Anyone with access to the disk (TB-1) |
 | EP-8 | The received-files folder | The user and other programs |
 | EP-9 | Dependencies, CI and builds | Upstream maintainers, GitHub, the build machine (TB-6) |
+| EP-10 | The device's connection to a coordination node (QS-DOC-05 §9) | The node and whoever runs it (AD-3), and the network on the way |
+| EP-11 | The coordination node's listener (`qs-node`), UDP 47810 | Anyone who can reach the node |
 
 **Threats and status**
 
 | Entry | STRIDE | Threat | What is built | Status | Evidence |
 |---|---|---|---|---|---|
-| EP-1 | S | A stranger connects directly (T-12) | QSH accepts only pinned, non-revoked identities. There is no signaling server yet, so the port is open to anyone, not only after an authenticated signal as T-12 plans. | ◐ | `qs-core` two-device tests; QS-DOC-05 |
+| EP-1 | S | A stranger connects directly (T-12) | QSH accepts only pinned, non-revoked identities. While a coordination node is in use, connections from internet addresses are dropped before any handshake unless a paired device announced that address through the node, or was reached there before (F9, QS-DOC-05 §9.5). Without a node the port is open to anyone, as before; local, VPN and carrier-grade NAT addresses are never filtered. | ◐ | `qs-core` two-device and node tests (`internet_addresses`, `expected_addresses_expire`); QS-DOC-05 |
 | EP-1 | T | Packets changed or injected (T-3) | QUIC with TLS 1.3, key exchange X25519MLKEM768 only; no session tickets, resumption or early data | ✓ | `no_resumption_no_tickets_no_early_data` |
 | EP-1 | D | Connection flood makes the device run handshakes (T-11) | Admission before any handshake: 128 at once, 8 per address, a rate per address. Every unproven address must answer a stateless Retry first, so forged addresses get no slots | ✓ | QS-VR-001, QS-VR-024; flood test; [load tests](test-reports/load-tests.md) |
 | EP-1 | D | Many real addresses at once (distributed flood) | Slots and the rate table are bounded, and the live heap levelled off in the load tests (at most 44 MiB). New devices can still be kept out until the flood ends (2–3% got in while 250 addresses held connections open), and CPU grows with the packet rate | ◐ | [load tests](test-reports/load-tests.md), loopback only; QS-VR-001 residual risk |
@@ -248,10 +250,19 @@ Evidence names a test, a document or an entry in the [vulnerability register](vu
 | EP-9 | T | Malicious dependency update (T-25) | Lockfiles; cargo-deny (advisories, bans, sources; licences for the workspace); npm audit; Dependabot weekly; actions pinned to commit SHAs; a CycloneDX bill of materials per CI run | ◐ | [dependency audit](dependency-audit.md) |
 | EP-9 | T | Unvetted crates | `cargo-vet` not set up | ✗ | QS-VR-010 |
 | EP-9 | T | A vulnerable pattern merged unnoticed | CodeQL (Rust, TypeScript, workflows) on each push to `main` and `stage7`, each pull request and weekly; clippy with `-D warnings`; fuzzing | ◐ | QS-VR-022 (first run: 25 warnings, all read; none was a secret in the code) |
+| EP-10 | S | A machine poses as the node | The node address carries the SHA-384 of the node's certificate, and the device refuses any other (ALPN `qs1-node`) | ✓ | `qs-node` test `devices_pin_the_node_and_the_node_speaks_only_its_protocol` |
+| EP-10 | S/T | Forged, altered, replayed or misdirected signals (T-6) | Envelopes sealed under a key only the pair has, with the sender, a ±5 min window and a replay window checked. The certificate pin and QSH stop a connection to the wrong device whatever addresses arrive | ✓ | `a_dishonest_node_cannot_connect_a_device_to_the_wrong_device`; fuzz target `network` |
+| EP-10 | T | The node reports a false address, so paired devices send connection attempts where it chooses | A few QUIC Initial packets per attempt, paced by the usual backoff; nothing is accepted from there | ◐ | QS-VR-025 |
+| EP-10 | I | The node learns who uses it, when, and which devices belong together (T-8) | No identities reach the node. Mailboxes are derived per pair and direction and change with each session's new signaling key. Addresses and timing remain visible | ◐ | accepted; QS-DOC-05 §9.6 |
+| EP-10 | D | The node drops or delays signals | Devices on one network, or with known addresses, still connect without it | ◐ | accepted |
+| EP-11 | D | Floods of connections, claims or posts | Admission with a Retry for every unproven address; limits on connections per address, mailboxes, queued envelopes and bytes, post rate, and the time envelopes wait | ✓ | `qs-node` tests `limits_hold`, `envelopes_that_wait_too_long_are_dropped`; loopback only |
+| EP-11 | S | Someone takes over another device's mailbox | A mailbox is bound to a hash of a token only the pair can derive; claims with another token are refused | ✓ | `qs-node` test `only_the_first_token_claims_a_mailbox_and_the_latest_holder_receives` |
+| EP-11 | E | A malformed frame exploits a parser | Memory-safe Rust; length-checked decoders that accept one encoding only | ✓ | fuzz target `network` (node frames and addresses) |
+| EP-11 | I | The node's key file is stolen | Encrypted under the operator's passphrase (Argon2id, AES-256-GCM), owner-only | ✓ | `qs-node` test `saved_keys_load_with_the_same_fingerprint_and_nothing_else` |
 | EP-9 | S/T | Compromised build or update (T-26, T-27) | No signed releases, notarization, reproducible builds or updater yet. Released Windows installers get a build-provenance attestation (from the next tag on). | ✗ | QS-VR-012 |
 
 **Designed, not applicable until built:**
-- The signaling server, TURN relay and NAT traversal (T-6, T-8, T-10, and the server side of T-11).
+- The TURN relay and full NAT traversal (T-10). The coordination node (signaling) has its rows above (EP-10, EP-11).
 - Groups (T-15).
 - Identity rotation (T-21).
 - Recovery keys (T-14).

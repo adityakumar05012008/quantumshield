@@ -10,8 +10,8 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use qs_core::{
-    Config, Core, CoreEvent, InviteInfo, LogEntry, ManualPairingInfo, MeInfo, PeerInfo, SecurityLogInfo, TransferInfo,
-    TransferState,
+    Config, Core, CoreEvent, InviteInfo, LogEntry, ManualPairingInfo, MeInfo, NodeInfo, PeerInfo, SecurityLogInfo,
+    TransferInfo, TransferState,
 };
 use qs_identity::RevocationReason;
 use serde::Serialize;
@@ -427,6 +427,22 @@ async fn connect(state: State<'_, AppState>, peer: String) -> CmdResult<()> {
     state.core().await?.connect(&peer).map_err(|e| e.0)
 }
 
+#[tauri::command]
+async fn node_info(state: State<'_, AppState>) -> CmdResult<NodeInfo> {
+    Ok(state.core().await?.node_info())
+}
+
+/// `address`: the node's address, or `None` to stop using one.
+#[tauri::command]
+async fn set_node(state: State<'_, AppState>, address: Option<String>) -> CmdResult<NodeInfo> {
+    state.core().await?.set_node(address.as_deref()).map_err(|e| e.0)
+}
+
+#[tauri::command]
+async fn set_node_enabled(state: State<'_, AppState>, enabled: bool) -> CmdResult<NodeInfo> {
+    state.core().await?.set_node_enabled(enabled).map_err(|e| e.0)
+}
+
 /// Development builds only: `QS_DATA_DIR` keeps the identity (and received files) in another
 /// folder, so a second copy can run beside an installed one without touching its identity.
 /// Release builds ignore it.
@@ -510,6 +526,9 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>, dirs: Option<Dirs>) -> Build
         set_peer_address,
         rename_peer,
         connect,
+        node_info,
+        set_node,
+        set_node_enabled,
         pick_files,
     ])
 }

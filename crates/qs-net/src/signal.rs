@@ -11,8 +11,11 @@
 //!
 //! `tag` is QS-DOC-03's `recipient_mailbox`: an opaque routing value, authenticated as AAD. On
 //! the LAN it is a per-minute value derived from `K_dir` (see [`crate::lan`]), so passive
-//! observers cannot link beacons across minutes.
+//! observers cannot link beacons across minutes. Through a coordination node it is the
+//! mailbox derived from `K_dir` ([`DirKey::node_mailbox`], [`crate::node`]), which changes each
+//! time the pair's signaling key does.
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use qs_crypto::aead::StorageKey;
@@ -25,6 +28,8 @@ use crate::{DeviceId, NetError, now_ms};
 pub const MAX_SKEW_MS: u64 = 5 * 60 * 1000;
 /// Length of the routing tag.
 pub const TAG_LEN: usize = 32;
+/// Most addresses in one [`SignalBody::Candidates`].
+pub const MAX_CANDIDATES: usize = 8;
 const NONCE_LEN: usize = 12;
 
 /// `K_dir(from → to)` for the signaling key `k_sig`, as an AEAD key.
@@ -54,6 +59,25 @@ impl DirKey {
         let t =
             self.tag_prk.expand_label_key::<TAG_LEN>("lan tag", &minute.to_be_bytes()).map_err(|_| NetError::Crypto)?;
         Ok(*t)
+    }
+
+    /// The coordination node mailbox for envelopes sealed under this key, and the token that
+    /// claims it (QS-DOC-05 §9):
+    ///
+    /// ```text
+    /// mailbox = HKDF-Expand-Label(HKDF-Extract("", K_dir), "node mailbox", "", 32)
+    /// token   = HKDF-Expand-Label(HKDF-Extract("", K_dir), "node token",   "", 32)
+    /// ```
+    ///
+    /// Only the two devices of the pair can compute either. The node keeps a hash of the token,
+    /// not the token. Both change when the pair's signaling key advances, after each session.
+    ///
+    /// # Errors
+    /// [`NetError::Crypto`] on library failure.
+    pub fn node_mailbox(&self) -> Result<([u8; TAG_LEN], [u8; 32]), NetError> {
+        let mailbox = self.tag_prk.expand_label_key::<TAG_LEN>("node mailbox", b"").map_err(|_| NetError::Crypto)?;
+        let token = self.tag_prk.expand_label_key::<32>("node token", b"").map_err(|_| NetError::Crypto)?;
+        Ok((*mailbox, *token))
     }
 
     /// Seals `pt` into an envelope with routing tag `tag`.
@@ -115,10 +139,58 @@ pub enum SignalBody {
         /// The connection's `EXPORTER-QuantumShield-v1` value.
         channel_binding: [u8; 48],
     },
+    /// Sent through a coordination node (QS-DOC-05 §9): "I listen at these addresses, with the
+    /// certificate whose SHA-384 is `cert_fp`." Between 1 and [`MAX_CANDIDATES`] addresses,
+    /// none of them unspecified, multicast or broadcast, and no port 0.
+    ///
+    /// ```text
+    /// body_type 0x12 Candidates { opaque cert_fp[48]; uint8 flags; uint8 count; Address addrs[count]; }
+    /// flags: bit 0 = connect (the sender is connecting now: connect back); other bits 0
+    /// ```
+    Candidates {
+        /// Current TLS certificate fingerprint.
+        cert_fp: [u8; 48],
+        /// Where to connect, in the sender's order of preference.
+        addrs: Vec<SocketAddr>,
+        /// The sender is connecting to the recipient now and asks it to connect back at the same
+        /// time, which gets through more NATs.
+        connect: bool,
+    },
 }
 
 const BODY_PRESENCE: u8 = 0x10;
 const BODY_DIRECT_CONNECT: u8 = 0x11;
+const BODY_CANDIDATES: u8 = 0x12;
+
+/// Writes `addr` as `uint8 family (4 | 6) ‖ opaque ip[4 | 16] ‖ uint16 port`. An IPv4-mapped
+/// IPv6 address is written as IPv4; an IPv6 zone is not written.
+pub(crate) fn write_address(w: &mut Writer, addr: SocketAddr) {
+    match crate::canonical(addr) {
+        SocketAddr::V4(a) => {
+            w.u8(4).fixed(&a.ip().octets()).u16(a.port());
+        }
+        SocketAddr::V6(a) => {
+            w.u8(6).fixed(&a.ip().octets()).u16(a.port());
+        }
+    }
+}
+
+/// Reads what [`write_address`] writes, and only that: an IPv4 address written as IPv4-mapped
+/// IPv6 is refused, so what is read re-encodes to the same bytes.
+pub(crate) fn read_address(r: &mut Reader<'_>) -> qs_wire::Result<SocketAddr> {
+    let ip = match r.u8()? {
+        4 => IpAddr::V4(Ipv4Addr::from(r.fixed::<4>()?)),
+        6 => {
+            let v6 = Ipv6Addr::from(r.fixed::<16>()?);
+            if v6.to_ipv4_mapped().is_some() {
+                return Err(WireError::InvalidValue);
+            }
+            IpAddr::V6(v6)
+        }
+        _ => return Err(WireError::InvalidValue),
+    };
+    Ok(SocketAddr::new(ip, r.u16()?))
+}
 
 /// The sealed content of an envelope.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,6 +218,17 @@ impl Encode for SignalPlaintext {
                 b.fixed(channel_binding);
                 BODY_DIRECT_CONNECT
             }
+            SignalBody::Candidates { cert_fp, addrs, connect } => {
+                if addrs.is_empty() || addrs.len() > MAX_CANDIDATES {
+                    return Err(WireError::InvalidValue);
+                }
+                b.fixed(cert_fp).u8(u8::from(*connect));
+                b.u8(u8::try_from(addrs.len()).map_err(|_| WireError::InvalidValue)?);
+                for a in addrs {
+                    write_address(&mut b, *a);
+                }
+                BODY_CANDIDATES
+            }
         };
         w.u8(ty);
         w.vec(Prefix::U16, &b.into_bytes())?;
@@ -163,6 +246,27 @@ impl<'a> Decode<'a> for SignalPlaintext {
         let body = match ty {
             BODY_PRESENCE => SignalBody::Presence { port: b.u16()?, cert_fp: b.fixed()? },
             BODY_DIRECT_CONNECT => SignalBody::DirectConnect { channel_binding: b.fixed()? },
+            BODY_CANDIDATES => {
+                let cert_fp = b.fixed()?;
+                let connect = match b.u8()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(WireError::InvalidValue),
+                };
+                let n = usize::from(b.u8()?);
+                if n == 0 || n > MAX_CANDIDATES {
+                    return Err(WireError::InvalidValue);
+                }
+                let mut addrs = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let a = read_address(&mut b)?;
+                    if !crate::invite::is_listen_address(&a) {
+                        return Err(WireError::InvalidValue);
+                    }
+                    addrs.push(a);
+                }
+                SignalBody::Candidates { cert_fp, addrs, connect }
+            }
             _ => return Err(WireError::InvalidValue),
         };
         b.finish()?;
@@ -301,6 +405,82 @@ mod tests {
         assert_ne!(k.lan_tag(1).unwrap(), k.lan_tag(2).unwrap());
         assert_ne!(k.lan_tag(1).unwrap(), back.lan_tag(1).unwrap());
         assert_eq!(k.lan_tag(1).unwrap(), k_dir(&[9; 32], &[1; 32], &[2; 32]).unwrap().lan_tag(1).unwrap());
+    }
+
+    #[test]
+    fn candidates_round_trip_and_are_bounded() {
+        let k = k_dir(&[9; 32], &[1; 32], &[2; 32]).unwrap();
+        let addrs: Vec<SocketAddr> = vec![
+            "203.0.113.7:47801".parse().unwrap(),
+            "[2001:db8::7]:47801".parse().unwrap(),
+            // A dual-stack socket's view of an IPv4 address comes back as plain IPv4.
+            "[::ffff:192.168.1.20]:5000".parse().unwrap(),
+        ];
+        let body = SignalBody::Candidates { cert_fp: [3; 48], addrs, connect: true };
+        let p = SignalPlaintext { sender: [1; 32], counter: 5, timestamp_ms: now_ms(), body };
+        let opened = k.open(&k.seal(&[0xAB; 32], &p).unwrap()).unwrap();
+        let expected = SignalBody::Candidates {
+            connect: true,
+            cert_fp: [3; 48],
+            addrs: ["203.0.113.7:47801", "[2001:db8::7]:47801", "192.168.1.20:5000"]
+                .iter()
+                .map(|a| a.parse().unwrap())
+                .collect(),
+        };
+        assert_eq!(opened.body, expected);
+
+        let many = |n: usize| SignalPlaintext {
+            body: SignalBody::Candidates {
+                cert_fp: [3; 48],
+                addrs: vec!["203.0.113.7:1".parse().unwrap(); n],
+                connect: false,
+            },
+            ..p.clone()
+        };
+        assert!(many(0).to_bytes().is_err());
+        assert!(many(MAX_CANDIDATES).to_bytes().is_ok());
+        assert!(many(MAX_CANDIDATES + 1).to_bytes().is_err());
+
+        // Addresses no device can listen on are refused when read.
+        for bad in ["0.0.0.0:47801", "224.0.0.1:47801", "203.0.113.7:0", "[::]:47801"] {
+            let mut w = Writer::new();
+            w.fixed(&[1; 32]).u64(5).u64(now_ms()).u8(BODY_CANDIDATES);
+            let mut b = Writer::new();
+            b.fixed(&[3; 48]).u8(0).u8(1);
+            write_address(&mut b, bad.parse().unwrap());
+            w.vec(Prefix::U16, &b.into_bytes()).unwrap();
+            assert!(SignalPlaintext::from_bytes(&w.into_bytes()).is_err(), "{bad}");
+        }
+
+        // Only one encoding is accepted: no other flag bits, and no IPv4 address written as
+        // IPv4-mapped IPv6.
+        let body = |flags: u8, family: u8, ip: &[u8]| {
+            let mut w = Writer::new();
+            w.fixed(&[1; 32]).u64(5).u64(now_ms()).u8(BODY_CANDIDATES);
+            let mut b = Writer::new();
+            b.fixed(&[3; 48]).u8(flags).u8(1).u8(family).fixed(ip).u16(47801);
+            w.vec(Prefix::U16, &b.into_bytes()).unwrap();
+            w.into_bytes()
+        };
+        let mapped = "::ffff:203.0.113.7".parse::<Ipv6Addr>().unwrap().octets();
+        assert!(SignalPlaintext::from_bytes(&body(1, 4, &[203, 0, 113, 7])).is_ok());
+        assert!(SignalPlaintext::from_bytes(&body(2, 4, &[203, 0, 113, 7])).is_err());
+        assert!(SignalPlaintext::from_bytes(&body(0, 6, &mapped)).is_err());
+    }
+
+    #[test]
+    fn node_mailboxes_are_per_direction_and_per_key() {
+        let ab = k_dir(&[9; 32], &[1; 32], &[2; 32]).unwrap().node_mailbox().unwrap();
+        // The recipient derives the same mailbox and token from the same key.
+        assert_eq!(ab, k_dir(&[9; 32], &[1; 32], &[2; 32]).unwrap().node_mailbox().unwrap());
+        let ba = k_dir(&[9; 32], &[2; 32], &[1; 32]).unwrap().node_mailbox().unwrap();
+        let next = k_dir(&[8; 32], &[1; 32], &[2; 32]).unwrap().node_mailbox().unwrap();
+        assert_ne!(ab.0, ba.0);
+        assert_ne!(ab.0, next.0);
+        assert_ne!(ab.0, ab.1, "the token is not the mailbox");
+        // Neither is the LAN tag of any minute.
+        let k = k_dir(&[9; 32], &[1; 32], &[2; 32]).unwrap();
+        assert_ne!(ab.0, k.lan_tag(0).unwrap());
     }
 
     #[test]

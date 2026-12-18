@@ -10,7 +10,7 @@
 //! | [`handshake`] | mutation script | unmutated ⇒ both sides complete with one session ID; any mutated byte ⇒ not both complete |
 //! | [`session`] | operation script | honest operations only ⇒ `feed` never fails and messages arrive in order |
 //! | [`transfer`] | selector byte + encoding | transfer messages decode canonically; an accepted path never leaves the destination |
-//! | [`network`] | selector byte + input | signaling plaintexts decode canonically; an envelope that opens re-seals to the same plaintext; invitation addresses round-trip and are listenable |
+//! | [`network`] | selector byte + input | signaling plaintexts decode canonically; an envelope that opens re-seals to the same plaintext; invitation addresses round-trip and are listenable; coordination node frames both ways decode canonically; node addresses round-trip |
 //! | [`storage`] | selector byte + file bytes | files on disk: a changed security log never verifies as anything but what was written; a sealed table opens only as the table and contents it was sealed with; `pending.db` and `history.db` plaintexts decode canonically; saved transfer state decodes without panicking or touching files |
 //!
 //! The same functions run under libFuzzer (`fuzz/`, nightly + cargo-fuzz) and under the stable
@@ -543,7 +543,7 @@ fn path_stays_inside(rel: &str) {
 // ----------------------------------------------------------------------------------------------
 
 /// Number of inputs [`network`] selects among.
-pub const NETWORK_SELECTOR_COUNT: u8 = 3;
+pub const NETWORK_SELECTOR_COUNT: u8 = 6;
 
 /// The pairwise key [`network`] opens envelopes with; the seeds are sealed under it.
 #[allow(clippy::panic)] // fuzz setup cannot continue without it
@@ -556,8 +556,9 @@ pub fn network_key() -> &'static qs_net::signal::DirKey {
 }
 
 /// `data[0] % NETWORK_SELECTOR_COUNT` picks what the rest is: a signaling plaintext, a signaling
-/// envelope (presence beacon or connection preamble) opened under [`network_key`], or an
-/// invitation's `server_url`.
+/// envelope (presence beacon or connection preamble) opened under [`network_key`], an
+/// invitation's `server_url`, a coordination node frame from a device or from a node
+/// (`type ‖ body`), or a node address.
 #[allow(clippy::panic)] // a failed oracle is a finding
 pub fn network(data: &[u8]) {
     use qs_net::invite::{InviteAddress, is_listen_address};
@@ -576,11 +577,33 @@ pub fn network(data: &[u8]) {
                 assert_eq!(k.open(&again).ok(), Some(pt), "envelope does not round-trip");
             }
         }
-        _ => {
+        2 => {
             let s = String::from_utf8_lossy(input);
             if let Some(a) = InviteAddress::parse(&s) {
                 assert!(a.addrs.iter().all(is_listen_address), "accepted an address nobody listens on");
                 assert_eq!(InviteAddress::parse(&a.to_url()).as_ref(), Some(&a), "invite address does not round-trip");
+            }
+        }
+        3 | 4 => {
+            use qs_net::node::{FromNode, ToNode};
+            let Some((&ty, body)) = input.split_first() else { return };
+            let Ok(len) = u16::try_from(body.len()) else { return };
+            let frame = [&[ty][..], &len.to_be_bytes(), body].concat();
+            // Oracle: a frame that decodes encodes to exactly the same bytes.
+            let again = if sel % NETWORK_SELECTOR_COUNT == 3 {
+                ToNode::decode(ty, body).ok().map(|m| m.encode())
+            } else {
+                FromNode::decode(ty, body).ok().map(|m| m.encode())
+            };
+            if let Some(again) = again {
+                assert_eq!(again.ok(), Some(frame), "node frame decode is not canonical");
+            }
+        }
+        _ => {
+            use qs_net::node::NodeAddress;
+            let s = String::from_utf8_lossy(input);
+            if let Some(a) = NodeAddress::parse(&s) {
+                assert_eq!(NodeAddress::parse(&a.to_string()), Some(a), "node address does not round-trip");
             }
         }
     }

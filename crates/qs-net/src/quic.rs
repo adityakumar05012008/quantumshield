@@ -73,7 +73,10 @@ pub fn remote_address(conn: &Connection) -> SocketAddr {
 
 /// A UDP socket bound to `addr`. On the IPv6 wildcard address it is dual-stack: it fails rather
 /// than silently becoming IPv6-only, so [`Node::bind_any`] can fall back to IPv4.
-fn udp_socket(addr: SocketAddr) -> std::io::Result<std::net::UdpSocket> {
+///
+/// # Errors
+/// If the socket cannot be created or bound.
+pub fn udp_socket(addr: SocketAddr) -> std::io::Result<std::net::UdpSocket> {
     let s = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
     if let SocketAddr::V6(v6) = addr
         && v6.ip().is_unspecified()
@@ -225,6 +228,23 @@ impl Node {
     /// [`NetError`] if the connection fails (including a pin mismatch).
     pub async fn connect(&self, addr: SocketAddr, pin: Option<CertFingerprint>) -> Result<Connection, NetError> {
         let tls = tls::client_config(pin)?;
+        let crypto =
+            quinn::crypto::rustls::QuicClientConfig::try_from(tls).map_err(|e| NetError::Tls(e.to_string()))?;
+        let mut cfg = quinn::ClientConfig::new(Arc::new(crypto));
+        cfg.transport_config(transport());
+        let connecting = self.endpoint.connect_with(cfg, addr, tls::SERVER_NAME).map_err(NetError::io)?;
+        connecting.await.map_err(NetError::io)
+    }
+
+    /// Connects to a coordination node at `addr` ([`crate::node`]), which must present the
+    /// certificate whose fingerprint is `pin`. From this endpoint's own socket, so the address
+    /// the node sees is the one other devices can reach this device at, where the network
+    /// allows that.
+    ///
+    /// # Errors
+    /// [`NetError`] if the connection fails (including a pin mismatch).
+    pub async fn connect_node(&self, addr: SocketAddr, pin: CertFingerprint) -> Result<Connection, NetError> {
+        let tls = tls::client_config_for(Some(pin), crate::node::ALPN)?;
         let crypto =
             quinn::crypto::rustls::QuicClientConfig::try_from(tls).map_err(|e| NetError::Tls(e.to_string()))?;
         let mut cfg = quinn::ClientConfig::new(Arc::new(crypto));

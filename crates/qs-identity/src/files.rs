@@ -124,6 +124,7 @@ pub(crate) struct Paths {
     pub trust: PathBuf,
     pub history: PathBuf,
     pub pending: PathBuf,
+    pub network: PathBuf,
 }
 
 impl Paths {
@@ -135,6 +136,7 @@ impl Paths {
             trust: dir.join("trust.db"),
             history: dir.join("history.db"),
             pending: dir.join("pending.db"),
+            network: dir.join("network.db"),
         }
     }
 }

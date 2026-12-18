@@ -22,8 +22,8 @@ use zeroize::Zeroizing;
 
 use crate::addr::local_addrs;
 use crate::{
-    Config, CoreError, CoreEvent, InviteInfo, LogEntry, ManualPairingInfo, MeInfo, PathKind, PeerInfo, ReceivedFile,
-    SecurityLogInfo, TransferInfo, TransferState,
+    Config, CoreError, CoreEvent, InviteInfo, LogEntry, ManualPairingInfo, MeInfo, NodeInfo, PathKind, PeerInfo,
+    ReceivedFile, SecurityLogInfo, TransferInfo, TransferState,
 };
 use qs_net::invite::{InviteAddress, hex_decode};
 
@@ -193,6 +193,12 @@ pub(crate) struct Inner {
     /// beacon sealed after an envelope can arrive before it, and would push it out of a window
     /// they shared.
     pub session_replay: Mutex<HashMap<DeviceId, ReplayWindow>>,
+    /// Replay windows for other devices' envelopes through the coordination node.
+    pub node_replay: Mutex<HashMap<DeviceId, ReplayWindow>>,
+    /// The coordination node: the setting and the connection (QS-DOC-05 §9).
+    pub coord: Mutex<crate::coord::NodeState>,
+    /// Bumped when the node setting changes, so the connection follows it.
+    pub coord_changed: watch::Sender<u64>,
     pub shutdown: watch::Sender<bool>,
     pub next_id: AtomicU64,
     pub discovery: AtomicBool,
@@ -202,6 +208,20 @@ pub(crate) struct Inner {
 }
 
 impl Inner {
+    /// Where other devices can reach this one: the advertised IPs (or this machine's local
+    /// network addresses, [`local_addrs`], or the address it is bound to) with the QUIC port.
+    pub(crate) fn reachable_at(&self) -> Vec<SocketAddr> {
+        let Ok(local) = self.node.local_addr() else { return Vec::new() };
+        let ips = if !self.cfg.advertise.is_empty() {
+            self.cfg.advertise.clone()
+        } else if !self.cfg.bind_ip.is_unspecified() {
+            vec![self.cfg.bind_ip]
+        } else {
+            local_addrs(local.is_ipv6())
+        };
+        ips.into_iter().map(|ip| SocketAddr::new(ip, local.port())).collect()
+    }
+
     pub(crate) fn emit(&self, e: CoreEvent) {
         let _ = self.events.send(e);
     }
@@ -743,6 +763,11 @@ impl Core {
             }
         }
         let removed = remove_stale_quarantine(&cfg.download_dir, &keep);
+        let (node_settings, node_problem) =
+            match install.load_network().map_err(|e| e.to_string()).and_then(|b| crate::coord::decode(&b)) {
+                Ok(s) => (s, None),
+                Err(e) => (None, Some(e)),
+            };
         let (seclog, opened, seclog_error) = match install.open_security_log() {
             Ok((l, o)) => (Some(l), o, None),
             Err(e) => (None, OpenedLog::default(), Some(e.to_string())),
@@ -775,6 +800,9 @@ impl Core {
             counter: Counter::default(),
             replay: Mutex::new(HashMap::new()),
             session_replay: Mutex::new(HashMap::new()),
+            node_replay: Mutex::new(HashMap::new()),
+            coord: Mutex::new(crate::coord::NodeState { settings: node_settings, ..Default::default() }),
+            coord_changed: watch::channel(0).0,
             shutdown,
             next_id: AtomicU64::new(1),
             discovery: AtomicBool::new(false),
@@ -803,6 +831,12 @@ impl Core {
             inner.log(
                 "warning",
                 format!("The security log could not be opened ({e}). Security events are shown but not kept."),
+            );
+        }
+        if let Some(e) = node_problem {
+            inner.log(
+                "warning",
+                format!("The coordination node setting could not be read ({e}). Set the node again to use it."),
             );
         }
         if let Some(e) = history_problem {
@@ -845,6 +879,7 @@ impl Core {
         if let Some(port) = inner.cfg.presence {
             tokio::spawn(crate::presence::run(inner.clone(), port));
         }
+        tokio::spawn(crate::coord::run(inner.clone()));
         Ok(Self { inner })
     }
 
@@ -873,18 +908,8 @@ impl Core {
         }
     }
 
-    /// Where other devices can reach this one: the advertised IPs (or this machine's local
-    /// network addresses, [`local_addrs`], or the address it is bound to) with the QUIC port.
     fn reachable_at(&self) -> Vec<SocketAddr> {
-        let Ok(local) = self.inner.node.local_addr() else { return Vec::new() };
-        let ips = if !self.inner.cfg.advertise.is_empty() {
-            self.inner.cfg.advertise.clone()
-        } else if !self.inner.cfg.bind_ip.is_unspecified() {
-            vec![self.inner.cfg.bind_ip]
-        } else {
-            local_addrs(local.is_ipv6())
-        };
-        ips.into_iter().map(|ip| SocketAddr::new(ip, local.port())).collect()
+        self.inner.reachable_at()
     }
 
     /// The QUIC listening address.
@@ -1385,6 +1410,65 @@ impl Core {
         self.local_addr()
     }
 
+    /// The coordination node setting and the connection to it (QS-DOC-05 §9).
+    #[must_use]
+    pub fn node_info(&self) -> NodeInfo {
+        lock(&self.inner.coord).info()
+    }
+
+    /// Uses the coordination node at `address` (`qsnode://host:port/fingerprint`, from whoever
+    /// runs it) from now on, switched on; `None` or an empty text: no node. Saved.
+    ///
+    /// # Errors
+    /// A malformed address; the setting cannot be saved.
+    pub fn set_node(&self, address: Option<&str>) -> Result<NodeInfo, CoreError> {
+        let settings = match address.map(str::trim).filter(|a| !a.is_empty()) {
+            None => None,
+            Some(a) => Some(crate::coord::NodeSettings {
+                address: qs_net::node::NodeAddress::parse(a)
+                    .ok_or_else(|| CoreError::new(crate::coord::BAD_ADDRESS))?,
+                enabled: true,
+            }),
+        };
+        let message = match &settings {
+            Some(s) => format!("Coordination node set: {}.", s.address.host_port()),
+            None => "Coordination node removed.".to_owned(),
+        };
+        let info = self.save_node(settings)?;
+        self.inner.log("info", message);
+        Ok(info)
+    }
+
+    /// Switches the coordination node on or off, keeping its address. Saved.
+    ///
+    /// # Errors
+    /// No node is set; the setting cannot be saved.
+    pub fn set_node_enabled(&self, enabled: bool) -> Result<NodeInfo, CoreError> {
+        let Some(mut s) = lock(&self.inner.coord).settings.clone() else {
+            return Err(CoreError::new("No coordination node is set."));
+        };
+        s.enabled = enabled;
+        let info = self.save_node(Some(s))?;
+        self.inner
+            .log("info", if enabled { "Coordination node switched on." } else { "Coordination node switched off." });
+        Ok(info)
+    }
+
+    fn save_node(&self, settings: Option<crate::coord::NodeSettings>) -> Result<NodeInfo, CoreError> {
+        let bytes = crate::coord::encode(settings.as_ref());
+        lock(&self.inner.install)
+            .save_network(&bytes)
+            .map_err(|e| CoreError::new(format!("Cannot save the setting: {e}")))?;
+        let info = {
+            let mut st = lock(&self.inner.coord);
+            st.settings = settings;
+            st.info()
+        };
+        self.inner.coord_changed.send_modify(|n| *n = n.wrapping_add(1));
+        self.inner.emit(CoreEvent::NodeChanged(info.clone()));
+        Ok(info)
+    }
+
     /// Connects to a paired device now (if it is reachable).
     ///
     /// # Errors
@@ -1481,6 +1565,11 @@ async fn accept_loop(inner: Arc<Inner>) {
                 let Some(inc) = inc else { break };
                 use qs_net::admission::Decision;
                 let from = inc.remote_address();
+                if !crate::coord::admits(&inner, from.ip()) {
+                    // F9: from the internet, only after a signal (QS-DOC-05 §9.4).
+                    inc.ignore();
+                    continue;
+                }
                 let (decision, permit) =
                     inner.admission.decide(from.ip(), inc.remote_address_validated(), inc.may_retry(), qs_net::now_ms());
                 match (decision, permit) {
