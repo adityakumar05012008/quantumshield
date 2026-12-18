@@ -13,15 +13,16 @@ mod pairing;
 mod pending;
 mod presence;
 mod process;
+mod race;
 mod service;
 mod session;
 
-pub use addr::local_ipv4s;
+pub use addr::{local_addrs, parse_address};
 pub use process::disable_core_dumps;
 pub use qs_net::invite::InviteAddress;
 pub use service::Core;
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::path::PathBuf;
 
 use serde::Serialize;
@@ -36,14 +37,16 @@ pub struct Config {
     /// UDP port for QUIC; 0 picks a free port. Default [`qs_net::quic::DEFAULT_PORT`], falling
     /// back to a free port if taken.
     pub port: Option<u16>,
-    /// Bind address for QUIC (default: all IPv4 interfaces).
+    /// Bind address for QUIC. Default `::`: one dual-stack socket for IPv6 and IPv4, or IPv4 only
+    /// where the system has no IPv6.
     pub bind_ip: IpAddr,
     /// LAN presence on/off, and its UDP port.
     pub presence: Option<u16>,
     /// Send presence beacons to these addresses instead of the multicast group, from a socket
     /// bound to `bind_ip` and the presence port. For networks that filter multicast, and tests.
     pub presence_unicast: Vec<std::net::SocketAddr>,
-    /// Addresses written into invitations. Empty: this machine's private IPv4 addresses.
+    /// Addresses written into invitations. Empty: this machine's local network addresses
+    /// ([`local_addrs`]).
     pub advertise: Vec<IpAddr>,
     /// Argon2id at the floor parameters (64 MiB) instead of the default, for small machines.
     pub low_memory_kdf: bool,
@@ -62,7 +65,7 @@ impl Config {
             data_dir,
             download_dir,
             port: None,
-            bind_ip: IpAddr::from([0, 0, 0, 0]),
+            bind_ip: IpAddr::V6(Ipv6Addr::UNSPECIFIED),
             presence: Some(qs_net::lan::PRESENCE_PORT),
             presence_unicast: Vec::new(),
             advertise: Vec::new(),
@@ -104,9 +107,10 @@ pub struct MeInfo {
     pub profile: String,
     /// Signature algorithm.
     pub signature: String,
-    /// QUIC listening address (the socket's own, possibly `0.0.0.0:port`).
+    /// QUIC listening address (the socket's own, possibly `[::]:port`).
     pub listen: String,
-    /// Addresses other devices can use to reach this one (`ip:port`, private IPv4 first).
+    /// Addresses other devices can use to reach this one (`ip:port`, IPv6 and IPv4 taking turns,
+    /// IPv6 first; link-local IPv6 addresses without their zone).
     pub addresses: Vec<String>,
     /// Whether LAN presence is running.
     pub discovery: bool,
@@ -135,8 +139,22 @@ pub struct PeerInfo {
     pub online: bool,
     /// A session is up.
     pub connected: bool,
-    /// Last known address.
+    /// Where the session runs while one is up, otherwise the newest address known.
     pub address: Option<String>,
+    /// How the session reaches the device, while one is up.
+    pub path: Option<PathKind>,
+    /// The session's round-trip time in milliseconds (one decimal), while one is up.
+    pub rtt_ms: Option<f64>,
+}
+
+/// How a session reaches the other device (QS-DOC-05 §3.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathKind {
+    /// Straight to the device over IPv6.
+    DirectIpv6,
+    /// Straight to the device over IPv4.
+    DirectIpv4,
 }
 
 /// Where a transfer stands.

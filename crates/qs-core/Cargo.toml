@@ -17,7 +17,8 @@ zeroize.workspace = true
 tokio.workspace = true
 quinn.workspace = true
 serde = { version = "1", features = ["derive"] }
-if-addrs = "0.16"
+# link-local: without it, fe80:: addresses (and on Windows 169.254.x.x) are left out.
+if-addrs = { version = "0.16", features = ["link-local"] }
 # Free space on the destination volume (safe wrapper over statvfs / GetDiskFreeSpaceExW).
 fs4 = { version = "1", default-features = false, features = ["sync"] }
 

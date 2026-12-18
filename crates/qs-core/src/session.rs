@@ -5,6 +5,11 @@
 //! names the peer before QSH starts (QS-DOC-03 §6: QSH's `expected_peer`), and the exporter
 //! value stops the envelope from being replayed on another connection. QSH then authenticates
 //! both devices and pins their identities.
+//!
+//! The initiator tries every address it knows for the device at once, a new attempt every
+//! 250 ms (QS-DOC-05 §3.6, RFC 8305). Each attempt runs QSH up to the initiator's last flight
+//! and holds it back: only the first attempt to get there sends it, so the responder sees one
+//! session complete, and the others are closed as superseded.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -12,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use qs_identity::hex;
-use qs_net::quic::{Purpose, Streams, channel_binding, close_code, open_streams};
+use qs_net::quic::{Purpose, Streams, channel_binding, close_code, open_streams, remote_address, superseded};
 use qs_net::signal::{SignalBody, SignalPlaintext, check_fresh, k_dir};
 use qs_proto::identity::DeviceId;
 use qs_proto::{
@@ -26,6 +31,8 @@ use tokio::sync::{Notify, mpsc, watch};
 use zeroize::Zeroizing;
 
 use crate::CoreEvent;
+use crate::addr::{attempt_order, link_local_scopes};
+use crate::race::{ATTEMPT_DELAY, Race, first};
 use crate::service::{Inner, PeerShared, SessionMeta, lock};
 
 /// Handshake time limit.
@@ -49,24 +56,41 @@ enum ConnectError {
     Other(String),
 }
 
+impl std::fmt::Display for ConnectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused => f.write_str("refused"),
+            Self::Other(e) => f.write_str(e),
+        }
+    }
+}
+
+/// An attempt that ran QSH up to the initiator's last flight, which it holds back.
+struct Ready {
+    conn: Connection,
+    streams: Streams,
+    hs: Initiator,
+    last: Vec<u8>,
+}
+
 /// Starts a connection to `peer` unless one is up or being made.
 pub(crate) fn ensure_session(inner: Arc<Inner>, peer: DeviceId) {
-    let target = {
+    let (known, pin) = {
         let mut peers = lock(&inner.peers);
         let Some(slot) = peers.get_mut(&peer) else { return };
         if let Some(m) = &slot.session {
             m.wake.notify_one();
             return;
         }
-        if slot.connecting || qs_net::now_ms() < slot.next_try_ms {
+        if slot.connecting || qs_net::now_ms() < slot.next_try_ms || slot.addrs.is_empty() {
             return;
         }
-        let Some(addr) = slot.addr else { return };
         slot.connecting = true;
-        (addr, slot.cert_fp)
+        (slot.addrs.clone(), slot.cert_fp)
     };
     tokio::spawn(async move {
-        let r = connect(inner.clone(), peer, target.0, target.1).await;
+        let addrs = attempt_order(&known, &link_local_scopes(), inner.node.is_ipv6());
+        let r = connect(inner.clone(), peer, addrs, pin).await;
         let failures = {
             let mut peers = lock(&inner.peers);
             let Some(s) = peers.get_mut(&peer) else { return };
@@ -83,14 +107,23 @@ pub(crate) fn ensure_session(inner: Arc<Inner>, peer: DeviceId) {
             // Log the first failure of a run, then once every ten attempts.
             if failures % 10 == 1 {
                 let name = inner.peer_name(&peer);
-                inner.log("warning", format!("Could not reach \"{name}\" at {}: {e}", target.0));
+                inner.log("warning", format!("Could not reach \"{name}\": {e}"));
             }
         }
     });
 }
 
-/// Connects to `peer` at `addr`, trying the current signaling key and then the previous one.
-async fn connect(inner: Arc<Inner>, peer: DeviceId, addr: SocketAddr, pin: Option<[u8; 48]>) -> Result<(), String> {
+/// Connects to `peer`, trying `addrs` in parallel; the first attempt to complete QSH becomes the
+/// session.
+async fn connect(
+    inner: Arc<Inner>,
+    peer: DeviceId,
+    addrs: Vec<SocketAddr>,
+    pin: Option<[u8; 48]>,
+) -> Result<(), String> {
+    if addrs.is_empty() {
+        return Err("no address this device can use is known for it".into());
+    }
     let (keys, tag) = {
         let install = lock(&inner.install);
         let r = install.trust().get(&peer).ok_or("not paired")?;
@@ -98,79 +131,152 @@ async fn connect(inner: Arc<Inner>, peer: DeviceId, addr: SocketAddr, pin: Optio
         if let Some(p) = r.k_sig_prev() {
             keys.push(Zeroizing::new(*p));
         }
-        (keys, r.mailboxes().first().copied().unwrap_or([0; 32]))
+        (Arc::new(keys), r.mailboxes().first().copied().unwrap_or([0; 32]))
     };
-    let mut last = String::new();
-    for (i, key) in keys.iter().enumerate() {
-        match connect_with(&inner, peer, addr, pin, key, &tag).await {
-            Ok(()) => return Ok(()),
-            Err(ConnectError::Refused) if i + 1 < keys.len() => {}
-            Err(ConnectError::Refused) => {
-                return Err("the device did not recognise this one (is it still paired?)".into());
+    let race = Arc::new(Race::default());
+    // The attempts' envelopes can reach the device in any order. Their counters come from one
+    // block (at most 8 addresses × 2 keys), which its 64-message replay window accepts in any
+    // order; counters read from the clock would not be (QS-DOC-05 §3.6).
+    let per = keys.len() as u64;
+    let block = inner.counter.reserve(addrs.len() as u64 * per);
+    let mut started = 0;
+    let each = |addr| {
+        let counters = block + started * per;
+        started += 1;
+        let (inner, keys, race) = (inner.clone(), keys.clone(), race.clone());
+        async move { attempt(&inner, peer, addr, pin, &keys, &tag, &race, counters).await }
+    };
+    // With the certificate pinned, a refusal comes from the device itself: it does not know this
+    // one, whichever address it is reached at. Without a pin, it may be another device that now
+    // has one of the old addresses.
+    let stop = |e: &ConnectError| pin.is_some() && matches!(e, ConnectError::Refused);
+    let won = first(addrs, ATTEMPT_DELAY, each, stop, |r: &Ready| race.decide(Some(&r.conn))).await;
+    let Ready { conn, mut streams, hs, last } = match won {
+        Ok(r) => r,
+        Err(errors) => {
+            race.decide(None);
+            return Err(describe(&errors));
+        }
+    };
+    let finished = match streams.ctl_send.write_all(&last).await {
+        Ok(()) => hs.finish().map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
+    };
+    match finished {
+        Ok((session, early)) => {
+            // The address that worked is tried first next time.
+            if let Some(s) = lock(&inner.peers).get_mut(&peer) {
+                s.learn(remote_address(&conn));
             }
-            Err(ConnectError::Other(e)) => {
-                last = e;
-                break;
-            }
+            established(inner.clone(), peer, conn, streams, session, early, inner.me).await;
+            Ok(())
+        }
+        Err(e) => {
+            conn.close(close_code::QSH_FAILED.into(), b"");
+            Err(e)
         }
     }
-    Err(last)
 }
 
-async fn connect_with(
+/// Why no attempt worked, for the log.
+fn describe(errors: &[(SocketAddr, ConnectError)]) -> String {
+    if errors.iter().any(|(_, e)| matches!(e, ConnectError::Refused)) {
+        return "the device did not recognise this one (is it still paired?)".into();
+    }
+    let each: Vec<String> = errors.iter().map(|(a, e)| format!("{a} ({e})")).collect();
+    format!("tried {}", each.join(", "))
+}
+
+/// One address: with the current signaling key, then with the previous one if the device did
+/// not recognise the first. Envelope counters: `counters`, then `counters + 1`.
+#[allow(clippy::too_many_arguments)]
+async fn attempt(
+    inner: &Arc<Inner>,
+    peer: DeviceId,
+    addr: SocketAddr,
+    pin: Option<[u8; 48]>,
+    keys: &[Zeroizing<[u8; 32]>],
+    tag: &[u8; 32],
+    race: &Race,
+    counters: u64,
+) -> Result<Ready, ConnectError> {
+    let mut result = Err(ConnectError::Refused);
+    for (counter, key) in (counters..).zip(keys) {
+        result = attempt_with(inner, peer, addr, pin, key, tag, race, counter).await;
+        if !matches!(result, Err(ConnectError::Refused)) {
+            break;
+        }
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn attempt_with(
     inner: &Arc<Inner>,
     peer: DeviceId,
     addr: SocketAddr,
     pin: Option<[u8; 48]>,
     k_sig: &[u8; 32],
     tag: &[u8; 32],
-) -> Result<(), ConnectError> {
-    let other = |e: &dyn std::fmt::Display| ConnectError::Other(e.to_string());
+    race: &Race,
+    counter: u64,
+) -> Result<Ready, ConnectError> {
     let conn = tokio::time::timeout(CONNECT_TIMEOUT, inner.node.connect(addr, pin))
         .await
         .map_err(|_| ConnectError::Other("no answer".into()))?
-        .map_err(|e| other(&e))?;
-    let cb = channel_binding(&conn).map_err(|e| other(&e))?;
+        .map_err(|e| ConnectError::Other(e.to_string()))?;
+    if !race.register(&conn) {
+        return Err(ConnectError::Other("another address answered first".into()));
+    }
+    match handshake(inner, peer, &conn, k_sig, tag, counter).await {
+        Ok((streams, hs, last)) => Ok(Ready { conn, streams, hs, last }),
+        Err(e) => {
+            let refused = matches!(
+                conn.close_reason(),
+                Some(quinn::ConnectionError::ApplicationClosed(ref a)) if a.error_code == close_code::UNKNOWN_PEER.into()
+            );
+            conn.close(close_code::QSH_FAILED.into(), b"");
+            Err(if refused { ConnectError::Refused } else { ConnectError::Other(e) })
+        }
+    }
+}
+
+/// The preamble and QSH over `conn`, up to the initiator's last flight.
+async fn handshake(
+    inner: &Arc<Inner>,
+    peer: DeviceId,
+    conn: &Connection,
+    k_sig: &[u8; 32],
+    tag: &[u8; 32],
+    counter: u64,
+) -> Result<(Streams, Initiator, Vec<u8>), String> {
+    let cb = channel_binding(conn).map_err(|e| e.to_string())?;
     let pt = SignalPlaintext {
         sender: inner.me,
-        counter: inner.counter.next(),
+        counter,
         timestamp_ms: qs_net::now_ms(),
         body: SignalBody::DirectConnect { channel_binding: cb },
     };
-    let env = k_dir(k_sig, &inner.me, &peer).and_then(|k| k.seal(tag, &pt)).map_err(|e| other(&e))?;
-    let mut streams = open_streams(&conn, &Purpose::Session(env)).await.map_err(|e| other(&e))?;
+    let env = k_dir(k_sig, &inner.me, &peer).and_then(|k| k.seal(tag, &pt)).map_err(|e| e.to_string())?;
+    let mut streams = open_streams(conn, &Purpose::Session(env)).await.map_err(|e| e.to_string())?;
     let trusted = lock(&inner.install).trust().trusted_peer(&peer).filter(|p| !p.revoked);
-    let Some(trusted) = trusted else { return Err(ConnectError::Other("not paired".into())) };
+    let trusted = trusted.ok_or_else(|| "not paired".to_owned())?;
     let cfg = InitiatorConfig {
         identity: inner.identity.clone(),
         target: Target::Session(trusted),
         channel_binding: cb,
         limits: Limits::default(),
     };
-    let hs = Initiator::start(cfg).map_err(|e| other(&e))?;
-    match tokio::time::timeout(HANDSHAKE_TIMEOUT, drive_initiator(hs, &mut streams)).await {
-        Ok(Ok((session, early))) => {
-            established(inner.clone(), peer, conn, streams, session, early, inner.me).await;
-            Ok(())
-        }
-        Ok(Err(e)) => {
-            let refused = matches!(
-                conn.close_reason(),
-                Some(quinn::ConnectionError::ApplicationClosed(ref a)) if a.error_code == close_code::UNKNOWN_PEER.into()
-            );
-            conn.close(close_code::QSH_FAILED.into(), b"");
-            if refused { Err(ConnectError::Refused) } else { Err(ConnectError::Other(e)) }
-        }
-        Err(_) => {
-            conn.close(close_code::QSH_FAILED.into(), b"");
-            Err(ConnectError::Other("handshake timed out".into()))
-        }
-    }
+    let hs = Initiator::start(cfg).map_err(|e| e.to_string())?;
+    let (hs, last) = tokio::time::timeout(HANDSHAKE_TIMEOUT, drive_initiator_held(hs, &mut streams))
+        .await
+        .map_err(|_| "handshake timed out".to_owned())??;
+    Ok((streams, hs, last))
 }
 
 /// Server side of a session-mode connection.
 pub(crate) async fn accept(inner: Arc<Inner>, conn: Connection, mut streams: Streams, env: Vec<u8>) {
-    let from = conn.remote_address();
+    let from = remote_address(&conn);
     let Ok(cb) = channel_binding(&conn) else {
         conn.close(close_code::PROTOCOL.into(), b"");
         return;
@@ -207,10 +313,12 @@ pub(crate) async fn accept(inner: Arc<Inner>, conn: Connection, mut streams: Str
     match tokio::time::timeout(HANDSHAKE_TIMEOUT, drive_responder(Responder::new(cfg), &mut streams)).await {
         Ok(Ok((session, early))) => {
             if let Some(s) = lock(&inner.peers).get_mut(&peer) {
-                s.addr = Some(from);
+                s.learn(from);
             }
             established(inner.clone(), peer, conn, streams, session, early, peer).await;
         }
+        // The other device reached this one at another address first.
+        Ok(Err(_)) if superseded(&conn) => {}
         Ok(Err(e)) => {
             let name = inner.peer_name(&peer);
             inner.alert(format!("Session handshake with \"{name}\" failed: {e}"));
@@ -246,7 +354,7 @@ fn identify(inner: &Inner, env: &[u8], cb: &[u8; 48]) -> Option<(DeviceId, bool)
         if pt.sender != peer || !qs_crypto::mac::ct_eq(&channel_binding, cb) || !fresh {
             return None;
         }
-        if !lock(&inner.replay).entry(peer).or_default().accept(pt.counter) {
+        if !lock(&inner.session_replay).entry(peer).or_default().accept(pt.counter) {
             return None;
         }
         return Some((peer, prev));
@@ -262,17 +370,25 @@ async fn read_some(recv: &mut RecvStream) -> Result<Vec<u8>, String> {
     }
 }
 
-pub(crate) async fn drive_initiator(mut hs: Initiator, s: &mut Streams) -> Result<(Session, Vec<Event>), String> {
+pub(crate) async fn drive_initiator(hs: Initiator, s: &mut Streams) -> Result<(Session, Vec<Event>), String> {
+    let (hs, last) = drive_initiator_held(hs, s).await?;
+    s.ctl_send.write_all(&last).await.map_err(|e| e.to_string())?;
+    hs.finish().map_err(|e| e.to_string())
+}
+
+/// Runs the initiator's side of QSH until it is complete, without sending its last flight: the
+/// responder completes when that flight arrives, so it is sent only by the attempt kept.
+async fn drive_initiator_held(mut hs: Initiator, s: &mut Streams) -> Result<(Initiator, Vec<u8>), String> {
     s.ctl_send.write_all(&hs.take_output()).await.map_err(|e| e.to_string())?;
     loop {
         let data = read_some(&mut s.ctl_recv).await?;
         let status = hs.feed(&data).map_err(|e| e.to_string())?;
         let out = hs.take_output();
+        if status == Status::Complete {
+            return Ok((hs, out));
+        }
         if !out.is_empty() {
             s.ctl_send.write_all(&out).await.map_err(|e| e.to_string())?;
-        }
-        if status == Status::Complete {
-            return hs.finish().map_err(|e| e.to_string());
         }
     }
 }
@@ -328,7 +444,7 @@ async fn established(
             }
             let _ = old.stop.send(true);
         }
-        slot.session = Some(SessionMeta { id, initiator, stop: stop_tx, wake: wake.clone() });
+        slot.session = Some(SessionMeta { id, initiator, stop: stop_tx, wake: wake.clone(), conn: conn.clone() });
         slot.was_online = true;
         slot.want = false;
         slot.failures = 0;
@@ -528,6 +644,7 @@ async fn run(
 
     let started = Instant::now();
     let (mut last_app, mut last_rekey, mut last_ku) = (Instant::now(), Instant::now(), Instant::now());
+    let mut path = remote_address(conn);
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut events = early;
     let mut eofs = 0;
@@ -609,6 +726,11 @@ async fn run(
             },
             () = wake.notified() => {}
             _ = tick.tick() => {
+                let now_path = remote_address(conn);
+                if now_path != path {
+                    path = now_path;
+                    moved(&inner, &peer, now_path);
+                }
                 let now = Instant::now();
                 if now.duration_since(started) > MAX_AGE || now.duration_since(last_app) > IDLE_CLOSE {
                     let _ = session.close(0);
@@ -642,4 +764,15 @@ async fn run(
     }
     let name = inner.peer_name(&peer);
     inner.log("info", format!("Session with \"{name}\" ended."));
+}
+
+/// QUIC moved the session to another address of the other device (connection migration,
+/// RFC 9000 §9): its network or its address changed.
+fn moved(inner: &Arc<Inner>, peer: &DeviceId, to: SocketAddr) {
+    if let Some(s) = lock(&inner.peers).get_mut(peer) {
+        s.learn(to);
+    }
+    let name = inner.peer_name(peer);
+    inner.log("info", format!("The session with \"{name}\" moved to {to}."));
+    inner.emit(CoreEvent::PeersChanged);
 }

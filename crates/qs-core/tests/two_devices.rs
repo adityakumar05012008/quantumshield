@@ -1,12 +1,14 @@
 //! Two (and three) real services on loopback: invitation pairing, transfers both ways, refusal
-//! of unpaired and revoked devices, and restart (QS-DOC-05).
+//! of unpaired and revoked devices, restart, and the network paths of stage N1: IPv6, dual-stack
+//! sockets, parallel connection attempts and connection migration (QS-DOC-05).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use qs_core::{Config, Core, CoreEvent, TransferState};
+use qs_core::{Config, Core, CoreEvent, PathKind, TransferState};
 use tokio::sync::broadcast::Receiver;
 use zeroize::Zeroizing;
 
@@ -963,4 +965,255 @@ async fn a_peer_name_with_a_text_direction_character_is_shown_neutralised() {
     let a = Core::unlock(cfg(&base.0, "a"), Zeroizing::new(PASS.to_owned())).await.unwrap();
     assert_eq!(a.peers()[0].name, "Office\u{FFFD}CP");
     a.shutdown().await;
+}
+
+/// A device whose QUIC socket is bound to `ip` (and invitations carry it).
+async fn device_at(base: &Path, who: &str, name: &str, ip: IpAddr) -> Core {
+    let mut c = cfg(base, who);
+    c.bind_ip = ip;
+    c.advertise = if ip.is_unspecified() { vec![LOOPBACK] } else { vec![ip] };
+    Core::create(c, name, Zeroizing::new(PASS.to_owned()), false).await.unwrap()
+}
+
+fn ipv6_loopback_works() -> bool {
+    std::net::UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).is_ok()
+}
+
+/// Waits until `core` has a session with its only paired device; how long that took.
+async fn connected(core: &Core) -> Duration {
+    let t0 = tokio::time::Instant::now();
+    while !core.peers().first().is_some_and(|p| p.connected) {
+        assert!(t0.elapsed() < Duration::from_secs(20), "no session: {:?}", core.peers());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    t0.elapsed()
+}
+
+fn sessions_started(core: &Core) -> usize {
+    core.log().iter().filter(|l| l.message.starts_with("Secure session")).count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn devices_pair_and_transfer_over_ipv6_and_show_the_path_and_round_trip_time() {
+    if !ipv6_loopback_works() {
+        eprintln!("no IPv6 loopback: skipped");
+        return;
+    }
+    let d = Dir::new("ipv6");
+    let a = device_at(&d.0, "a", "Alice", Ipv6Addr::LOCALHOST.into()).await;
+    let b = device_at(&d.0, "b", "Bob", Ipv6Addr::LOCALHOST.into()).await;
+    assert!(a.me().addresses.iter().all(|x| x.starts_with("[::1]:")), "{:?}", a.me().addresses);
+    pair(&a, &b).await;
+    let f = d.0.join("v6.txt");
+    std::fs::write(&f, b"over IPv6").unwrap();
+    transfer(&b, &a, vec![f]).await;
+    assert_eq!(std::fs::read(d.0.join("a/downloads/v6.txt")).unwrap(), b"over IPv6");
+    for (me, other) in [(&a, &b), (&b, &a)] {
+        let p = &me.peers()[0];
+        assert!(p.connected);
+        assert_eq!(p.path, Some(PathKind::DirectIpv6));
+        let rtt = p.rtt_ms.expect("a round-trip time while connected");
+        assert!((0.0..1000.0).contains(&rtt), "{rtt}");
+        if me.me().device_id == b.me().device_id {
+            // B opened the session, to A's listening address.
+            assert_eq!(p.address.as_deref(), Some(other.local_addr().unwrap().to_string().as_str()));
+        }
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+    // Without a session there is no path or round-trip time to show.
+    let p = &b.peers()[0];
+    assert_eq!((p.connected, p.path, p.rtt_ms), (false, None, None));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dual_stack_device_names_ipv4_peers_as_ipv4() {
+    let d = Dir::new("dual-stack");
+    let any = IpAddr::V6(Ipv6Addr::UNSPECIFIED);
+    let a = device_at(&d.0, "a", "Alice", any).await;
+    let b = device_at(&d.0, "b", "Bob", any).await;
+    if !a.local_addr().unwrap().is_ipv6() {
+        eprintln!("no dual-stack socket: skipped");
+        return;
+    }
+    assert!(a.me().listen.starts_with("[::]:"), "{}", a.me().listen);
+    pair(&a, &b).await;
+    let f = d.0.join("v4.txt");
+    std::fs::write(&f, b"over IPv4 on a dual-stack socket").unwrap();
+    transfer(&b, &a, vec![f]).await;
+    let (pa, pb) = (a.local_addr().unwrap().port(), b.local_addr().unwrap().port());
+    let on_b = &b.peers()[0];
+    assert_eq!(on_b.path, Some(PathKind::DirectIpv4));
+    assert_eq!(on_b.address, Some(format!("127.0.0.1:{pa}")), "not ::ffff:127.0.0.1");
+    assert_eq!(a.peers()[0].address, Some(format!("127.0.0.1:{pb}")));
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// RFC 8305: an address that never answers (an old address, a network that drops the packets)
+/// does not hold up the session; the next attempt starts 250 ms later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_comes_up_through_a_working_address_when_the_newest_one_is_silent() {
+    let d = Dir::new("parallel-silent");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "Bob").await;
+    pair(&a, &b).await;
+    // A bound socket that reads nothing: datagrams to it vanish without an error.
+    let hole = std::net::UdpSocket::bind((LOOPBACK, 0)).unwrap();
+    let a_id = a.me().device_id;
+    b.set_peer_address(&a_id, hole.local_addr().unwrap()).unwrap();
+    b.connect(&a_id).unwrap();
+    let took = connected(&b).await;
+    // The silent address went first, and one attempt at a time would have waited 5 s for it.
+    assert!(took >= Duration::from_millis(250) && took < Duration::from_secs(3), "took {took:?}");
+    let direct = Some(a.local_addr().unwrap().to_string());
+    assert_eq!(b.peers()[0].address, direct);
+    a.shutdown().await;
+    b.shutdown().await;
+    // The address that worked now comes first, ahead of the newer silent one.
+    assert_eq!((b.peers()[0].connected, b.peers()[0].address.clone()), (false, direct));
+}
+
+/// A UDP relay to `to`: a slow route to a device. Datagrams to it arrive `there` late and its
+/// replies `back` late, in the order they were sent.
+async fn slow_relay(to: SocketAddr, there: Duration, back: Duration) -> SocketAddr {
+    let front = Arc::new(tokio::net::UdpSocket::bind((LOOPBACK, 0)).await.unwrap());
+    let rear = Arc::new(tokio::net::UdpSocket::bind((LOOPBACK, 0)).await.unwrap());
+    let addr = front.local_addr().unwrap();
+    let client: Arc<Mutex<Option<SocketAddr>>> = Arc::default();
+    let c = client.clone();
+    forward(front.clone(), rear.clone(), there, move |from| {
+        *c.lock().unwrap() = Some(from);
+        Some(to)
+    });
+    forward(rear, front, back, move |_| *client.lock().unwrap());
+    addr
+}
+
+/// Sends each datagram that arrives at `from` out of `out`, `delay` after it arrived and in
+/// order, to the address `dest` names for its source.
+fn forward(
+    from: Arc<tokio::net::UdpSocket>,
+    out: Arc<tokio::net::UdpSocket>,
+    delay: Duration,
+    dest: impl Fn(SocketAddr) -> Option<SocketAddr> + Send + 'static,
+) {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 65536];
+        while let Ok((n, src)) = from.recv_from(&mut buf).await {
+            let Some(to) = dest(src) else { continue };
+            if tx.send((tokio::time::Instant::now() + delay, to, buf[..n].to_vec())).is_err() {
+                return;
+            }
+        }
+    });
+    tokio::spawn(async move {
+        while let Some((due, to, datagram)) = rx.recv().await {
+            tokio::time::sleep_until(due).await;
+            let _ = out.send_to(&datagram, to).await;
+        }
+    });
+}
+
+/// Two working addresses: the attempt over a slow route is still running when the quick one
+/// completes. Only one session starts on either side, and the other device raises no alarm,
+/// though it sees the attempts' envelopes out of order and the slow one dropped half-way through
+/// its handshake (QS-DOC-05 §3.6).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parallel_attempts_start_one_session_and_raise_no_alarm() {
+    let d = Dir::new("parallel-slow");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "Bob").await;
+    pair(&a, &b).await;
+    let a_id = a.me().device_id;
+    let direct = a.local_addr().unwrap();
+    // Learned last, so tried first, through a relay that delays datagrams to A by 100 ms and
+    // replies by 5 ms. A asks every new address for a QUIC Retry (QS-VR-024), so in ms:
+    //   0    B starts the slow attempt.
+    //   210  Its QUIC is up (two round trips). B seals its envelope and starts QSH.
+    //   250  B starts the direct attempt, whose envelope (a later counter) reaches A at once.
+    //   ~255 The direct attempt completes; B closes the slow one with code 0x56.
+    //   310  The slow attempt's envelope reaches A, after the later one, and A starts QSH.
+    //   315  When the slow attempt would have completed, had B kept it.
+    //   ~355 The close reaches A while it waits for B's last flight, which B never sends.
+    let slow = slow_relay(direct, Duration::from_millis(100), Duration::from_millis(5)).await;
+    b.set_peer_address(&a_id, slow).unwrap();
+    b.connect(&a_id).unwrap();
+    let took = connected(&b).await;
+    assert!(took < Duration::from_secs(3), "took {took:?}");
+    connected(&a).await;
+    // Time for the dropped attempt's close to travel the slow route.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let alerts: Vec<String> = a.log().into_iter().filter(|l| l.alert).map(|l| l.message).collect();
+    assert!(alerts.is_empty(), "A raised: {alerts:?}");
+    let warnings: Vec<String> = b.log().into_iter().filter(|l| l.level == "warning").map(|l| l.message).collect();
+    assert!(warnings.is_empty(), "B logged: {warnings:?}");
+    assert_eq!((sessions_started(&a), sessions_started(&b)), (1, 1));
+    let via = b.peers()[0].address.clone().unwrap();
+    eprintln!("session ran at {via} (direct: {direct}) after {took:?}");
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// F6: QUIC connection migration. The sending device moves to a new UDP socket (a new port, as
+/// after a change of network) while a transfer runs; the transfer completes and the receiving
+/// device follows it to the new address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_transfer_carries_on_when_the_sender_moves_to_a_new_socket() {
+    let d = Dir::new("migration");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "Bob").await;
+    pair(&a, &b).await;
+    let a_id = a.me().device_id;
+    let data = pattern(64 << 20, 9);
+    let f = d.0.join("moving.bin");
+    std::fs::write(&f, &data).unwrap();
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+    // B sends, so B opens the session: the QUIC client, the side that can move.
+    let id = b.send(&a_id, vec![f], String::new()).await.unwrap();
+    wait_for(&mut ea, "offer", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::AwaitingDecision => Some(()),
+        _ => None,
+    })
+    .await;
+    a.accept(&id, None).unwrap();
+    let first = wait_for(&mut ea, "first data", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.done_bytes > 0 => Some(t.clone()),
+        _ => None,
+    })
+    .await;
+    let old = b.local_addr().unwrap();
+    let new = b.rebind(SocketAddr::new(LOOPBACK, 0)).unwrap();
+    assert_ne!(new, old);
+    assert!(first.done_bytes < first.total_bytes, "moved mid-transfer: {first:?}");
+    wait_for(&mut ea, "receive complete", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && matches!(t.state, TransferState::Failed { .. }) => {
+            panic!("failed: {t:?}")
+        }
+        CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::Completed => Some(()),
+        _ => None,
+    })
+    .await;
+    wait_for(&mut eb, "send complete", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::Completed => Some(()),
+        _ => None,
+    })
+    .await;
+    assert!(std::fs::read(d.0.join("a/downloads/moving.bin")).unwrap() == data);
+    // The same session throughout, now at B's new address.
+    let p = &a.peers()[0];
+    assert!(p.connected);
+    assert_eq!(p.address, Some(new.to_string()));
+    assert_eq!((sessions_started(&a), sessions_started(&b)), (1, 1));
+    // The session notices the move at its next once-a-second check, which can come after the
+    // transfer has finished.
+    let moved = format!("moved to {new}");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !a.log().iter().any(|l| l.message.contains(&moved)) {
+        assert!(tokio::time::Instant::now() < deadline, "{:?}", a.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    a.shutdown().await;
+    b.shutdown().await;
 }

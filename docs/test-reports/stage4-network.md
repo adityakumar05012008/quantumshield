@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| Date | 2026-12-10 |
+| Date | 2026-12-10; stage N1 added 2026-12-18 (§6) |
 | Stage | 4 (networking), the part that needs no server: QUIC transport, direct connections, LAN presence, the service shared by the CLI and the desktop app |
-| Spec | QS-DOC-05 Draft v0.1, QS-DOC-03 §3, §5, §6 |
+| Spec | QS-DOC-05 Draft v0.1 (v0.2 for §6), QS-DOC-03 §3, §5, §6 |
 | Status | **Internal tests only.** Not a security audit and not externally reviewed. |
 
 ## 1. Scope
@@ -94,7 +94,7 @@ The new target `network` selects among three inputs:
   - Without the permission, presence logs how to grant it, and a device that cannot be found can be given an address by hand.
 * **Windows and Linux.** CI runs the whole suite on Linux, macOS and Windows, but CI has not yet run on this branch: pushing it needs the GitHub token's `workflow` scope (see the README).
 * **Long-lived sessions.** The 30-minute PQ rekey, the 50-minute KeyUpdate, the 10-minute idle close and the 24-hour limit are scheduled by `qs-core`. The protocol steps themselves are tested in `qs-proto`, but no test here runs for 30 minutes.
-* **NAT traversal, relays, the rendezvous server, IPv6.** Not implemented (QS-DOC-05 §9).
+* **NAT traversal, relays, the rendezvous server.** Not implemented (QS-DOC-05 §9). IPv6 was added in stage N1 and is tested on loopback only (§6).
 * **Denial of service.** Not tested. See QS-DOC-05 §7 for the unauthenticated work a stranger can cause.
 
 ## 5. Limits that matter to users
@@ -102,3 +102,54 @@ The new target `network` selects among three inputs:
 * Devices must be on the same network, or one must be reachable at a routable address (for example over a VPN). There is no internet relay yet.
 * Pairing needs both devices online at the same time. An invitation lasts 10 minutes and is single use.
 * Transfers are resumable while both apps keep running, not across an app restart (QS-DOC-06 §10).
+
+## 6. Stage N1: IPv6, parallel attempts, path and migration (2026-12-18)
+
+Stage N1 of the private network plan (ADR-0004): direct connections over IPv6 and IPv4, with the path and round-trip time for each device. No servers. Environment as in §2 (macOS 27.2.1 on Apple silicon, Rust 1.100.1, debug builds, quinn 0.11.12, rustls 0.23.48), plus socket2 0.6.5 and if-addrs 0.16.0.
+
+### 6.1 Results
+
+`cargo test --workspace`: **308 passed, 0 failed, 4 ignored** (the load tests, run separately below). `RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets` is clean, and so are `cargo fmt --check`, `scripts/check-policy.sh`, the desktop app's Rust crate (`cargo clippy --all-targets`, 10 tests) and its UI (`npm run build`, which type-checks first). `two_devices.rs` ran 6 times in a row, and the `qs-net` loopback tests 4 times, with no failures. The load tests (`cargo test -p qs-core --test load -- --ignored`, 20-second floods) passed: 4 of 4.
+
+| Test | What it shows |
+|---|---|
+| `the_handshake_negotiates_x25519mlkem768` (`qs-net`, `tls.rs`) | In memory, client and server both report X25519MLKEM768 (0x11EC) as the negotiated group. |
+| `a_client_offering_only_x25519_is_refused`, `a_server_offering_only_x25519_is_refused` | A peer whose only group is X25519 fails with `NoKxGroupsInCommon`: there is no classical group to fall back to (F2). |
+| `a_node_refuses_a_client_that_offers_only_x25519` (`qs-net` loopback) | The same over a real QUIC connection: the client gets TLS alert 40 (`handshake_failure`). |
+| `a_connection_runs_over_ipv6_loopback` | A QUIC connection, the channel binding and the preamble over `[::1]`. |
+| `a_dual_stack_node_serves_ipv4_and_ipv6_and_names_ipv4_peers_as_ipv4` | One `[::]` socket accepts connections from 127.0.0.1 and `::1`, and names the IPv4 peer `127.0.0.1`, not `::ffff:127.0.0.1`. |
+| `a_transfer_carries_on_after_the_client_moves_to_a_new_socket` | 4 MiB, then the client moves to a new UDP socket (`Endpoint::rebind`), then 4 MiB more: every byte arrives in order, and the server sees the new address (F6). |
+| `presence_beacons_reach_a_dual_stack_socket_over_ipv4_and_ipv6` | Beacons from IPv4, IPv6 and dual-stack senders reach a dual-stack socket, each with the right source family. |
+| `presence_beacons_round_trip_over_ipv6_multicast` | A beacon sent to `ff12::5131` on the loopback interface reaches another socket that joined the group there. |
+| `each_copy_of_a_beacon_gets_its_own_envelope` | A beacon for two addresses is sealed twice, and both copies arrive. |
+| Unit tests in `invite.rs`, `signal.rs` | IPv6 addresses round-trip in invitations without their zone. Addresses that do not fit in 255 bytes are left out, and lists that do not fit are refused. A reserved block of counters passes the replay window in any order and is never handed out again. |
+| Unit tests in `qs-core` (`addr.rs`, `race.rs`, `service.rs`) | Attempt order: IPv6 first, families taking turns, a zone-less link-local address tried on each interface, at most 8, no repeats. Typed addresses with and without a port; interface indexes embedded in macOS link-local addresses removed; this machine's own addresses (at most 4, no loopback, link-local without a zone). The race, on a paused clock: a slow first address does not hold up a quick second one, a failure starts the next attempt at once, every error is returned, and a final error ends the race. The losing connections are closed with `SUPERSEDED`. Known addresses are kept newest first, without repeats, IPv4-mapped ones as IPv4. |
+| `devices_pair_and_transfer_over_ipv6_and_show_the_path_and_round_trip_time` (`two_devices.rs`) | Two services bound to `[::1]` pair and transfer a file. Each reports `direct_ipv6` and a round-trip time; after shutdown, no path is shown. |
+| `a_dual_stack_device_names_ipv4_peers_as_ipv4` | Two services on `[::]` pair and transfer over 127.0.0.1. Both report `direct_ipv4` and an IPv4 address. |
+| `a_session_comes_up_through_a_working_address_when_the_newest_one_is_silent` | The newest known address drops everything. The session comes up through the working address after about 260 ms instead of the 5 s timeout, and that address is tried first from then on. |
+| `parallel_attempts_start_one_session_and_raise_no_alarm` | A relay slows one route (100 ms towards A, 5 ms back). The quick attempt wins. A receives the slow attempt's envelope after the quick one's, and is half-way through its QSH when B closes it. One session starts on each side; A raises no alert and B logs no warning. |
+| `a_transfer_carries_on_when_the_sender_moves_to_a_new_socket` | A 64 MiB transfer. Once data is moving, the sending device moves to a new UDP socket. The transfer completes, byte-identical, in the same session; the receiver shows the sender's new address and logs the move. |
+
+Checked against broken versions of the code: with envelope counters read from the clock, or without the quiet close for `SUPERSEDED`, `parallel_attempts_start_one_session_and_raise_no_alarm` failed 5 times out of 5. Without the initiator remembering the address that worked, the silent-address test failed.
+
+On the macOS test machine, the IPv6 address `local_addrs` chose for invitations was the system's temporary address (RFC 8981), not its stable one, and its link-local address came without a zone.
+
+The desktop app's device list was checked in the UI preview with made-up data, at desktop and phone widths: "Direct · IPv6 · 3.2 ms" under a connected device, and long IPv6 addresses wrapping under This device.
+
+### 6.2 Problems found and fixed during this stage
+
+| Found by | Problem | Fix |
+|---|---|---|
+| `parallel_attempts_start_one_session_and_raise_no_alarm` | Envelope counters follow the clock (1024 a millisecond) and the replay window holds 64. When a later attempt's envelope arrived first, the earlier one fell outside the window. The responder refused it as not from a paired device, raised an alert, and closed it with `UNKNOWN_PEER`; with the certificate pinned, that refusal could also end the whole race. | Each round of attempts takes its counters from one reserved block, and beacons and session envelopes have separate windows (QS-DOC-05 §4). |
+| Review | Every copy of a beacon (IPv4 multicast, IPv6 on each interface, unicast) shared one envelope, so a receiver learned the address of the first copy only and dropped the rest as replays. | Each copy is sealed on its own, with counters from one block. |
+| Review | `if-addrs` leaves out `fe80::` addresses unless its `link-local` feature is on, so no link-local address was ever offered. On Windows the feature also adds the 169.254 addresses of unplugged adapters. | The feature is on in `qs-core`, and 169.254 addresses are taken only from interfaces that are up. |
+| The `network` fuzz target's oracle | An IPv6 address can be written in more than one way, so a list could fit in 255 bytes as written but not as re-encoded, and parsing then re-encoding an invitation disagreed. | `parse` accepts only lists whose canonical text fits. |
+| The silent-address test | The device that opened a session did not move the address that worked to the front, so its next attempt started with the dead, newer one. | It does now. |
+| Writing the slow-route test | The test's first relay forwarded each datagram from its own task, which can reorder datagrams sent together, and its timing left about 20 ms to spare. In about half the runs the slow attempt's QUIC handshake had not finished by 250 ms, so the test passed without exercising either fix. | The relay forwards in order, with uneven delays that leave at least 35 ms at each step. Broken versions of the code now fail every time (§6.1). |
+
+### 6.3 Not covered
+
+* **Hardware.** Nothing in this stage ran between two machines. Not done: transferring files on an IPv6-only network with NAT64 and on a dual-stack one, and a transfer that carries on after switching from Wi-Fi to wired (the plan's exit criteria for N1).
+* **IPv6 multicast between machines.** Presence over `ff12::5131` was tested on the loopback interface only.
+* **NAT64.** IPv4 addresses are not translated on an IPv6-only network (QS-DOC-05 §9).
+* **Windows and Linux.** CI runs the suite there; the address selection (temporary addresses, LAN interfaces) was checked on macOS only.

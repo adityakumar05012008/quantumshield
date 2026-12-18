@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Document | Known limitations (required document, QS-DOC-04 §6) |
-| Date | 2026-12-11 |
+| Date | 2026-12-18 |
 | Applies to | Version 0.1 (development): `qs` CLI, the desktop app, and the Android and iOS apps (in development) |
 
 This list is meant to be complete and plain. If something is not here and you think it should be, it is a documentation bug.
@@ -27,7 +27,9 @@ This list is meant to be complete and plain. If something is not here and you th
 * **Same network only.** There is no rendezvous server, NAT traversal or relay yet (QS-DOC-05 §9).
   - Two devices can connect when they are on the same local network, or when one is reachable at a routable address (for example over a VPN such as WireGuard or Tailscale).
   - Internet connectivity needs a server with a public address and a domain.
-* **IPv4 only.**
+* **IPv6 is new, and tested on one computer only.** Devices connect over IPv6 or IPv4, whichever answers first, and the device list shows which, with the round-trip time. This was tested over loopback on one computer: not yet between two computers, or on a real IPv6 network.
+  - On an IPv6-only network (one with NAT64), IPv4 addresses cannot be reached: QuantumShield does not translate them. Devices on the same such network should still reach each other over IPv6; that is untested.
+  - A session survives the device that opened it moving to another address, but not the other device moving. QuantumShield does not react to network changes by itself, and moving between Wi-Fi and wired during a transfer has not been tried. If the session breaks, the transfer carries on when the devices reconnect.
 * **LAN discovery uses multicast.**
   - Some Wi-Fi networks (guest networks, "client isolation", some mesh systems) block multicast or traffic between devices. Then devices are not found automatically.
   - In that case, give the other device's address by hand: the CLI's `--connect` and `address`, or the desktop app's "Set address".
@@ -74,8 +76,9 @@ This list is meant to be complete and plain. If something is not here and you th
 ## 5. Privacy
 
 * **Metadata on the local network.**
-  - Presence beacons reveal that a QuantumShield device is at an IP address, and roughly how many pairings it has (one beacon per paired device every 3 seconds).
+  - Presence beacons reveal that a QuantumShield device is at an IP address, and roughly how many pairings it has (for each paired device, every 3 seconds, one beacon over IPv4 and one over IPv6 on each network interface).
   - Tags change every minute and do not identify the paired devices.
+* **Addresses in invitations.** An invitation lists this device's addresses: private IPv4 addresses and, where the network has IPv6, an IPv6 address that may be reachable from the internet. Where the system uses temporary IPv6 addresses (RFC 8981), it is the current temporary one. Share an invitation only with the person you are pairing with.
 * **Traffic analysis.** File sizes are padded only to the chunk size, and timing is not hidden.
 * **Compromised endpoints.** Malware on your computer can read your files before encryption and after decryption, and can capture your passphrase. No protocol can prevent that (QS-DOC-02 §7).
 

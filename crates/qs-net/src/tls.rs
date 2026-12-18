@@ -1,7 +1,10 @@
 //! TLS 1.3 configuration for QUIC (QS-DOC-05 §2).
 //!
-//! * Key exchange: **X25519MLKEM768 only** (hybrid, draft-ietf-tls-ecdhe-mlkem). Both ends are
-//!   QuantumShield, so there is no classical fallback to negotiate down to.
+//! * Key exchange: **X25519MLKEM768 only**, the hybrid group 0x11EC of RFC 10024 (formerly
+//!   draft-ietf-tls-ecdhe-mlkem), built the way RFC 9954 describes hybrid key exchange in
+//!   TLS 1.3. Both ends are QuantumShield, so there is no classical group to fall back to: a
+//!   peer that offers only classical groups fails the handshake. RFC 10024 does not forbid such
+//!   a fallback; refusing it is QuantumShield's own rule (ADR-0004, N8).
 //! * Certificates: a fresh self-signed ECDSA P-256 certificate per process (never stored). Its
 //!   SHA-384 fingerprint travels inside authenticated channels (presence beacons, invitations),
 //!   and clients pin it when they know it.
@@ -55,7 +58,7 @@ impl LocalCert {
     }
 }
 
-/// The crypto provider: aws-lc-rs with the hybrid group only.
+/// The crypto provider: aws-lc-rs with the hybrid group X25519MLKEM768 (0x11EC) only.
 #[must_use]
 pub fn provider() -> Arc<CryptoProvider> {
     let mut p = rustls::crypto::aws_lc_rs::default_provider();
@@ -155,6 +158,8 @@ impl ServerCertVerifier for PinVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustls::NamedGroup;
+    use rustls::quic::{ClientConnection, Connection, KeyChange, ServerConnection, Space, Version};
 
     #[test]
     fn no_resumption_no_tickets_no_early_data() {
@@ -164,5 +169,101 @@ mod tests {
         assert!(!s.session_storage.can_cache());
         let c = client_config(None).unwrap();
         assert!(!c.enable_early_data);
+    }
+
+    /// The provider with X25519 alone: a peer that offers only a classical group.
+    fn classical_only() -> Arc<CryptoProvider> {
+        let mut p = rustls::crypto::aws_lc_rs::default_provider();
+        p.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519];
+        Arc::new(p)
+    }
+
+    /// Moves handshake data from one side to the other in the packet number space it was
+    /// written in (`space`, the writer's current one), as QUIC does. Whether anything moved.
+    fn pump(from: &mut Connection, to: &mut Connection, space: &mut Space) -> Result<bool, rustls::Error> {
+        let mut moved = false;
+        loop {
+            let mut buf = Vec::new();
+            let key_change = from.write_hs(&mut buf);
+            if !buf.is_empty() {
+                to.read_hs_in_space(&buf, *space)?;
+                moved = true;
+            }
+            match key_change {
+                Some(KeyChange::Handshake { .. }) => *space = Space::Handshake,
+                Some(KeyChange::OneRtt { .. }) => *space = Space::ApplicationData,
+                None if buf.is_empty() => return Ok(moved),
+                None => {}
+            }
+        }
+    }
+
+    /// Runs a QUIC-TLS handshake in memory, the way quinn drives rustls, until it completes or
+    /// one side fails. Transport parameters are opaque to rustls; any bytes will do.
+    fn handshake(
+        client: rustls::ClientConfig,
+        server: rustls::ServerConfig,
+    ) -> Result<(Connection, Connection), rustls::Error> {
+        let name = ServerName::try_from(SERVER_NAME).unwrap();
+        let mut c = Connection::Client(ClientConnection::new(Arc::new(client), Version::V1, name, vec![1, 2, 3])?);
+        let mut s = Connection::Server(ServerConnection::new(Arc::new(server), Version::V1, vec![4, 5, 6])?);
+        let (mut c_space, mut s_space) = (Space::Initial, Space::Initial);
+        loop {
+            let moved = pump(&mut c, &mut s, &mut c_space)? | pump(&mut s, &mut c, &mut s_space)?;
+            if !c.is_handshaking() && !s.is_handshaking() {
+                return Ok((c, s));
+            }
+            assert!(moved, "the handshake stalled");
+        }
+    }
+
+    /// F2 (private network plan §2.1): the group actually negotiated is the hybrid one, 0x11EC.
+    #[test]
+    fn the_handshake_negotiates_x25519mlkem768() {
+        let cert = LocalCert::generate().unwrap();
+        let (c, s) = handshake(client_config(Some(*cert.fingerprint())).unwrap(), server_config(&cert).unwrap())
+            .expect("QuantumShield to QuantumShield completes");
+        for side in [&c, &s] {
+            let group = side.negotiated_key_exchange_group().expect("a group was negotiated").name();
+            assert_eq!(group, NamedGroup::X25519MLKEM768);
+            assert_eq!(u16::from(group), 0x11EC);
+        }
+    }
+
+    /// F2: a client that offers only X25519 is refused by a QuantumShield server.
+    #[test]
+    fn a_client_offering_only_x25519_is_refused() {
+        let cert = LocalCert::generate().unwrap();
+        let mut classical = rustls::ClientConfig::builder_with_provider(classical_only())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(PinVerifier { pin: None, provider: classical_only() }))
+            .with_no_client_auth();
+        classical.alpn_protocols = vec![ALPN.to_vec()];
+        let Err(err) = handshake(classical, server_config(&cert).unwrap()) else {
+            panic!("the server accepted a client that offers only X25519")
+        };
+        assert!(
+            matches!(err, rustls::Error::PeerIncompatible(rustls::PeerIncompatible::NoKxGroupsInCommon)),
+            "{err:?}"
+        );
+    }
+
+    /// F2: a QuantumShield client does not fall back when a server offers only X25519.
+    #[test]
+    fn a_server_offering_only_x25519_is_refused() {
+        let cert = LocalCert::generate().unwrap();
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.key.to_vec()));
+        let mut classical = rustls::ServerConfig::builder_with_provider(classical_only())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.cert.clone()], key)
+            .unwrap();
+        classical.alpn_protocols = vec![ALPN.to_vec()];
+        assert!(handshake(client_config(None).unwrap(), classical).is_err());
+        // Our client offers nothing else: X25519MLKEM768 is its only group.
+        assert_eq!(provider().kx_groups.iter().map(|g| g.name()).collect::<Vec<_>>(), vec![NamedGroup::X25519MLKEM768]);
     }
 }

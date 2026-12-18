@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use qs_identity::{NewTrustRecord, PairingMethod, TrustRecord, hex};
-use qs_net::quic::{Purpose, Streams, channel_binding, close_code, open_streams};
+use qs_net::quic::{Purpose, Streams, channel_binding, close_code, open_streams, remote_address};
 use qs_proto::identity::fingerprint_display;
 use qs_proto::{
     Decision, Event, Initiator, InitiatorConfig, Invitation, InvitationPayload, Limits, Pairing, PairingStatus,
@@ -17,6 +17,8 @@ use quinn::Connection;
 use tokio::sync::oneshot;
 
 use crate::CoreEvent;
+use crate::addr::{attempt_order, link_local_scopes};
+use crate::race::{ATTEMPT_DELAY, Race, first};
 use crate::service::{Inner, InviteState, MANUAL_MAX_FAILURES, ManualState, lock, now_s};
 use crate::session::{drive_initiator, drive_responder};
 use qs_net::invite::InviteAddress;
@@ -24,6 +26,8 @@ use qs_net::invite::InviteAddress;
 /// How long the users have to compare and confirm.
 const DECISION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long one address may take to answer.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 
 fn finished(inner: &Inner, pairing_id: u64, ok: bool, message: impl Into<String>) {
     let message = message.into();
@@ -34,16 +38,7 @@ fn finished(inner: &Inner, pairing_id: u64, ok: bool, message: impl Into<String>
 
 /// Joiner side: connect to the inviter, run QSH in `pairing_invite` mode, then the decision.
 pub(crate) async fn join(inner: Arc<Inner>, payload: InvitationPayload, addr: InviteAddress, pairing_id: u64) {
-    let mut conn = None;
-    for a in &addr.addrs {
-        if let Ok(Ok(c)) =
-            tokio::time::timeout(Duration::from_secs(4), inner.node.connect(*a, Some(addr.cert_fp))).await
-        {
-            conn = Some(c);
-            break;
-        }
-    }
-    let Some(conn) = conn else {
+    let Some(conn) = reach(&inner, &addr.addrs, Some(addr.cert_fp)).await else {
         finished(
             &inner,
             pairing_id,
@@ -65,7 +60,8 @@ pub(crate) async fn join(inner: Arc<Inner>, payload: InvitationPayload, addr: In
         let (session, early) = tokio::time::timeout(HANDSHAKE_TIMEOUT, drive_initiator(hs, &mut streams))
             .await
             .map_err(|_| "the handshake timed out".to_owned())??;
-        decide(&inner, &conn, streams, session, early, pairing_id, Some(addr.cert_fp), PairingMethod::Invite).await
+        let known = Known { addrs: &addr.addrs, cert_fp: Some(addr.cert_fp) };
+        decide(&inner, &conn, streams, session, early, pairing_id, known, PairingMethod::Invite).await
     }
     .await;
     report(&inner, &conn, pairing_id, result);
@@ -75,14 +71,7 @@ pub(crate) async fn join(inner: Arc<Inner>, payload: InvitationPayload, addr: In
 /// `pairing_manual` mode. Nothing about the other device is known in advance; the users'
 /// fingerprint comparison is the only check.
 pub(crate) async fn join_manual(inner: Arc<Inner>, addrs: Vec<SocketAddr>, pairing_id: u64) {
-    let mut conn = None;
-    for a in &addrs {
-        if let Ok(Ok(c)) = tokio::time::timeout(Duration::from_secs(4), inner.node.connect(*a, None)).await {
-            conn = Some(c);
-            break;
-        }
-    }
-    let Some(conn) = conn else {
+    let Some(conn) = reach(&inner, &addrs, None).await else {
         finished(
             &inner,
             pairing_id,
@@ -104,15 +93,38 @@ pub(crate) async fn join_manual(inner: Arc<Inner>, addrs: Vec<SocketAddr>, pairi
         let (session, early) = tokio::time::timeout(HANDSHAKE_TIMEOUT, drive_initiator(hs, &mut streams))
             .await
             .map_err(|_| "the handshake timed out".to_owned())??;
-        decide(&inner, &conn, streams, session, early, pairing_id, None, PairingMethod::Manual).await
+        let known = Known { addrs: &addrs, cert_fp: None };
+        decide(&inner, &conn, streams, session, early, pairing_id, known, PairingMethod::Manual).await
     }
     .await;
     report(&inner, &conn, pairing_id, result);
 }
 
+/// Connects to whichever of `addrs` answers first, trying them in parallel (QS-DOC-05 §3.6);
+/// the connections to the others are closed as superseded before any pairing starts on them.
+async fn reach(inner: &Arc<Inner>, addrs: &[SocketAddr], pin: Option<[u8; 48]>) -> Option<Connection> {
+    let addrs = attempt_order(addrs, &link_local_scopes(), inner.node.is_ipv6());
+    let race = Arc::new(Race::default());
+    let each = |a| {
+        let (inner, race) = (inner.clone(), race.clone());
+        async move {
+            let conn = tokio::time::timeout(CONNECT_TIMEOUT, inner.node.connect(a, pin))
+                .await
+                .map_err(|_| ())?
+                .map_err(|_| ())?;
+            if race.register(&conn) { Ok(conn) } else { Err(()) }
+        }
+    };
+    let won = first(addrs, ATTEMPT_DELAY, each, |()| false, |c: &Connection| race.decide(Some(c))).await;
+    if won.is_err() {
+        race.decide(None);
+    }
+    won.ok()
+}
+
 /// Manual pairing, the side that opened its window: an incoming `pairing_manual` connection.
 pub(crate) async fn accept_manual(inner: Arc<Inner>, conn: Connection, mut streams: Streams) {
-    let from = conn.remote_address();
+    let from = remote_address(&conn);
     let window = begin_manual_attempt(&mut lock(&inner.manual), now_s());
     let Some(window) = window else {
         inner.alert(format!("Refused a pairing request from {from}: pairing by address is not open."));
@@ -135,7 +147,8 @@ pub(crate) async fn accept_manual(inner: Arc<Inner>, conn: Connection, mut strea
             tokio::time::timeout(HANDSHAKE_TIMEOUT, drive_responder(Responder::new(cfg), &mut streams))
                 .await
                 .map_err(|_| "the handshake timed out".to_owned())??;
-        decide(&inner, &conn, streams, session, early, pairing_id, None, PairingMethod::Manual).await
+        let known = Known { addrs: &[], cert_fp: None };
+        decide(&inner, &conn, streams, session, early, pairing_id, known, PairingMethod::Manual).await
     }
     .await;
     let ok = result.as_ref().is_ok_and(|s| *s);
@@ -151,7 +164,7 @@ pub(crate) async fn accept_manual(inner: Arc<Inner>, conn: Connection, mut strea
 
 /// Inviter side: an incoming `pairing_invite` connection.
 pub(crate) async fn accept_invite(inner: Arc<Inner>, conn: Connection, mut streams: Streams) {
-    let from = conn.remote_address();
+    let from = remote_address(&conn);
     let taken = begin_invite_attempt(&mut lock(&inner.invitation), now_s());
     let Some((invite_id, invitation)) = taken else {
         inner.alert(format!("Refused a pairing request from {from}: no invitation is open."));
@@ -174,7 +187,8 @@ pub(crate) async fn accept_invite(inner: Arc<Inner>, conn: Connection, mut strea
             tokio::time::timeout(HANDSHAKE_TIMEOUT, drive_responder(Responder::new(cfg), &mut streams))
                 .await
                 .map_err(|_| "the handshake timed out".to_owned())??;
-        decide(&inner, &conn, streams, session, early, pairing_id, None, PairingMethod::Invite).await
+        let known = Known { addrs: &[], cert_fp: None };
+        decide(&inner, &conn, streams, session, early, pairing_id, known, PairingMethod::Invite).await
     }
     .await;
     let ok = result.as_ref().is_ok_and(|s| *s);
@@ -284,6 +298,13 @@ async fn write(streams: &mut Streams, p: &mut Pairing) -> Result<(), String> {
     Ok(())
 }
 
+/// What the joining side knew about the other device before pairing: the addresses it was given
+/// (besides the one that answered) and its certificate.
+struct Known<'a> {
+    addrs: &'a [SocketAddr],
+    cert_fp: Option<[u8; 48]>,
+}
+
 /// Shows the peer to the user, exchanges decisions and stores the trust record.
 /// Ok(true): paired. Ok(false): someone declined (already reported).
 #[allow(clippy::too_many_arguments)]
@@ -294,7 +315,7 @@ async fn decide(
     session: Session,
     early: Vec<Event>,
     pairing_id: u64,
-    peer_cert: Option<[u8; 48]>,
+    known: Known<'_>,
     method: PairingMethod,
 ) -> Result<bool, String> {
     let mut p = Pairing::new(session, inner.identity.doc()).map_err(|e| e.to_string())?;
@@ -379,7 +400,10 @@ async fn decide(
                 install.trust_mut().add(record).map_err(|e| e.to_string())?;
                 install.save_trust().map_err(|e| e.to_string())?;
             }
-            inner.add_peer(o.peer, Some(conn.remote_address()), peer_cert);
+            // The address that answered first, then the others it was given.
+            let mut addrs = vec![remote_address(conn)];
+            addrs.extend_from_slice(known.addrs);
+            inner.add_peer(o.peer, &addrs, known.cert_fp);
             conn.close(close_code::NORMAL.into(), b"");
             finished(inner, pairing_id, true, format!("Paired with \"{name}\"."));
             Ok(true)

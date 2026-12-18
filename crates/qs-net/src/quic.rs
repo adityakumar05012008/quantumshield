@@ -1,8 +1,10 @@
 //! The QUIC endpoint and the connection layout (QS-DOC-05 §3).
 //!
 //! One UDP socket serves as both server and client, so the source address of an outgoing
-//! connection is also where its device listens. A connection carries exactly two bidirectional
-//! streams, both opened by the client:
+//! connection is also where its device listens. By default it is one dual-stack IPv6 socket
+//! (`[::]`, `IPV6_V6ONLY` off) that handles IPv4 too, and an IPv4 socket where the system has no
+//! IPv6 or refuses dual-stack sockets ([`Node::bind_any`]). A connection carries exactly two
+//! bidirectional streams, both opened by the client:
 //!
 //! ```text
 //! stream 0 (control): "QS1C" ‖ uint8 purpose ‖ [uint16 len ‖ SignalEnvelope]   then QSH (stream 0 of DOC-03 §7)
@@ -10,11 +12,12 @@
 //! purpose: 1 = session (envelope = DirectConnect), 2 = pairing_invite, 3 = pairing_manual
 //! ```
 
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
 use quinn::{Connection, Endpoint, RecvStream, SendStream, TransportConfig, VarInt};
+use socket2::{Domain, Protocol, Socket, Type};
 
 use crate::NetError;
 use crate::tls::{self, CertFingerprint, LocalCert};
@@ -31,7 +34,7 @@ pub const PREAMBLE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAGIC_CONTROL: &[u8; 4] = b"QS1C";
 const MAGIC_BULK: &[u8; 4] = b"QS1B";
 
-/// QUIC application close codes (QS-DOC-05 §3.4).
+/// QUIC application close codes (QS-DOC-05 §3.1).
 pub mod close_code {
     /// Orderly close after QSH closed.
     pub const NORMAL: u32 = 0;
@@ -45,6 +48,40 @@ pub mod close_code {
     pub const PROTOCOL: u32 = 0x54;
     /// QSH failed (the reason is in the local security log, not on the wire).
     pub const QSH_FAILED: u32 = 0x55;
+    /// The initiator tried several of the device's addresses at once, and another attempt got
+    /// there first (RFC 8305). Nothing went wrong.
+    pub const SUPERSEDED: u32 = 0x56;
+}
+
+/// Whether the other side closed `conn` because another of its parallel attempts got there
+/// first ([`close_code::SUPERSEDED`]).
+#[must_use]
+pub fn superseded(conn: &Connection) -> bool {
+    matches!(
+        conn.close_reason(),
+        Some(quinn::ConnectionError::ApplicationClosed(ref a)) if a.error_code == close_code::SUPERSEDED.into()
+    )
+}
+
+/// The other side's address, with an IPv4 peer of a dual-stack socket written as IPv4
+/// ([`crate::canonical`]). It changes if the peer moves to another address mid-connection
+/// (QUIC connection migration, RFC 9000 §9).
+#[must_use]
+pub fn remote_address(conn: &Connection) -> SocketAddr {
+    crate::canonical(conn.remote_address())
+}
+
+/// A UDP socket bound to `addr`. On the IPv6 wildcard address it is dual-stack: it fails rather
+/// than silently becoming IPv6-only, so [`Node::bind_any`] can fall back to IPv4.
+fn udp_socket(addr: SocketAddr) -> std::io::Result<std::net::UdpSocket> {
+    let s = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
+    if let SocketAddr::V6(v6) = addr
+        && v6.ip().is_unspecified()
+    {
+        s.set_only_v6(false)?;
+    }
+    s.bind(&addr.into())?;
+    Ok(s.into())
 }
 
 /// Why a connection was opened.
@@ -99,11 +136,17 @@ pub struct Node {
 }
 
 impl Node {
-    /// Binds `addr` (port 0: any free port). Must be called inside a Tokio runtime.
+    /// Binds `addr` (port 0: any free port). The IPv6 wildcard address `[::]` gives one
+    /// dual-stack socket for IPv6 and IPv4, or an error where the system does not allow that.
+    /// Must be called inside a Tokio runtime.
     ///
     /// # Errors
     /// [`NetError`] if the certificate or socket cannot be set up.
     pub fn bind(addr: SocketAddr) -> Result<Self, NetError> {
+        Self::with_socket(udp_socket(addr).map_err(NetError::io)?)
+    }
+
+    fn with_socket(socket: std::net::UdpSocket) -> Result<Self, NetError> {
         let cert = LocalCert::generate()?;
         let tls = tls::server_config(&cert)?;
         let crypto =
@@ -115,17 +158,34 @@ impl Node {
         server.max_incoming(256);
         server.incoming_buffer_size(64 * 1024);
         server.incoming_buffer_size_total(4 << 20);
-        let endpoint = Endpoint::server(server, addr).map_err(NetError::io)?;
+        let endpoint =
+            Endpoint::new(quinn::EndpointConfig::default(), Some(server), socket, Arc::new(quinn::TokioRuntime))
+                .map_err(NetError::io)?;
         Ok(Self { endpoint, cert })
     }
 
-    /// Binds [`DEFAULT_PORT`] on all IPv4 interfaces, or any free port if it is taken.
+    /// Binds `port` on all interfaces: one dual-stack IPv6 socket where the system allows it,
+    /// otherwise IPv4 only (no IPv6 on this machine, or no dual-stack sockets). A port that is
+    /// taken is an error, not a reason to settle for IPv4.
+    ///
+    /// # Errors
+    /// As [`Node::bind`], for example when the port is taken.
+    pub fn bind_any(port: u16) -> Result<Self, NetError> {
+        let socket = match udp_socket(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port))) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => return Err(NetError::io(e)),
+            Err(_) => udp_socket(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port))).map_err(NetError::io)?,
+        };
+        Self::with_socket(socket)
+    }
+
+    /// Binds [`DEFAULT_PORT`] on all interfaces ([`Node::bind_any`]), or any free port if it is
+    /// taken.
     ///
     /// # Errors
     /// As [`Node::bind`].
     pub fn bind_default() -> Result<Self, NetError> {
-        Self::bind(SocketAddr::from(([0, 0, 0, 0], DEFAULT_PORT)))
-            .or_else(|_| Self::bind(SocketAddr::from(([0, 0, 0, 0], 0))))
+        Self::bind_any(DEFAULT_PORT).or_else(|_| Self::bind_any(0))
     }
 
     /// The bound address.
@@ -134,6 +194,23 @@ impl Node {
     /// [`NetError::Io`] if the socket is gone.
     pub fn local_addr(&self) -> Result<SocketAddr, NetError> {
         self.endpoint.local_addr().map_err(NetError::io)
+    }
+
+    /// Whether the socket is IPv6 (dual-stack or IPv6 only), so it can reach IPv6 addresses.
+    #[must_use]
+    pub fn is_ipv6(&self) -> bool {
+        self.local_addr().is_ok_and(|a| a.is_ipv6())
+    }
+
+    /// Moves the endpoint to a new UDP socket bound to `addr` (the same rules as [`Node::bind`]).
+    /// Connections carry on over it: the other side sees this device's address change and QUIC
+    /// migrates the connection (RFC 9000 §9). On error the old socket stays.
+    ///
+    /// # Errors
+    /// [`NetError::Io`] if the new socket cannot be bound.
+    pub fn rebind(&self, addr: SocketAddr) -> Result<(), NetError> {
+        let socket = udp_socket(addr).map_err(NetError::io)?;
+        self.endpoint.rebind(socket).map_err(NetError::io)
     }
 
     /// This process's certificate fingerprint.

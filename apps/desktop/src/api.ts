@@ -34,7 +34,12 @@ export interface PeerInfo {
   paired_at: number;
   online: boolean;
   connected: boolean;
+  /** Where the session runs while one is up, otherwise the newest address known. */
   address: string | null;
+  /** How the session reaches the device, while one is up. */
+  path: "direct_ipv6" | "direct_ipv4" | null;
+  /** The session's round-trip time in milliseconds, while one is up. */
+  rtt_ms: number | null;
 }
 
 export type TransferState =
