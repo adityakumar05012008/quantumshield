@@ -57,11 +57,13 @@ Each device has an **ML-DSA-65** identity (FIPS 204). Devices are paired by QR c
 | | [Dependency audit and bill of materials](docs/dependency-audit.md) | 2026-12-10 |
 | | [Vulnerability register](docs/vulnerability-register.md) | 2026-12-11 |
 | | [V4 security assessment](docs/v4-assessment.md): what the V4 directive needs, what is done, gate status | 2026-12-11 |
+| | [Private network plan](docs/private-network-plan.md): options, a staged plan and the owner's decisions (ADR-0004). Nothing built | 2026-12-18 |
 | | [Incident response](docs/incident-response.md) | 2026-12-10 |
 | | [Security policy: how to report a vulnerability](SECURITY.md) | 2026-12-10 |
 | ADR-0001 | [aws-lc-rs API verification](docs/adr/0001-aws-lc-rs-api-verification.md) | Accepted |
 | ADR-0002 | [Hand-written strict wire codec](docs/adr/0002-hand-written-wire-codec.md) | Accepted |
 | ADR-0003 | [OS keystore access for the KWK](docs/adr/0003-os-keystore-adapter.md) | Proposed |
+| ADR-0004 | [Private network approach](docs/adr/0004-private-network-approach.md) | Accepted, except N7 (open). Nothing built |
 | Formal | [Tamarin model of QSH](formal/README.md) | Run with Tamarin 1.12.0: all 17 lemmas verified (symbolic model) |
 | Test record | [Stage 3 cryptographic prototype](docs/test-reports/stage3-crypto-prototype.md) | 2026-12-10 |
 | Test record | [Stage 4 direct networking](docs/test-reports/stage4-network.md) | 2026-12-10 |
