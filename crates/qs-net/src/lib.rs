@@ -8,6 +8,8 @@
 //! * [`signal`]: the end-to-end signaling envelope sealed with pairwise keys `K_dir`.
 //! * [`lan`]: presence beacons on the local network, sealed the same way.
 //! * [`invite`]: the inviter's addresses and certificate pin, carried in invitations.
+//! * [`node`]: the coordination node protocol, which passes envelopes between devices on
+//!   different networks.
 //!
 //! The endpoint listens on IPv6 and IPv4 through one dual-stack socket where the system allows
 //! it (QS-DOC-05 §2). Such a socket reports IPv4 peers as IPv4-mapped IPv6 addresses;
@@ -20,6 +22,7 @@
 pub mod admission;
 pub mod invite;
 pub mod lan;
+pub mod node;
 pub mod quic;
 pub mod signal;
 pub mod tls;

@@ -1,0 +1,26 @@
+[package]
+name = "qs-node"
+description = "QuantumShield coordination node: passes sealed signaling envelopes between paired devices on different networks (QS-DOC-05 §9)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "qs-node"
+path = "src/main.rs"
+
+[dependencies]
+qs-crypto.workspace = true
+qs-identity.workspace = true
+qs-net.workspace = true
+qs-wire.workspace = true
+zeroize.workspace = true
+quinn.workspace = true
+tokio = { workspace = true, features = ["signal", "io-std"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

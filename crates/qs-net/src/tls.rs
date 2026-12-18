@@ -51,6 +51,25 @@ impl LocalCert {
         Ok(Self { cert: der, key: Zeroizing::new(kp.serialize_der()), fingerprint })
     }
 
+    /// A certificate kept from an earlier [`LocalCert::generate`] ([`LocalCert::parts`]), for a
+    /// server whose fingerprint others pin for a long time (a coordination node, [`crate::node`]).
+    ///
+    /// # Errors
+    /// [`NetError::Tls`] if the key cannot be used with the certificate.
+    pub fn from_parts(cert_der: Vec<u8>, key_pkcs8: Zeroizing<Vec<u8>>) -> Result<Self, NetError> {
+        let fingerprint = qs_crypto::hash::sha384(&cert_der);
+        let cert = Self { cert: CertificateDer::from(cert_der), key: key_pkcs8, fingerprint };
+        // rustls checks that the key parses and belongs to the certificate.
+        server_config_for(&cert, ALPN)?;
+        Ok(cert)
+    }
+
+    /// The certificate (DER) and its private key (PKCS#8 DER), for keeping them encrypted.
+    #[must_use]
+    pub fn parts(&self) -> (&[u8], &Zeroizing<Vec<u8>>) {
+        (self.cert.as_ref(), &self.key)
+    }
+
     /// The certificate's SHA-384 fingerprint.
     #[must_use]
     pub fn fingerprint(&self) -> &CertFingerprint {
@@ -66,11 +85,20 @@ pub fn provider() -> Arc<CryptoProvider> {
     Arc::new(p)
 }
 
-/// Server configuration presenting `cert`.
+/// Server configuration presenting `cert`, for QuantumShield devices ([`ALPN`]).
 ///
 /// # Errors
 /// [`NetError::Tls`] on configuration failure.
 pub fn server_config(cert: &LocalCert) -> Result<rustls::ServerConfig, NetError> {
+    server_config_for(cert, ALPN)
+}
+
+/// Server configuration presenting `cert`, offering only the ALPN protocol `alpn`.
+///
+/// # Errors
+/// [`NetError::Tls`] on configuration failure, including a key that does not belong to the
+/// certificate.
+pub fn server_config_for(cert: &LocalCert, alpn: &[u8]) -> Result<rustls::ServerConfig, NetError> {
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.key.to_vec()));
     let mut c = rustls::ServerConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -78,7 +106,7 @@ pub fn server_config(cert: &LocalCert) -> Result<rustls::ServerConfig, NetError>
         .with_no_client_auth()
         .with_single_cert(vec![cert.cert.clone()], key)
         .map_err(|e| NetError::Tls(e.to_string()))?;
-    c.alpn_protocols = vec![ALPN.to_vec()];
+    c.alpn_protocols = vec![alpn.to_vec()];
     // Every connection runs a full handshake: no session tickets, no resumption, no 0-RTT data
     // (which could be replayed). QSH inside does not rely on any of them.
     c.send_tls13_tickets = 0;
@@ -94,6 +122,14 @@ pub fn server_config(cert: &LocalCert) -> Result<rustls::ServerConfig, NetError>
 /// # Errors
 /// [`NetError::Tls`] on configuration failure.
 pub fn client_config(pin: Option<CertFingerprint>) -> Result<rustls::ClientConfig, NetError> {
+    client_config_for(pin, ALPN)
+}
+
+/// As [`client_config`], asking for the ALPN protocol `alpn`.
+///
+/// # Errors
+/// [`NetError::Tls`] on configuration failure.
+pub fn client_config_for(pin: Option<CertFingerprint>, alpn: &[u8]) -> Result<rustls::ClientConfig, NetError> {
     let provider = provider();
     let verifier = Arc::new(PinVerifier { pin, provider: provider.clone() });
     let mut c = rustls::ClientConfig::builder_with_provider(provider)
@@ -102,7 +138,7 @@ pub fn client_config(pin: Option<CertFingerprint>) -> Result<rustls::ClientConfi
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
-    c.alpn_protocols = vec![ALPN.to_vec()];
+    c.alpn_protocols = vec![alpn.to_vec()];
     // Full handshakes only, so the pin is checked on every connection; never early data.
     c.resumption = rustls::client::Resumption::disabled();
     c.enable_early_data = false;

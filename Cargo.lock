@@ -943,6 +943,7 @@ dependencies = [
  "qs-crypto",
  "qs-identity",
  "qs-net",
+ "qs-node",
  "qs-proto",
  "qs-transfer",
  "qs-wire",
@@ -1007,6 +1008,19 @@ dependencies = [
  "rcgen",
  "rustls",
  "socket2",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
+name = "qs-node"
+version = "0.1.0"
+dependencies = [
+ "qs-crypto",
+ "qs-identity",
+ "qs-net",
+ "qs-wire",
+ "quinn",
  "tokio",
  "zeroize",
 ]

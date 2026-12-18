@@ -20,6 +20,7 @@ qs-identity = { path = "crates/qs-identity" }
 qs-transfer = { path = "crates/qs-transfer" }
 qs-net = { path = "crates/qs-net" }
 qs-core = { path = "crates/qs-core" }
+qs-node = { path = "crates/qs-node" }
 # Transport (Stage 4): QUIC over rustls with the aws-lc-rs provider (hybrid X25519MLKEM768 only).
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
