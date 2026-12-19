@@ -143,6 +143,11 @@ A paired device may be known at several addresses: from the invitation or the pa
 * **Refusals.** With the certificate pinned, `UNKNOWN_PEER` from one attempt ends them all: the device itself says it does not know this one. Without a pin, that address may now belong to another device, so the other addresses are still tried.
 * **Pairing.** Joining by invitation tries the invitation's addresses in the same way, with QUIC only; pairing runs on the first connection that comes up.
 * **Learning.** The address each session runs over, on either side, is remembered first. If it changes during the session (migration, §2), the new address is remembered too.
+* **When.** A device connects to a paired device when it has something new for it (for example a transfer queued while the device was away), when that device signals that it is connecting (`connect`, §9.4), when a transfer to it was cut off (Resuming, below), or when the user asks. Offers still waiting for the other user's answer are sent again only on a session that starts for another reason, or 60 s after the last session ended. One round of attempts runs at a time per device.
+* **Backoff.** After a round fails, the device waits 5 s, then 10 s, 20 s, 40 s, and then 60 s between rounds until a session starts. These are the earliest times; background checks run every 5 s. The wait ends early when something suggests the device can be reached now: a new address, certificate or relay slot, a `connect` signal, a change the user makes, or the device heard from again (a beacon, §5, or an announcement through the node, §9.4) after at least 20 s without hearing from it. If a round is running when such a reason comes, one more round follows at once if it fails. Each reason ends one wait.
+* **Resuming.** If a session ends while this device is sending a file over it, and the session lasted at least 10 s, the device starts a new round 1 s later; after that the backoff applies. So a transfer cut off by an outage resumes within seconds of the path coming back if the path is back when the session ends, or once the other device is heard from again; otherwise it resumes at the next round. A session that ends sooner falls under the 60 s rule, so a path that carries QSH and then fails cannot make two devices reconnect in a loop. Only the sender reconnects. Two limits remain:
+  - Without beacons or a node, nothing tells the sender that the path is back. After a long outage the next round can be up to a minute away.
+  - The other device may still hold the old session when the new one arrives: its idle timer restarts with its keep-alives, so its session can end up to about 5 s later. If the sender opened the old session, the new one replaces it (§3.3). If not, and the old one is kept, the new session ends at once and the sender waits 60 s.
 
 ### 3.7 Path and round-trip time
 
@@ -220,6 +225,11 @@ Addresses that do not fit in 255 bytes are left out, in order; four IPv6 address
   - Presence beacons can be replayed within the window only to repeat a true statement (where the peer was), and the counter window rejects exact duplicates.
   - Beacons and session envelopes have separate windows, and messages that may arrive out of order take counters from one block (§4), so reordering does not turn a genuine message into a refusal.
 * **Parallel attempts.** One connection attempt opens up to 8 QUIC connections to the same device, each with its own envelope, and keeps one. The responder's admission limits (§2.1) apply to each. Only the winner sends QSH's last flight, so at most one session results. A dropped attempt leaves the responder an unfinished QSH that ends at `SUPERSEDED` or at the handshake timeout.
+* **Retries.** Rounds of attempts to one device run one at a time, at most 8 connections each, and back off to once a minute (§3.6). A wait ends early only for one of the reasons in §3.6, and each reason ends one wait:
+  - Messages from the paired device (beacons, node announcements) end a wait only when they bring something new, such as a new address, or after 20 s without one. They are authenticated and replay-checked (§4). A node or a host on the LAN can delay, drop or re-send them from another address, but cannot make more of them than the device sends (a beacon every 3 s, an announcement every 8 s).
+  - A transfer cut off on a session that lasted at least 10 s adds one round, 1 s after the session ended.
+
+  The responder's admission limits (§2.1) still apply to every connection.
 * **Addresses.** Invitations and beacons now include IPv6 addresses. A global IPv6 address can say more about a device than a private IPv4 address, which is why the temporary address is used where the system has one. Invitations stay secret; beacons stay on the local link.
 * **Downgrade.** The transport offers no classical key exchange. QSH has its own downgrade protection (DOC-03 §7).
 * **Revocation.** A revoked device's keys are no longer tried (§3.2), so its connections end at `UNKNOWN_PEER` and it is told nothing more. Its node mailboxes are no longer claimed and it is sent no candidates (§9).
@@ -270,10 +280,18 @@ Stage N3 (2026-12-18) added tests for:
 
   In every case, the NAT check (§11.1) reports each device's mapping correctly; no packet on either device's network or through the relay contains the files' bytes in the clear; every relayed packet is a QUIC packet; and nothing goes through the relay on a direct path;
 - strict mode, with symmetric NATs on both sides: nothing goes through the relay, the transfer waits and the device says why; once the relay is allowed the transfer completes through it; strict mode switched on during a relayed session ends it at once, and nothing more goes through the relay;
-- strict mode when the direct path is cut during a 64 MiB transfer: the transfer pauses, nothing goes through the relay while it waits, and it completes once the path is back (QUIC's 30 s idle timeout and the 60 s wait before the sender offers again make this take about a minute and a half);
+- strict mode when the direct path is cut during a 64 MiB transfer: the transfer pauses, nothing goes through the relay while it waits, and it completes once the path is back (the session ends at QUIC's 30 s idle timeout; since 2026-12-19 the transfer resumes within seconds of the path coming back, §3.6);
 - the structure of the code (`crates/qs-core/tests/structure.rs`, a source scan). The transfer engine and the crates it links have no network access, and only `qs-core` uses the engine. In the device's code, the engine's output is taken in one place, and each kind goes into the session's sealing. Only three files open or write network streams. A second path fails the test.
 
 All on one machine, over loopback, with simulated NATs. Not yet tested: real NATs, carrier-grade NAT on mobile data, a phone hotspot, networks that block UDP, a node on a public server, and throughput through a real relay.
+
+Reconnect timing (2026-12-19) added tests for:
+- the backoff (5 s, 10 s, 20 s, 40 s, then once a minute), the end of the wait when a device is heard from after 20 s out of sight (once per return), and the end of the wait for a transfer that was cut off (unit tests in `crates/qs-core`);
+- a 64 MiB transfer whose receiver's network is cut until the sender's session ends: the transfer resumes within seconds, over one new session that replaces the receiver's old one;
+- the same with LAN discovery on, while the receiver stays unreachable: the sender's attempts come 1 s after the session ended and then 5 s and 10 s apart after each 5 s attempt, no more; once the receiver's beacons arrive again, the transfer resumes within seconds instead of waiting out the backoff;
+- the strict-mode cut test above, which now waits at most 10 s for the transfer to resume.
+
+On one machine, over loopback.
 
 ## 9. Coordination node (private network stage N2)
 
@@ -360,7 +378,7 @@ So a device that does not use the same node cannot reach this one from the inter
 * **Sees:** the addresses of the devices that connect to it and when, how many mailboxes each claims, and the size and timing of envelopes. From these it may guess which devices belong together. It does not see device IDs, names, keys or files.
 * **Can:** drop, delay, reorder or replay envelopes; refuse service; report a false observed address.
 * **Cannot:** read or forge envelopes (AES-256-GCM under keys only the pair has); connect a device to the wrong device (the certificate pin and QSH authenticate the device at the other end); make a device accept a session it would not accept otherwise.
-* **A false observed address** makes the paired devices try an address the node chose: a few QUIC Initial packets of 1200 bytes per attempt, paced by the usual backoff (§3.6). Tested (§8).
+* **A false observed address** makes the paired devices try an address the node chose: a few QUIC Initial packets of 1200 bytes per attempt. A new address is tried at once; after that, the usual backoff applies (§3.6). Tested (§8).
 * **Replay after a restart.** Replay windows are kept in memory. After a device restarts, a node can deliver an envelope from the last 5 minutes once more: it only repeats where the sender was.
 * **Logs.** `qs-node` prints counts every 10 minutes. It logs no addresses, mailboxes or envelopes.
 

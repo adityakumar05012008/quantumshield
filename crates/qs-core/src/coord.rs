@@ -939,10 +939,10 @@ fn learned(inner: &Arc<Inner>, peer: DeviceId, paths: &Paths, cert_fp: [u8; 48],
         s.nat = paths.nat;
         s.reflexive.clone_from(&paths.reflexive);
         if new || s.cert_fp != Some(cert_fp) || connect {
-            s.next_try_ms = 0;
+            s.try_now();
         }
         s.cert_fp = Some(cert_fp);
-        s.last_seen_ms = now;
+        s.heard(now);
         let became = !s.was_online;
         s.was_online = true;
         (became, connect || s.should_connect(now))

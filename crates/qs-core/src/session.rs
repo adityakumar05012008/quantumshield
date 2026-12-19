@@ -34,7 +34,7 @@ use zeroize::Zeroizing;
 use crate::addr::link_local_scopes;
 use crate::paths::{Known, Pair, order};
 use crate::race::{ATTEMPT_DELAY, Race, first};
-use crate::service::{Inner, PeerShared, SessionMeta, lock};
+use crate::service::{Inner, PeerShared, RESUME_DELAY, RESUME_MIN_SESSION_MS, SessionMeta, lock};
 use crate::{CoreEvent, PathPolicy};
 
 /// Handshake time limit.
@@ -78,8 +78,17 @@ struct Ready {
     last: Vec<u8>,
 }
 
+/// The wait after `failures` failed attempts in a row: 5 s, 10 s, 20 s, 40 s, then once a minute.
+pub(crate) fn backoff_ms(failures: u32) -> u64 {
+    (5_000u64 << (failures.clamp(1, 5) - 1)).min(60_000)
+}
+
 /// Starts a connection to `peer` unless one is up or being made.
 pub(crate) fn ensure_session(inner: Arc<Inner>, peer: DeviceId) {
+    // No new sessions once the service is stopping.
+    if *inner.shutdown.borrow() {
+        return;
+    }
     // The relay counts only where the policy allows it and this device holds its slot.
     let (relay_ok, my_nat) = {
         let st = lock(&inner.coord);
@@ -106,17 +115,18 @@ pub(crate) fn ensure_session(inner: Arc<Inner>, peer: DeviceId) {
         let known = Known { addrs: &addrs, reflexive: &reflexive, proven, nat, relay };
         let pairs = order(&known, my_nat, &link_local_scopes(), inner.node.is_ipv6());
         let r = connect(inner.clone(), peer, pairs, pin).await;
-        let failures = {
+        let (failures, retry) = {
             let mut peers = lock(&inner.peers);
             let Some(s) = peers.get_mut(&peer) else { return };
             s.connecting = false;
+            let again = std::mem::take(&mut s.again);
             if r.is_err() {
-                // Back off: 5 s, 10 s, 20 s, 40 s, then once a minute.
+                // Back off, unless a reason to try at once came during the attempt
+                // (`PeerSlot::try_now`, QS-DOC-05 §3.6).
                 s.failures = s.failures.saturating_add(1);
-                let wait = (5_000u64 << s.failures.min(4).saturating_sub(1)).min(60_000);
-                s.next_try_ms = qs_net::now_ms() + wait;
+                s.next_try_ms = if again { 0 } else { qs_net::now_ms() + backoff_ms(s.failures) };
             }
-            s.failures
+            (s.failures, again && r.is_err() && s.should_connect(qs_net::now_ms()))
         };
         if let Err(e) = r {
             // Log the first failure of a run, then once every ten attempts.
@@ -124,6 +134,9 @@ pub(crate) fn ensure_session(inner: Arc<Inner>, peer: DeviceId) {
                 let name = inner.peer_name(&peer);
                 inner.log("warning", format!("Could not reach \"{name}\": {e}"));
             }
+        }
+        if retry {
+            ensure_session(inner, peer);
         }
     });
 }
@@ -514,6 +527,7 @@ async fn established(
         slot.next_try_ms = 0;
         slot.shared.clone()
     };
+    let started = qs_net::now_ms();
     {
         let mut e = lock(&shared.engine);
         shared.current.store(id, Ordering::SeqCst);
@@ -556,19 +570,37 @@ async fn established(
             shared.current.store(0, Ordering::SeqCst);
         }
     }
-    let replaced = {
+    // Read before the transfers are marked as waiting.
+    let running = inner.sending_to(&peer);
+    let ended = {
         let mut peers = lock(&inner.peers);
         match peers.get_mut(&peer) {
             Some(s) if s.session.as_ref().is_some_and(|m| m.id == id) => {
                 s.session = None;
-                s.last_session_end_ms = qs_net::now_ms();
-                false
+                let now = qs_net::now_ms();
+                s.last_session_end_ms = now;
+                // A transfer to the device was cut off on a session that had held up: connect
+                // again soon (QS-DOC-05 §3.6). Otherwise the re-offer rule decides.
+                let resume = running && now.saturating_sub(started) >= RESUME_MIN_SESSION_MS;
+                s.want |= resume;
+                Some(resume)
             }
-            _ => true,
+            // Replaced by a newer session, or the device was revoked.
+            _ => None,
         }
     };
-    if !replaced {
+    if let Some(resume) = ended {
         inner.transfers_interrupted(&peer);
+        if resume {
+            let inner = inner.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(RESUME_DELAY).await;
+                let due = lock(&inner.peers).get(&peer).is_some_and(|s| s.should_connect(qs_net::now_ms()));
+                if due {
+                    ensure_session(inner, peer);
+                }
+            });
+        }
     }
     inner.emit(CoreEvent::PeersChanged);
 }
@@ -855,4 +887,16 @@ fn moved(inner: &Arc<Inner>, peer: &DeviceId, to: SocketAddr) {
     let name = inner.peer_name(peer);
     inner.log("info", format!("The session with \"{name}\" moved to {to}."));
     inner.emit(CoreEvent::PeersChanged);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::backoff_ms;
+
+    #[test]
+    fn failed_attempts_back_off_to_once_a_minute() {
+        let waits: Vec<u64> = (1..=7).map(backoff_ms).collect();
+        assert_eq!(waits, [5_000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000]);
+        assert_eq!(backoff_ms(u32::MAX), 60_000);
+    }
 }

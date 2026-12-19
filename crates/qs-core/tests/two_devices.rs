@@ -1,14 +1,21 @@
 //! Two (and three) real services on loopback: invitation pairing, transfers both ways, refusal
-//! of unpaired and revoked devices, restart, and the network paths of stage N1: IPv6, dual-stack
-//! sockets, parallel connection attempts and connection migration (QS-DOC-05).
+//! of unpaired and revoked devices, restart, the network paths of stage N1: IPv6, dual-stack
+//! sockets, parallel connection attempts and connection migration, and resuming a transfer after
+//! a device's network went away (QS-DOC-05).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code
 
+use std::io::{self, IoSliceMut};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
-use qs_core::{Config, Core, CoreEvent, PathKind, TransferState};
+use qs_core::{Config, Core, CoreEvent, PathKind, SocketFactory, TransferState};
+use quinn::udp::{RecvMeta, Transmit};
+use quinn::{AsyncUdpSocket, Runtime, UdpPoller};
 use tokio::sync::broadcast::Receiver;
 use zeroize::Zeroizing;
 
@@ -1214,6 +1221,274 @@ async fn a_transfer_carries_on_when_the_sender_moves_to_a_new_socket() {
         assert!(tokio::time::Instant::now() < deadline, "{:?}", a.log());
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// Connection attempts, and when each reached a socket: one per destination connection ID of a
+/// QUIC Initial packet (a resent Initial keeps its ID).
+type Attempts = Arc<Mutex<Vec<(Vec<u8>, tokio::time::Instant)>>>;
+
+/// One device's network in the tests below. While it is cut, the device's QUIC socket
+/// ([`Cuttable`]) drops every datagram both ways, and so do the paths of the LAN beacons between
+/// the devices ([`gate`]).
+#[derive(Debug, Clone, Default)]
+struct Net {
+    cut: Arc<AtomicBool>,
+    /// The connection attempts that reached the QUIC socket while it was cut.
+    attempts: Attempts,
+}
+
+impl Net {
+    fn set_cut(&self, cut: bool) {
+        self.cut.store(cut, Ordering::SeqCst);
+    }
+
+    fn is_cut(&self) -> bool {
+        self.cut.load(Ordering::SeqCst)
+    }
+
+    /// Notes a datagram dropped while cut, if it starts a new QUIC connection: a long header of
+    /// type Initial, QUIC version 1 (RFC 9000 §17.2.2). Bit 0x40 is not checked: quinn greases it.
+    fn dropped(&self, d: &[u8]) {
+        if d.len() < 6 || d[0] & 0xb0 != 0x80 || d[1..5] != [0, 0, 0, 1] {
+            return;
+        }
+        let Some(dcid) = d.get(6..6 + usize::from(d[5])) else { return };
+        let mut seen = self.attempts.lock().unwrap();
+        if !seen.iter().any(|(id, _)| id == dcid) {
+            seen.push((dcid.to_vec(), tokio::time::Instant::now()));
+        }
+    }
+
+    /// When each connection attempt reached the socket while it was cut.
+    fn attempt_times(&self) -> Vec<tokio::time::Instant> {
+        self.attempts.lock().unwrap().iter().map(|(_, t)| *t).collect()
+    }
+}
+
+/// A device's UDP socket on loopback that follows its [`Net`].
+#[derive(Debug)]
+struct Cuttable {
+    inner: Arc<dyn AsyncUdpSocket>,
+    net: Net,
+}
+
+impl Cuttable {
+    fn factory(net: Net) -> SocketFactory {
+        SocketFactory(Arc::new(move || {
+            let s = std::net::UdpSocket::bind((LOOPBACK, 0))?;
+            s.set_nonblocking(true)?;
+            let inner = quinn::TokioRuntime.wrap_udp_socket(s)?;
+            Ok(Arc::new(Self { inner, net: net.clone() }) as Arc<dyn AsyncUdpSocket>)
+        }))
+    }
+}
+
+impl AsyncUdpSocket for Cuttable {
+    fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
+        self.inner.clone().create_io_poller()
+    }
+
+    fn try_send(&self, t: &Transmit) -> io::Result<()> {
+        if self.net.is_cut() {
+            return Ok(());
+        }
+        self.inner.try_send(t)
+    }
+
+    fn poll_recv(
+        &self,
+        cx: &mut Context,
+        bufs: &mut [IoSliceMut<'_>],
+        meta: &mut [RecvMeta],
+    ) -> Poll<io::Result<usize>> {
+        loop {
+            let n = match self.inner.poll_recv(cx, bufs, meta) {
+                Poll::Ready(Ok(n)) => n,
+                other => return other,
+            };
+            if !self.net.is_cut() {
+                return Poll::Ready(Ok(n));
+            }
+            for (buf, m) in bufs.iter().zip(meta.iter()).take(n) {
+                for d in buf[..m.len].chunks(m.stride.max(1)) {
+                    self.net.dropped(d);
+                }
+            }
+        }
+    }
+
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.inner.local_addr()
+    }
+
+    fn max_transmit_segments(&self) -> usize {
+        self.inner.max_transmit_segments()
+    }
+
+    fn max_receive_segments(&self) -> usize {
+        self.inner.max_receive_segments()
+    }
+
+    fn may_fragment(&self) -> bool {
+        self.inner.may_fragment()
+    }
+}
+
+/// Forwards what reaches a new loopback socket to `to`, except while `net` is cut, and returns
+/// the socket's address: the path of one device's LAN beacons to the other.
+async fn gate(to: SocketAddr, net: Net) -> SocketAddr {
+    let s = tokio::net::UdpSocket::bind((LOOPBACK, 0)).await.unwrap();
+    let addr = s.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 65_536];
+        while let Ok((n, _)) = s.recv_from(&mut buf).await {
+            if !net.is_cut() {
+                let _ = s.send_to(&buf[..n], to).await;
+            }
+        }
+    });
+    addr
+}
+
+/// Two paired devices on loopback: A on a [`Cuttable`] socket, B on a plain one. With
+/// `presence`, each sends its LAN beacons to the other through a [`gate`] that A's network cuts.
+async fn devices_with_a_cuttable_network(d: &Dir, presence: bool) -> (Core, Core, Net) {
+    let net = Net::default();
+    let mut ca = cfg(&d.0, "a");
+    ca.socket = Some(Cuttable::factory(net.clone()));
+    let mut cb = cfg(&d.0, "b");
+    if presence {
+        let (pa, pb) = (free_udp_port(), free_udp_port());
+        ca.presence = Some(pa);
+        ca.presence_unicast = vec![gate(SocketAddr::new(LOOPBACK, pb), net.clone()).await];
+        cb.presence = Some(pb);
+        cb.presence_unicast = vec![gate(SocketAddr::new(LOOPBACK, pa), net.clone()).await];
+    }
+    let a = Core::create(ca, "Alice", Zeroizing::new(PASS.to_owned()), false).await.unwrap();
+    let b = Core::create(cb, "Bob", Zeroizing::new(PASS.to_owned()), false).await.unwrap();
+    pair(&a, &b).await;
+    (a, b, net)
+}
+
+/// B sends `file` to A, A accepts, and A's network is cut as soon as data moves. Returns the
+/// transfer's ID, how much A has, and when B's session ended (QUIC's idle timeout, 30 s). A's
+/// can last a few seconds longer: its keep-alives, sent every 5 s, restart its idle timer.
+async fn cut_mid_transfer(a: &Core, b: &Core, net: &Net, file: PathBuf) -> (String, u64, tokio::time::Instant) {
+    let mut ea = a.subscribe();
+    let id = b.send(&a.me().device_id, vec![file], String::new()).await.unwrap();
+    wait_for(&mut ea, "offer", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::AwaitingDecision => Some(()),
+        _ => None,
+    })
+    .await;
+    a.accept(&id, None).unwrap();
+    wait_for(&mut ea, "first data", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.done_bytes > 0 => Some(()),
+        _ => None,
+    })
+    .await;
+    net.set_cut(true);
+    let on = |c: &Core| c.transfers().into_iter().find(|t| t.id == id).unwrap();
+    assert_ne!(on(a).state, TransferState::Completed, "the transfer ended before the cut");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while b.peers()[0].connected || on(b).state != TransferState::WaitingForPeer {
+        assert!(tokio::time::Instant::now() < deadline, "the session did not end");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let ended = tokio::time::Instant::now();
+    let t = on(a);
+    assert!(t.done_bytes < t.total_bytes, "{t:?}");
+    (id, t.done_bytes, ended)
+}
+
+/// Waits until A's part of transfer `id` grows past `paused_at`, then until it is complete;
+/// returns how long the first took.
+async fn resumed_and_complete(ea: &mut Receiver<CoreEvent>, id: &str, paused_at: u64) -> Duration {
+    let back = tokio::time::Instant::now();
+    wait_for(ea, "the transfer to resume", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.done_bytes > paused_at => Some(()),
+        _ => None,
+    })
+    .await;
+    let resumed = back.elapsed();
+    wait_for(ea, "the file", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::Completed => Some(()),
+        CoreEvent::Transfer(t) if t.id == id && matches!(t.state, TransferState::Failed { .. }) => {
+            panic!("failed: {t:?}")
+        }
+        _ => None,
+    })
+    .await;
+    resumed
+}
+
+/// A device's network goes away while it receives a transfer, long enough for the session to
+/// end, and is back by the time the sender's session ends. The sender tries again a second later
+/// (QS-DOC-05 §3.6), so the transfer moves on within seconds, over one new session. That session
+/// replaces the receiver's old one if it has not timed out yet (same initiator, §3.3). The sender
+/// used to wait 60 s.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_interrupted_transfer_resumes_within_seconds_once_the_network_is_back() {
+    let d = Dir::new("cut-resume");
+    let (a, b, net) = devices_with_a_cuttable_network(&d, false).await;
+    let data = pattern(64 << 20, 11);
+    let f = d.0.join("cut.bin");
+    std::fs::write(&f, &data).unwrap();
+    let (id, paused_at, _) = cut_mid_transfer(&a, &b, &net, f).await;
+    let mut ea = a.subscribe();
+    net.set_cut(false);
+    let resumed = resumed_and_complete(&mut ea, &id, paused_at).await;
+    eprintln!("resumed {resumed:?} after the network came back");
+    assert!(resumed < Duration::from_secs(5), "resumed after {resumed:?}");
+    assert!(std::fs::read(d.0.join("a/downloads/cut.bin")).unwrap() == data);
+    assert_eq!((sessions_started(&a), sessions_started(&b)), (2, 2), "one session before the cut, one after");
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// While a device cannot be reached, the sender's attempts to resume a transfer it was cut off
+/// from stay few: a second after the session ended, then 5 s, 10 s, 20 s, 40 s and 60 s apart
+/// (QS-DOC-05 §3.6), each after a 5 s attempt. Once the device is heard from again (its LAN
+/// beacons), the sender does not wait out the backoff, and the transfer resumes within seconds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn resume_attempts_stay_bounded_while_a_device_is_unreachable() {
+    let d = Dir::new("cut-bounded");
+    let (a, b, net) = devices_with_a_cuttable_network(&d, true).await;
+    let data = pattern(64 << 20, 12);
+    let f = d.0.join("bounded.bin");
+    std::fs::write(&f, &data).unwrap();
+    let (id, paused_at, ended) = cut_mid_transfer(&a, &b, &net, f).await;
+
+    // B's attempts reach A's socket, which drops them. Wait for the third, and for it to fail
+    // (no answer within 5 s): the next one would come 20 s after that.
+    let deadline = ended + Duration::from_secs(60);
+    while net.attempt_times().len() < 3 {
+        assert!(tokio::time::Instant::now() < deadline, "attempts after {:?}", net.attempt_times());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let times = net.attempt_times();
+    let after: Vec<Duration> = times.iter().map(|t| t.saturating_duration_since(ended)).collect();
+    eprintln!("attempts while unreachable, after the sender's session ended: {after:?}");
+    assert_eq!(times.len(), 3, "{after:?}");
+    assert!(
+        after[0] >= Duration::from_millis(500) && after[0] < Duration::from_secs(3),
+        "the first attempt comes a second after the end: {after:?}"
+    );
+    let gaps: Vec<Duration> = times.windows(2).map(|w| w[1] - w[0]).collect();
+    // A 5 s attempt, then 5 s and 10 s of backoff.
+    assert!(gaps[0] >= Duration::from_millis(9_500) && gaps[1] >= Duration::from_millis(14_500), "{gaps:?}");
+
+    // A's network comes back. Its beacons reach B within 3 s, and B tries at once.
+    let mut ea = a.subscribe();
+    net.set_cut(false);
+    let resumed = resumed_and_complete(&mut ea, &id, paused_at).await;
+    eprintln!("resumed {resumed:?} after the network came back");
+    assert!(resumed < Duration::from_secs(10), "resumed after {resumed:?}; the backoff alone waits about 20 s");
+    assert!(std::fs::read(d.0.join("a/downloads/bounded.bin")).unwrap() == data);
+    assert_eq!((sessions_started(&a), sessions_started(&b)), (2, 2), "one session before the cut, one after");
     a.shutdown().await;
     b.shutdown().await;
 }
