@@ -270,7 +270,8 @@ Stage N3 (2026-12-18) added tests for:
 
   In every case, the NAT check (§11.1) reports each device's mapping correctly; no packet on either device's network or through the relay contains the files' bytes in the clear; every relayed packet is a QUIC packet; and nothing goes through the relay on a direct path;
 - strict mode, with symmetric NATs on both sides: nothing goes through the relay, the transfer waits and the device says why; once the relay is allowed the transfer completes through it; strict mode switched on during a relayed session ends it at once, and nothing more goes through the relay;
-- strict mode when the direct path is cut during a 64 MiB transfer: the transfer pauses, nothing goes through the relay while it waits, and it completes once the path is back (QUIC's 30 s idle timeout and the 60 s wait before the sender offers again make this take about a minute and a half).
+- strict mode when the direct path is cut during a 64 MiB transfer: the transfer pauses, nothing goes through the relay while it waits, and it completes once the path is back (QUIC's 30 s idle timeout and the 60 s wait before the sender offers again make this take about a minute and a half);
+- the structure of the code (`crates/qs-core/tests/structure.rs`, a source scan). The transfer engine and the crates it links have no network access, and only `qs-core` uses the engine. In the device's code, the engine's output is taken in one place, and each kind goes into the session's sealing. Only three files open or write network streams. A second path fails the test.
 
 All on one machine, over loopback, with simulated NATs. Not yet tested: real NATs, carrier-grade NAT on mobile data, a phone hotspot, networks that block UDP, a node on a public server, and throughput through a real relay.
 
