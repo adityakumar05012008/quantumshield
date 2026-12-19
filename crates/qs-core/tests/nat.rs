@@ -532,8 +532,9 @@ async fn strict_mode_pauses_instead_of_using_the_relay() {
 
 /// Strict mode when the direct path is cut during a transfer (check 3 of the plan): the transfer
 /// pauses, nothing goes through the relay while it waits, and it completes once the path is
-/// back. The session ends at QUIC's idle timeout (30 s), and the sender offers again 60 s after
-/// a session ended mid-transfer, so this test takes about a minute and a half.
+/// back. The session ends at QUIC's idle timeout (30 s). A transfer cut off like this resumes
+/// within seconds of the path coming back (QS-DOC-05 §3.6): the sender tries again a second after
+/// the session ended, and again as soon as it hears from the other device.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn strict_mode_pauses_when_the_direct_path_is_cut() {
     let d = Dir::new("cut");
@@ -557,9 +558,11 @@ async fn strict_mode_pauses_when_the_direct_path_is_cut() {
 
     // A's network goes away mid-transfer.
     na.cut.store(true, Ordering::Relaxed);
+    let cut = tokio::time::Instant::now();
     let (at_cut, state) = received(&b).unwrap();
     assert!(at_cut < size as u64 && state != TransferState::Completed, "the transfer ended before the cut");
     wait_until("the session ends", || path_to(&a, &b).is_none() && path_to(&b, &a).is_none()).await;
+    let ended = cut.elapsed();
     tokio::time::sleep(Duration::from_secs(3)).await;
     let (paused_at, state) = received(&b).unwrap();
     assert!(paused_at < size as u64 && state != TransferState::Completed, "{state:?}");
@@ -567,9 +570,16 @@ async fn strict_mode_pauses_when_the_direct_path_is_cut() {
     let s = n.stats.get();
     assert_eq!((s.relay_opened, s.relayed_packets), (before.relay_opened, before.relayed_packets), "{s:?}");
 
-    // Back: the devices reconnect directly and the transfer completes.
+    // Back: within seconds the devices reconnect directly and the transfer moves on, then completes.
     na.cut.store(false, Ordering::Relaxed);
-    wait_for_within(&mut eb, "the file", Duration::from_secs(150), |e| match e {
+    let back = tokio::time::Instant::now();
+    wait_for_within(&mut eb, "the transfer to resume", Duration::from_secs(10), |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.done_bytes > paused_at => Some(()),
+        _ => None,
+    })
+    .await;
+    let resumed = back.elapsed();
+    wait_for_within(&mut eb, "the file", Duration::from_secs(30), |e| match e {
         CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::Completed => Some(()),
         CoreEvent::Transfer(t) if t.id == id && matches!(t.state, TransferState::Failed { .. }) => {
             panic!("failed: {t:?}")
@@ -577,6 +587,10 @@ async fn strict_mode_pauses_when_the_direct_path_is_cut() {
         _ => None,
     })
     .await;
+    eprintln!(
+        "cut: session ended after {ended:?}; path back: resumed after {resumed:?}, complete after {:?}",
+        back.elapsed()
+    );
     assert_eq!(std::fs::metadata(d.0.join("b/downloads/big.bin")).unwrap().len(), size as u64);
     assert!(n.capture.take().is_empty(), "something went through the relay under strict mode");
     a.shutdown().await;

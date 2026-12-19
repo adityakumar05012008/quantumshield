@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Date | 2026-12-10; stage N1 added 2026-12-18 (§6) |
+| Date | 2026-12-10; stage N1 added 2026-12-18 (§6), stage N3 2026-12-19 (§7), reconnecting after a cut 2026-12-19 (§8) |
 | Stage | 4 (networking), the part that needs no server: QUIC transport, direct connections, LAN presence, the service shared by the CLI and the desktop app |
 | Spec | QS-DOC-05 Draft v0.1 (v0.2 for §6), QS-DOC-03 §3, §5, §6 |
 | Status | **Internal tests only.** Not a security audit and not externally reviewed. |
@@ -196,5 +196,51 @@ The desktop app's changes (the relayed path, the reason a device cannot connect,
 * **Address-dependent behaviour.** Every simulated address is 127.0.0.1, so mapping or filtering that depends on the address but not the port is not simulated, and the NAT check cannot tell it from endpoint-independent mapping (QS-DOC-05 §11.1).
 * **The `seen` check** (QS-VR-025): on loopback no address counts as an internet address, so it never runs in these tests.
 * **Networks that block UDP**, loss and latency (`tc netem`), and relayed throughput on a real link.
-* **Resuming after a dropped session** takes up to 60 s after the session ended, even when the network is back sooner: the sender offers again only then (`REOFFER_AFTER_MS`, from earlier stages). Not changed in this stage.
+* **Resuming after a dropped session** took up to 60 s after the session ended, even when the network was back sooner: the sender offered again only then (`REOFFER_AFTER_MS`, from earlier stages). Fixed on 2026-12-19 (§8).
+
+## 8. Reconnecting after a cut (2026-12-19)
+
+**The problem.** When a session dropped during a transfer, the sender did not try to reconnect until 60 s after the session ended, even if the network was back sooner. The cause was the re-offer rule from stage 4 (`REOFFER_AFTER_MS`): a device connects just to offer unfinished transfers again at most 60 s after the last session ended. The rule was meant for offers the other user has not answered yet, so that a device does not reconnect every few seconds to repeat them. It applied to a running transfer that was cut off as well.
+
+**What changed** (QS-DOC-05 §3.6):
+- **Prompt resume.** A session can end while this device is sending a file over it, after lasting at least 10 s. If so, a new round of attempts starts 1 s later, and then the usual backoff applies.
+- **The 60 s rule stays** for a session that ends sooner, so a path that carries QSH and then fails cannot make two devices reconnect in a loop. It also stays for offers still waiting for an answer.
+- **A device heard from again** ends the wait before the next round, once per return. "Heard from again" means a LAN beacon or an announcement through the node, after at least 20 s without hearing from it.
+- **A reason to try at once is no longer lost** when it comes while a round is running: one more round follows at once if the running one fails. The reasons are a new address, certificate or relay slot, a `connect` signal, a change by the user, or a return as above.
+- **The backoff now reaches once a minute**, as documented (§3.5). It stopped at 40 s before.
+- **No new session starts** once the service is stopping.
+
+### 8.1 Results
+
+All on the development Mac, over loopback. `cargo test --workspace`: **362 passed, 0 failed, 4 ignored** (the load tests). `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all -- --check` and `scripts/check-policy.sh` are clean.
+
+| Test | What it shows |
+|---|---|
+| `failed_attempts_back_off_to_once_a_minute` (`session.rs`) | The waits after 1 to 7 failed rounds: 5 s, 10 s, 20 s, 40 s, then 60 s. Also 60 s after `u32::MAX` failures. |
+| `a_device_heard_from_again_after_a_while_ends_the_wait_once` (`service.rs`) | Beacons 3 s apart, or with a gap just under 20 s, leave the wait alone. One after 20 s out of sight ends it, and the beacons after that do not end it again. Back while a round runs: one more round is marked to follow. |
+| `an_interrupted_transfer_waits_only_for_the_backoff` (`service.rs`) | A transfer that was cut off makes the device connect without the 60 s wait. The backoff and the need for a known path still apply. |
+| `an_interrupted_transfer_resumes_within_seconds_once_the_network_is_back` (`two_devices.rs`) | B sends A 64 MiB. A's socket drops everything both ways once data moves, until B's session ends at the idle timeout. A's session, whose idle timer its keep-alives restart, can last a few seconds longer. The transfer resumed 1.0 s after the network came back (limit 5 s), over one new session that replaces A's old one. The file is byte-identical. |
+| `resume_attempts_stay_bounded_while_a_device_is_unreachable` (`two_devices.rs`) | The same with LAN beacons, which A's cut also drops, and A stays cut off. B's rounds reached A's socket 0.96 s, 14.0 s and 34.0 s after B's session ended. There was no fourth 6 s after the third arrived, by which time the third had failed. That is a 5 s attempt each time, then 5 s and 10 s of backoff, rounded up to the next 5 s background check. Once A's beacons got through again, the transfer resumed 0.93 s later (limit 10 s), instead of waiting out about 20 s of backoff. |
+| `strict_mode_pauses_when_the_direct_path_is_cut` (`nat.rs`, §7.1) | Now waits at most 10 s for the transfer to resume and 30 s more for it to complete. It resumed 2.0 s after the path came back, through the node's announcements, and completed 0.75 s later. The test takes 43 s; it took 96 s before and allowed 150 s. |
+
+Checked against the old behaviour:
+- Without the new round 1 s after the session ended, `an_interrupted_transfer_resumes_within_seconds_once_the_network_is_back` failed: the transfer had not resumed 30 s after the network came back.
+- Without the end of the wait for a device heard from again, `resume_attempts_stay_bounded_while_a_device_is_unreachable` failed: the transfer resumed 22.0 s after the network came back, at the next round of the backoff.
+
+### 8.2 Problems found and fixed
+
+| Found by | Problem | Fix |
+|---|---|---|
+| The strict-mode cut test (§7.3) | A transfer cut off by an outage resumed only 60 s after the session ended. | As above. |
+| Review | The backoff was documented as reaching once a minute (§3.5) but stopped at 40 s: the shift was capped at 3. | `backoff_ms` caps the shift at 4 and the wait at 60 s, with a unit test. |
+| Review | A reason to try at once that came during a round was overwritten by the backoff when the round failed. | The `again` flag described above. |
+| Writing the first two-device test | The receiver's session can end up to about 5 s after the sender's: its keep-alives restart its idle timer. A test that restored the network only once both sessions had ended let the sender's round, 1 s after its own session ended, run into the cut. The transfer then resumed at the next round, 9 s later. | The test restores the network as soon as the sender's session has ended, and the bounded test measures from that moment. QS-DOC-05 §3.6 states what happens when the network comes back later. |
+
+### 8.3 Not covered
+
+* **No beacons and no node.** Nothing tells the sender that the path is back. It resumes at its next round, which after a long outage can be up to a minute away.
+* **The node link.** Without beacons, a device whose node connection also dropped hears from the other device only after that connection is back, and that has its own backoff (2 s, doubling to 60 s). That can add to the time to resume.
+* **A session the receiver still holds.** If the receiver opened the old session and has the lower device ID, it keeps the old session when the sender's new one arrives (QS-DOC-05 §3.3). The new session ends at once and the sender waits 60 s. Not tested.
+* **The receiver does not reconnect**: only the sender does, as before.
+* **Real networks**, as in §7.3.
 

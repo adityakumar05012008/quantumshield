@@ -29,12 +29,25 @@ use qs_net::invite::{InviteAddress, hex_decode};
 
 /// How long a LAN beacon keeps a device "online".
 const ONLINE_WINDOW_MS: u64 = 10_000;
+/// A device heard from again after this long out of sight (no LAN beacon and no announcement
+/// through the coordination node) is back: a path to it is likely there again, so the wait
+/// before the next connection attempt ends (QS-DOC-05 §3.6). Twice the online window, so a late
+/// or lost beacon or announcement does not count.
+const BACK_AFTER_MS: u64 = 20_000;
 /// Log lines kept in memory.
 const MAX_LOG: usize = 1000;
 /// At most one progress event per transfer per this many ms.
 const PROGRESS_EVERY_MS: u64 = 250;
-/// Wait this long after a session ended before reconnecting just to re-offer.
+/// Wait this long after a session ended before reconnecting just to re-offer: offers still
+/// waiting for the other user's answer, and transfers whose session ended within
+/// [`RESUME_MIN_SESSION_MS`] of starting.
 const REOFFER_AFTER_MS: u64 = 60_000;
+/// A session that ends while a transfer to the device is running, after lasting at least
+/// [`RESUME_MIN_SESSION_MS`], is followed by a new attempt this soon (QS-DOC-05 §3.6).
+pub(crate) const RESUME_DELAY: Duration = Duration::from_secs(1);
+/// See [`RESUME_DELAY`]. A session that ends sooner falls under the re-offer rule, so a path
+/// that carries the handshake and then fails cannot make two devices reconnect in a loop.
+pub(crate) const RESUME_MIN_SESSION_MS: u64 = 10_000;
 /// How long the window for pairing by address stays open.
 const MANUAL_WINDOW_S: u64 = 10 * 60;
 /// Attempts that do not pair before that window closes.
@@ -79,12 +92,15 @@ pub(crate) struct PeerSlot {
     pub last_session_end_ms: u64,
     pub was_online: bool,
     pub connecting: bool,
-    /// Something new for this device was queued while it was offline: connect as soon as it is
-    /// reachable (the once-a-minute re-offer rule does not apply).
+    /// Something new for this device was queued while it was offline, or a transfer to it was
+    /// cut off mid-way: connect as soon as it is reachable (the once-a-minute re-offer rule does
+    /// not apply).
     pub want: bool,
     /// Failed connection attempts in a row, and when background attempts may try again.
     pub failures: u32,
     pub next_try_ms: u64,
+    /// A reason to try at once came while an attempt was running ([`PeerSlot::try_now`]).
+    pub again: bool,
     /// Where a direct session with the device last worked.
     pub proven: Option<SocketAddr>,
     /// Which of `addrs` it announced as the address its node sees.
@@ -129,6 +145,7 @@ impl PeerSlot {
             want: false,
             failures: 0,
             next_try_ms: 0,
+            again: false,
             proven: None,
             reflexive: Vec::new(),
             nat: qs_net::signal::NatMapping::Unknown,
@@ -144,6 +161,24 @@ impl PeerSlot {
     /// Remembers `addr` as the device's newest address. True if it was not known before.
     pub(crate) fn learn(&mut self, addr: SocketAddr) -> bool {
         remember(&mut self.addrs, addr)
+    }
+
+    /// Ends the wait before the next attempt: something suggests the device can be reached now.
+    /// If an attempt is running, it began before this reason came, so its failure is followed by
+    /// another attempt at once instead of the backoff.
+    pub(crate) fn try_now(&mut self) {
+        self.next_try_ms = 0;
+        self.again = self.connecting;
+    }
+
+    /// The device was heard from at `now`: a LAN beacon, or an announcement through the
+    /// coordination node. After [`BACK_AFTER_MS`] out of sight it is back, and the wait before the
+    /// next attempt ends (once per return).
+    pub(crate) fn heard(&mut self, now: u64) {
+        if self.session.is_none() && now.saturating_sub(self.last_seen_ms) >= BACK_AFTER_MS {
+            self.try_now();
+        }
+        self.last_seen_ms = now;
     }
 
     /// Whether a background task should start a connection now.
@@ -473,6 +508,15 @@ impl Inner {
         }
     }
 
+    /// Whether a transfer to `peer` is running: the other device has accepted it (or resumed it on
+    /// the current session), so data moves.
+    pub(crate) fn sending_to(&self, peer: &DeviceId) -> bool {
+        let p = hex(peer);
+        lock(&self.transfers)
+            .values()
+            .any(|(t, _)| t.peer == p && t.direction == "send" && t.state == TransferState::Running)
+    }
+
     /// Marks unfinished transfers with `peer` as waiting after its session ended.
     pub(crate) fn transfers_interrupted(&self, peer: &DeviceId) {
         let p = hex(peer);
@@ -502,7 +546,7 @@ impl Inner {
             if s.session.is_none() && wants {
                 // A user action: try now, whatever the backoff says.
                 s.want = true;
-                s.next_try_ms = 0;
+                s.try_now();
             }
             s.session.as_ref().map(|m| m.wake.clone())
         };
@@ -1458,7 +1502,7 @@ impl Core {
         if let Some(s) = lock(&self.inner.peers).get_mut(&id) {
             s.learn(addr);
             s.cert_fp = None;
-            s.next_try_ms = 0;
+            s.try_now();
         }
         self.inner.emit(CoreEvent::PeersChanged);
         self.inner.after_engine_call(&id);
@@ -1560,7 +1604,7 @@ impl Core {
         let info = self.save_network(crate::coord::Stored { node, policy })?;
         // Try again at once, with the paths now allowed.
         for p in lock(&self.inner.peers).values_mut() {
-            p.next_try_ms = 0;
+            p.try_now();
         }
         if policy == PathPolicy::DirectOnly {
             let relayed: Vec<watch::Sender<bool>> = lock(&self.inner.peers)
@@ -1593,7 +1637,7 @@ impl Core {
     pub fn connect(&self, peer: &str) -> Result<(), CoreError> {
         let id = self.resolve(peer)?;
         if let Some(s) = lock(&self.inner.peers).get_mut(&id) {
-            s.next_try_ms = 0;
+            s.try_now();
         }
         crate::session::ensure_session(self.inner.clone(), id);
         Ok(())
@@ -1941,5 +1985,75 @@ mod space_tests {
         assert!(space_low(100 * mib, 256 * mib));
         assert_eq!(size_text(999), "999 bytes");
         assert_eq!(size_text(1_500_000), "1.5 MB");
+    }
+}
+
+#[cfg(test)]
+mod reconnect_tests {
+    use super::*;
+
+    /// A paired device's slot, known at one address.
+    fn slot() -> PeerSlot {
+        let (kp, _) = qs_crypto::sig::IdentityKeyPair::generate(SigAlg::MlDsa65).unwrap();
+        let fields = IdentityFields {
+            created_at: 1,
+            display_name: "Peer".to_owned(),
+            platform: Platform::Linux,
+            profile_suite: Suite::Standard,
+            supported_suites: Suite::ALL.to_vec(),
+            doc_serial: 1,
+        };
+        let peer = LocalIdentity::new(kp, fields).unwrap().doc().clone();
+        let cfg = Config::new(PathBuf::from("data"), PathBuf::from("downloads"));
+        let mut s = PeerSlot::new(&cfg, [1; 32], peer);
+        s.learn(SocketAddr::from(([192, 168, 1, 20], 47801)));
+        s
+    }
+
+    #[test]
+    fn a_device_heard_from_again_after_a_while_ends_the_wait_once() {
+        const T: u64 = 1_000_000;
+        let mut s = slot();
+        s.heard(T);
+        // Attempts failed: the next one waits.
+        s.next_try_ms = T + 40_000;
+        // Beacons every few seconds, or a lost one or two: nothing changes.
+        s.heard(T + 3_000);
+        s.heard(T + 3_000 + BACK_AFTER_MS - 1);
+        assert_eq!(s.next_try_ms, T + 40_000);
+        // Out of sight for BACK_AFTER_MS, then heard again: back, and the wait ends.
+        let back = T + 3_000 + 2 * BACK_AFTER_MS;
+        s.heard(back);
+        assert_eq!(s.next_try_ms, 0);
+        assert!(!s.again, "no attempt was running");
+        // Once per return: the beacons after it change nothing.
+        s.next_try_ms = back + 40_000;
+        s.heard(back + 3_000);
+        assert_eq!(s.next_try_ms, back + 40_000);
+        // Back while an attempt runs: its failure is followed by another attempt at once.
+        s.connecting = true;
+        s.heard(back + 3_000 + BACK_AFTER_MS);
+        assert!(s.again && s.next_try_ms == 0);
+    }
+
+    #[test]
+    fn an_interrupted_transfer_waits_only_for_the_backoff() {
+        const T: u64 = 1_000_000;
+        let mut s = slot();
+        // A session ended at T with a transfer cut off (session::established sets `want`).
+        s.last_session_end_ms = T;
+        s.want = true;
+        assert!(s.should_connect(T), "no re-offer wait");
+        // An attempt failed: the backoff still applies.
+        s.next_try_ms = T + 5_000;
+        assert!(!s.should_connect(T + 4_999));
+        assert!(s.should_connect(T + 5_000));
+        // Without `want`, and nothing for the device: no attempt.
+        s.want = false;
+        assert!(!s.should_connect(T + REOFFER_AFTER_MS));
+        // No path known: no attempt.
+        s.want = true;
+        s.addrs.clear();
+        assert!(!s.should_connect(T + REOFFER_AFTER_MS));
     }
 }

@@ -84,10 +84,10 @@ fn seen(inner: &Arc<Inner>, peer: DeviceId, addr: SocketAddr, cert_fp: [u8; 48])
         let new_addr = s.learn(addr);
         if new_addr || s.cert_fp != Some(cert_fp) {
             // New information: failed attempts at the old addresses say nothing about this one.
-            s.next_try_ms = 0;
+            s.try_now();
         }
         s.cert_fp = Some(cert_fp);
-        s.last_seen_ms = now;
+        s.heard(now);
         let became = !s.was_online;
         s.was_online = true;
         (became, s.should_connect(now))
