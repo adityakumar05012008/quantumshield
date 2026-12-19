@@ -11,6 +11,7 @@ mod coord;
 pub mod fuzzing;
 mod history;
 mod pairing;
+mod paths;
 mod pending;
 mod presence;
 mod process;
@@ -19,7 +20,7 @@ mod service;
 mod session;
 
 pub use addr::{local_addrs, parse_address};
-pub use coord::{store_node, stored_node};
+pub use coord::{store_node, store_path_policy, stored_node, stored_path_policy};
 pub use process::disable_core_dumps;
 pub use qs_net::invite::InviteAddress;
 pub use service::Core;
@@ -57,6 +58,23 @@ pub struct Config {
     /// Free space to leave on the disk a transfer is saved to. Accepting needs the rest of the
     /// transfer plus this much; a transfer still running stops when less than half is left.
     pub keep_free_bytes: u64,
+    /// Makes the socket for QUIC instead of binding `bind_ip` and `port`: for tests that put a
+    /// simulated NAT in front of a device.
+    #[doc(hidden)]
+    pub socket: Option<SocketFactory>,
+}
+
+/// Makes a socket for a device's QUIC endpoint ([`Config::socket`]).
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct SocketFactory(
+    pub std::sync::Arc<dyn Fn() -> std::io::Result<std::sync::Arc<dyn quinn::AsyncUdpSocket>> + Send + Sync>,
+);
+
+impl core::fmt::Debug for SocketFactory {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("SocketFactory")
+    }
 }
 
 impl Config {
@@ -74,6 +92,7 @@ impl Config {
             low_memory_kdf: false,
             admission: qs_net::admission::Limits::default(),
             keep_free_bytes: 256 << 20,
+            socket: None,
         }
     }
 }
@@ -147,9 +166,12 @@ pub struct PeerInfo {
     pub path: Option<PathKind>,
     /// The session's round-trip time in milliseconds (one decimal), while one is up.
     pub rtt_ms: Option<f64>,
+    /// Why no session can be made although the device is online, when the path policy is the
+    /// reason: transfers to it wait (QS-DOC-05 §11.5).
+    pub blocked: Option<String>,
 }
 
-/// How a session reaches the other device (QS-DOC-05 §3.7).
+/// How a session reaches the other device (QS-DOC-05 §3.7, §11.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PathKind {
@@ -157,6 +179,23 @@ pub enum PathKind {
     DirectIpv6,
     /// Straight to the device over IPv4.
     DirectIpv4,
+    /// Through the coordination node's relay, which carries the session's QUIC packets and
+    /// cannot read them.
+    Relayed,
+}
+
+/// Which paths sessions may take (QS-DOC-05 §11.5). File data travels only inside a QSH
+/// session on every path; the policy decides which paths a session may use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathPolicy {
+    /// Direct paths first; the coordination node's relay when none works, shown as such. The
+    /// default (ADR-0004, N4).
+    #[default]
+    RelayAllowed,
+    /// Direct paths only ("strict mode"). When none works, sessions are not made: transfers
+    /// wait, and the device shows why. Nothing is sent through the relay.
+    DirectOnly,
 }
 
 /// Where a transfer stands.
@@ -337,4 +376,16 @@ pub struct NodeInfo {
     pub observed: Option<String>,
     /// Why the node cannot be reached, if it cannot.
     pub problem: Option<String>,
+    /// What this device's NAT does, from the node's two ports (QS-DOC-05 §11.1): `"unknown"`,
+    /// `"none"`, `"independent"` (other devices can usually reach it) or `"dependent"` (they
+    /// usually cannot: sessions go through the relay).
+    pub nat: &'static str,
+    /// Whether the node relays for this device now: connected, the node offers it, and the path
+    /// policy allows it.
+    pub relay: bool,
+    /// The path policy: whether sessions may go through the relay.
+    pub relay_allowed: bool,
+    /// Set when a paired device saw this one at another public address than the node reports
+    /// (QS-VR-025).
+    pub check: Option<String>,
 }

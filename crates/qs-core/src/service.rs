@@ -22,8 +22,8 @@ use zeroize::Zeroizing;
 
 use crate::addr::local_addrs;
 use crate::{
-    Config, CoreError, CoreEvent, InviteInfo, LogEntry, ManualPairingInfo, MeInfo, NodeInfo, PathKind, PeerInfo,
-    ReceivedFile, SecurityLogInfo, TransferInfo, TransferState,
+    Config, CoreError, CoreEvent, InviteInfo, LogEntry, ManualPairingInfo, MeInfo, NodeInfo, PathKind, PathPolicy,
+    PeerInfo, ReceivedFile, SecurityLogInfo, TransferInfo, TransferState,
 };
 use qs_net::invite::{InviteAddress, hex_decode};
 
@@ -85,6 +85,14 @@ pub(crate) struct PeerSlot {
     /// Failed connection attempts in a row, and when background attempts may try again.
     pub failures: u32,
     pub next_try_ms: u64,
+    /// Where a direct session with the device last worked.
+    pub proven: Option<SocketAddr>,
+    /// Which of `addrs` it announced as the address its node sees.
+    pub reflexive: Vec<SocketAddr>,
+    /// What its NAT does, as it announced (QS-DOC-05 §11.1).
+    pub nat: qs_net::signal::NatMapping,
+    /// Its relay slot on the coordination node, as it announced.
+    pub relay_slot: Option<qs_net::node::Slot>,
 }
 
 /// Puts `addr` first in `addrs`, keeping at most [`MAX_KNOWN_ADDRS`]. IPv4-mapped addresses
@@ -121,7 +129,16 @@ impl PeerSlot {
             want: false,
             failures: 0,
             next_try_ms: 0,
+            proven: None,
+            reflexive: Vec::new(),
+            nat: qs_net::signal::NatMapping::Unknown,
+            relay_slot: None,
         }
+    }
+
+    /// Whether any path to the device is known: an address, or a relay slot.
+    pub(crate) fn has_path(&self) -> bool {
+        !self.addrs.is_empty() || self.relay_slot.is_some()
     }
 
     /// Remembers `addr` as the device's newest address. True if it was not known before.
@@ -131,7 +148,7 @@ impl PeerSlot {
 
     /// Whether a background task should start a connection now.
     pub(crate) fn should_connect(&self, now: u64) -> bool {
-        if self.session.is_some() || self.connecting || self.addrs.is_empty() || now < self.next_try_ms {
+        if self.session.is_some() || self.connecting || !self.has_path() || now < self.next_try_ms {
             return false;
         }
         if self.want {
@@ -197,6 +214,10 @@ pub(crate) struct Inner {
     pub node_replay: Mutex<HashMap<DeviceId, ReplayWindow>>,
     /// The coordination node: the setting and the connection (QS-DOC-05 §9).
     pub coord: Mutex<crate::coord::NodeState>,
+    /// This process's relay slot and the token that holds it (QS-DOC-05 §11.3): random, told
+    /// only to paired devices, in sealed envelopes.
+    pub relay_slot: qs_net::node::Slot,
+    pub relay_token: Zeroizing<[u8; 32]>,
     /// Bumped when the node setting changes, so the connection follows it.
     pub coord_changed: watch::Sender<u64>,
     pub shutdown: watch::Sender<bool>,
@@ -682,14 +703,20 @@ impl Core {
         // On the IPv6 wildcard address: one dual-stack socket, or IPv4 only where the system has
         // no IPv6 (QS-DOC-05 §2).
         let dual = cfg.bind_ip == IpAddr::V6(Ipv6Addr::UNSPECIFIED);
-        let node = match cfg.port {
-            None if dual => Node::bind_default(),
-            Some(p) if dual => Node::bind_any(p),
-            None => Node::bind(SocketAddr::new(cfg.bind_ip, qs_net::quic::DEFAULT_PORT))
+        let node = match (&cfg.socket, cfg.port) {
+            (Some(make), _) => {
+                (make.0)().map_err(|e| qs_net::NetError::Io(e.to_string())).and_then(Node::with_abstract_socket)
+            }
+            (None, None) if dual => Node::bind_default(),
+            (None, Some(p)) if dual => Node::bind_any(p),
+            (None, None) => Node::bind(SocketAddr::new(cfg.bind_ip, qs_net::quic::DEFAULT_PORT))
                 .or_else(|_| Node::bind(SocketAddr::new(cfg.bind_ip, 0))),
-            Some(p) => Node::bind(SocketAddr::new(cfg.bind_ip, p)),
+            (None, Some(p)) => Node::bind(SocketAddr::new(cfg.bind_ip, p)),
         }
         .map_err(|e| CoreError::new(format!("Cannot open the network port: {e}")))?;
+        let relay_slot = qs_crypto::rand::array::<32>().map_err(|_| CoreError::new("The random generator failed."))?;
+        let relay_token =
+            qs_crypto::rand::secret_array::<32>().map_err(|_| CoreError::new("The random generator failed."))?;
         let identity = install.identity().clone();
         let me = *identity.doc().device_id();
         let mut peers = HashMap::new();
@@ -763,10 +790,10 @@ impl Core {
             }
         }
         let removed = remove_stale_quarantine(&cfg.download_dir, &keep);
-        let (node_settings, node_problem) =
+        let (network, node_problem) =
             match install.load_network().map_err(|e| e.to_string()).and_then(|b| crate::coord::decode(&b)) {
                 Ok(s) => (s, None),
-                Err(e) => (None, Some(e)),
+                Err(e) => (crate::coord::Stored::default(), Some(e)),
             };
         let (seclog, opened, seclog_error) = match install.open_security_log() {
             Ok((l, o)) => (Some(l), o, None),
@@ -801,7 +828,13 @@ impl Core {
             replay: Mutex::new(HashMap::new()),
             session_replay: Mutex::new(HashMap::new()),
             node_replay: Mutex::new(HashMap::new()),
-            coord: Mutex::new(crate::coord::NodeState { settings: node_settings, ..Default::default() }),
+            coord: Mutex::new(crate::coord::NodeState {
+                settings: network.node,
+                policy: network.policy,
+                ..Default::default()
+            }),
+            relay_slot,
+            relay_token,
             coord_changed: watch::channel(0).0,
             shutdown,
             next_id: AtomicU64::new(1),
@@ -874,7 +907,14 @@ impl Core {
                 inner.handle_notices(peer, n);
             }
         }
+        if inner.cfg.socket.is_some() {
+            inner.log("warning", "Running on a test socket (a simulated network).");
+        }
+        if lock(&inner.coord).policy == PathPolicy::DirectOnly {
+            inner.log("info", "Strict mode: sessions use direct paths only, never the relay.");
+        }
         tokio::spawn(accept_loop(inner.clone()));
+        tokio::spawn(relay_accept_loop(inner.clone()));
         tokio::spawn(housekeeping(inner.clone()));
         if let Some(port) = inner.cfg.presence {
             tokio::spawn(crate::presence::run(inner.clone(), port));
@@ -924,6 +964,10 @@ impl Core {
     #[must_use]
     pub fn peers(&self) -> Vec<PeerInfo> {
         let now = qs_net::now_ms();
+        let (policy, relay_on, node_up) = {
+            let st = lock(&self.inner.coord);
+            (st.policy, st.relay_link.is_some(), st.state == crate::coord::LinkState::Connected)
+        };
         let install = lock(&self.inner.install);
         let peers = lock(&self.inner.peers);
         let mut v: Vec<PeerInfo> = install
@@ -939,12 +983,35 @@ impl Core {
                 let (path, rtt_ms, address) = match &slot.session {
                     Some(m) => {
                         let a = qs_net::quic::remote_address(&m.conn);
-                        let kind = if a.is_ipv6() { PathKind::DirectIpv6 } else { PathKind::DirectIpv4 };
+                        let kind = if qs_net::relay::is_relayed(a) {
+                            PathKind::Relayed
+                        } else if a.is_ipv6() {
+                            PathKind::DirectIpv6
+                        } else {
+                            PathKind::DirectIpv4
+                        };
                         let rtt = (m.conn.rtt().as_secs_f64() * 10_000.0).round() / 10.0;
-                        (Some(kind), Some(rtt), Some(a))
+                        // A relayed session's address is a virtual one: no address to show.
+                        (Some(kind), Some(rtt), (kind != PathKind::Relayed).then_some(a))
                     }
                     None => (None, None, slot.addrs.first().copied()),
                 };
+                // Online, attempts fail, and the policy or the node is why no relay is tried.
+                let blocked = (slot.session.is_none() && slot.failures > 0 && slot.online(now) && node_up)
+                    .then(|| match policy {
+                        PathPolicy::DirectOnly => Some(
+                            "No direct path to this device works, and strict mode does not allow the relay. Transfers \
+                             wait for a direct path."
+                                .to_owned(),
+                        ),
+                        PathPolicy::RelayAllowed if !relay_on => Some(
+                            "No direct path to this device works, and the coordination node does not relay. Transfers \
+                             wait for a direct path."
+                                .to_owned(),
+                        ),
+                        PathPolicy::RelayAllowed => None,
+                    })
+                    .flatten();
                 Some(PeerInfo {
                     device_id: hex(r.device_id()),
                     name: label.clone().unwrap_or_else(|| own_name.clone()),
@@ -959,6 +1026,7 @@ impl Core {
                     address: address.map(|a| a.to_string()),
                     path,
                     rtt_ms,
+                    blocked,
                 })
             })
             .collect();
@@ -1455,17 +1523,66 @@ impl Core {
     }
 
     fn save_node(&self, settings: Option<crate::coord::NodeSettings>) -> Result<NodeInfo, CoreError> {
-        let bytes = crate::coord::encode(settings.as_ref());
+        let policy = lock(&self.inner.coord).policy;
+        self.save_network(crate::coord::Stored { node: settings, policy })
+    }
+
+    fn save_network(&self, stored: crate::coord::Stored) -> Result<NodeInfo, CoreError> {
+        let bytes = crate::coord::encode(&stored);
         lock(&self.inner.install)
             .save_network(&bytes)
             .map_err(|e| CoreError::new(format!("Cannot save the setting: {e}")))?;
         let info = {
             let mut st = lock(&self.inner.coord);
-            st.settings = settings;
+            st.settings = stored.node;
+            st.policy = stored.policy;
             st.info()
         };
         self.inner.coord_changed.send_modify(|n| *n = n.wrapping_add(1));
         self.inner.emit(CoreEvent::NodeChanged(info.clone()));
+        Ok(info)
+    }
+
+    /// The path policy: whether sessions may go through the coordination node's relay
+    /// (QS-DOC-05 §11.5).
+    #[must_use]
+    pub fn path_policy(&self) -> PathPolicy {
+        lock(&self.inner.coord).policy
+    }
+
+    /// Sets the path policy. Saved. With [`PathPolicy::DirectOnly`], sessions that run through
+    /// the relay end at once, and transfers on them wait for a direct path.
+    ///
+    /// # Errors
+    /// The setting cannot be saved.
+    pub fn set_path_policy(&self, policy: PathPolicy) -> Result<NodeInfo, CoreError> {
+        let node = lock(&self.inner.coord).settings.clone();
+        let info = self.save_network(crate::coord::Stored { node, policy })?;
+        // Try again at once, with the paths now allowed.
+        for p in lock(&self.inner.peers).values_mut() {
+            p.next_try_ms = 0;
+        }
+        if policy == PathPolicy::DirectOnly {
+            let relayed: Vec<watch::Sender<bool>> = lock(&self.inner.peers)
+                .values()
+                .filter_map(|s| s.session.as_ref())
+                .filter(|m| qs_net::relay::is_relayed(m.conn.remote_address()))
+                .map(|m| m.stop.clone())
+                .collect();
+            for s in relayed {
+                let _ = s.send(true);
+            }
+        }
+        self.inner.log(
+            "info",
+            match policy {
+                PathPolicy::DirectOnly => "Strict mode on: direct paths only. Sessions through the relay were ended.",
+                PathPolicy::RelayAllowed => {
+                    "Strict mode off: sessions may go through the coordination node's relay when no direct path works."
+                }
+            },
+        );
+        self.inner.emit(CoreEvent::PeersChanged);
         Ok(info)
     }
 
@@ -1590,6 +1707,56 @@ async fn accept_loop(inner: Arc<Inner>) {
             }
             _ = stop.changed() => break,
         }
+    }
+}
+
+/// Connections through the coordination node's relay (QS-DOC-05 §11.3). Only paired devices
+/// learn this device's relay slot, in sealed envelopes, so F9 has nothing to add here; QSH
+/// decides as on any path. Only sessions come this way: pairing needs a direct path.
+async fn relay_accept_loop(inner: Arc<Inner>) {
+    let mut stop = inner.shutdown.subscribe();
+    loop {
+        tokio::select! {
+            inc = inner.node.accept_relayed() => {
+                let Some(inc) = inc else { break };
+                let from = inc.remote_address();
+                if lock(&inner.coord).policy == PathPolicy::DirectOnly {
+                    inc.refuse();
+                    crate::coord::close_channel(&inner, from);
+                    continue;
+                }
+                use qs_net::admission::Decision;
+                let (decision, permit) = inner.admission.decide(from.ip(), true, false, qs_net::now_ms());
+                match (decision, permit) {
+                    (Decision::Accept, Some(permit)) => {
+                        let i = inner.clone();
+                        tokio::spawn(async move {
+                            handle_relayed(i, inc).await;
+                            drop(permit);
+                        });
+                    }
+                    _ => {
+                        inc.refuse();
+                        crate::coord::close_channel(&inner, from);
+                    }
+                }
+            }
+            _ = stop.changed() => break,
+        }
+    }
+}
+
+async fn handle_relayed(inner: Arc<Inner>, inc: quinn::Incoming) {
+    let from = inc.remote_address();
+    let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(10), inc).await else {
+        crate::coord::close_channel(&inner, from);
+        return;
+    };
+    crate::coord::close_channel_when_closed(&inner, &conn);
+    match accept_streams(&conn).await {
+        Ok((Purpose::Session(env), streams)) => crate::session::accept(inner, conn, streams, env).await,
+        Ok(_) => conn.close(close_code::NOT_ACCEPTING.into(), b""),
+        Err(_) => conn.close(close_code::PROTOCOL.into(), b""),
     }
 }
 

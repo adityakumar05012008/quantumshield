@@ -153,6 +153,25 @@ function nodeHost(address: string): string {
   return address.replace(/^qsnode:\/\//i, "").split("/")[0] ?? address;
 }
 
+/** What the NAT check found, and what it means for direct connections. */
+function natText(info: NodeInfo): string {
+  const relay = info.relay
+    ? " If none works, sessions go through the node's relay."
+    : info.relay_allowed
+      ? ""
+      : " Strict mode is on, so the relay is not used.";
+  switch (info.nat) {
+    case "none":
+      return "That is this device's own address: no address translation in the way.";
+    case "independent":
+      return `This network keeps one public address and port for each connection's source, so direct connections usually work.${relay}`;
+    case "dependent":
+      return `This network changes the public port for each destination, so direct connections often fail.${relay}`;
+    default:
+      return "";
+  }
+}
+
 /** The coordination node, through which paired devices on different networks find each other. */
 function NodeSetting() {
   const [info, setInfo] = useState<NodeInfo | null>(null);
@@ -211,9 +230,11 @@ function NodeSetting() {
             <p className={info.state === "unreachable" && info.enabled ? "error" : undefined}>{status}</p>
             {info.observed && info.enabled && (
               <p className="hint">
-                The node sees this device at <span className="mono">{info.observed}</span>.
+                The node sees this device at <span className="mono">{info.observed}</span>.{" "}
+                {natText(info)}
               </p>
             )}
+            {info.check && info.enabled && <p className="error">{info.check}</p>}
             <div className="row">
               <button disabled={busy} onClick={() => void change(() => api.setNodeEnabled(!info.enabled))}>
                 {info.enabled ? "Turn off" : "Turn on"}
@@ -248,12 +269,26 @@ function NodeSetting() {
             </div>
           </>
         )}
+        {info && (
+          <label className="checkbox">
+            <input
+              type="checkbox"
+              checked={!info.relay_allowed}
+              disabled={busy}
+              onChange={(e) => void change(() => api.setRelayAllowed(!e.target.checked))}
+            />
+            <span>
+              Strict mode: direct connections only. When no direct path works, transfers wait instead of going through the
+              node&apos;s relay.
+            </span>
+          </label>
+        )}
         {error && <p className="error">{error}</p>}
         <p className="hint">
           The node passes sealed messages between your paired devices, so they learn where to connect. It cannot read or change
           them, and cannot pass as one of your devices; it does see their internet addresses and when they are online. Files go
-          straight between the devices. Some networks block direct connections; devices behind them cannot connect yet, even with
-          a node.
+          straight between the devices when the networks allow it. When they do not, the node can relay the devices&apos; encrypted
+          connection: it carries packets it cannot read, and sees how much is sent and when. The relay may be slower.
         </p>
       </div>
     </div>

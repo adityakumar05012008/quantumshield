@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use qs_core::{Config, Core, CoreEvent, PathKind, TransferInfo, TransferState};
+use qs_core::{Config, Core, CoreEvent, PathKind, PathPolicy, TransferInfo, TransferState};
 use qs_crypto::sig::SigAlg;
 use qs_identity::{Install, RevocationReason, Unlock, hex};
 use qs_proto::Suite;
@@ -34,9 +34,11 @@ usage: qs <command> --dir DIR [options]
                                                      (no NAME: back to the name it gave itself)
   revoke   PEER [--reason lost|compromised|removed]  revoke a paired device (permanent)
   node     [ADDRESS | --on | --off | --remove]       devices on other networks: use the
-                                                     coordination node at ADDRESS
+           [--relay on|off]                          coordination node at ADDRESS
                                                      (qsnode://HOST:PORT/FINGERPRINT), switch
-                                                     it on or off, or remove it; alone, show it
+                                                     it on or off, or remove it; alone, show it.
+                                                     --relay off: strict mode, direct paths
+                                                     only (no sessions through the node's relay)
 
   invite   [--yes]                                   show an invitation; pair with one device
   invite   --by-address [--yes]                      fallback without an invitation: wait 10
@@ -251,12 +253,21 @@ fn cmd_rename(args: &Args) -> Result<(), String> {
 }
 
 fn cmd_node(args: &Args) -> Result<(), String> {
+    let relay = match args.get("--relay") {
+        None => None,
+        Some("on") => Some(PathPolicy::RelayAllowed),
+        Some("off") => Some(PathPolicy::DirectOnly),
+        Some(other) => return Err(format!("--relay takes on or off, not {other}")),
+    };
     let mut install = args.unlock_files()?;
     let current = qs_core::stored_node(&mut install).map_err(|e| e.0)?;
     let (on, off, remove) = (args.flag("--on"), args.flag("--off"), args.flag("--remove"));
     let changes = usize::from(on) + usize::from(off) + usize::from(remove) + args.positional.len();
     if changes > 1 {
         return Err(format!("node takes one of ADDRESS, --on, --off or --remove\n\n{USAGE}"));
+    }
+    if let Some(policy) = relay {
+        qs_core::store_path_policy(&mut install, policy).map_err(|e| e.0)?;
     }
     let change = |install: &mut Install, address: Option<&str>, enabled: bool| {
         qs_core::store_node(install, address, enabled).map_err(|e| e.0)
@@ -273,7 +284,13 @@ fn cmd_node(args: &Args) -> Result<(), String> {
         Some((address, true)) => println!("coordination node: {address} (on)"),
         Some((address, false)) => println!("coordination node: {address} (off)"),
     }
-    if changes > 0 {
+    match qs_core::stored_path_policy(&mut install).map_err(|e| e.0)? {
+        PathPolicy::RelayAllowed => {
+            println!("relay: allowed when no direct path works (the node carries encrypted packets it cannot read)")
+        }
+        PathPolicy::DirectOnly => println!("relay: off (strict mode): direct paths only; transfers wait for one"),
+    }
+    if changes > 0 || relay.is_some() {
         println!("used from the next start of `qs send`, `qs receive` or `qs run`");
     }
     Ok(())
@@ -632,12 +649,18 @@ async fn run_command(core: &Core, w: &[&str]) -> Result<(), String> {
             }
             for p in peers {
                 let status = match (p.connected, p.path, p.rtt_ms) {
+                    (true, Some(PathKind::Relayed), Some(rtt)) => {
+                        format!("connected (through the node's relay, which cannot read it, {rtt:.1} ms)")
+                    }
                     (true, Some(path), Some(rtt)) => {
                         let ip = if path == PathKind::DirectIpv6 { "IPv6" } else { "IPv4" };
                         format!("connected (direct, {ip}, {rtt:.1} ms)")
                     }
                     (true, ..) => "connected".to_owned(),
-                    _ if p.online => "online".to_owned(),
+                    _ if p.online => match &p.blocked {
+                        Some(why) => format!("online; {why}"),
+                        None => "online".to_owned(),
+                    },
                     _ => "not seen".to_owned(),
                 };
                 println!(

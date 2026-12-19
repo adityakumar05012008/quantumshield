@@ -16,7 +16,7 @@ An outside review of the project's status rated four things:
 - distributed DDoS resistance: not verified;
 - internet relay protection: not implemented.
 
-This record covers the first three. The fourth is still true: there is no relay yet. Devices connect directly on a local network, so there is no internet-facing service to protect. A relay's protection will be designed with it.
+This record covers the first three. The fourth was still true when this record was written: there was no relay yet. Devices connected directly on a local network, so there was no internet-facing service to protect. (Later, stages N2 and N3 added the coordination node and its relay, with limits of their own, tested on loopback: QS-DOC-05 §9.7 and §11.4, and the network test record §7.)
 
 ## 2. Method
 

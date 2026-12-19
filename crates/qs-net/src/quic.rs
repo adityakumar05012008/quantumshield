@@ -16,10 +16,11 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use quinn::{Connection, Endpoint, RecvStream, SendStream, TransportConfig, VarInt};
+use quinn::{AsyncUdpSocket, Connection, Endpoint, RecvStream, Runtime, SendStream, TransportConfig, VarInt};
 use socket2::{Domain, Protocol, Socket, Type};
 
 use crate::NetError;
+use crate::relay::RelaySocket;
 use crate::tls::{self, CertFingerprint, LocalCert};
 
 /// Default UDP port for QUIC. Taken ports fall back to a random one.
@@ -132,10 +133,26 @@ fn transport() -> Arc<TransportConfig> {
     Arc::new(t)
 }
 
-/// A QUIC endpoint with this process's ephemeral certificate.
+/// A QUIC endpoint with this process's ephemeral certificate, and a second endpoint with the
+/// same certificate for paths through a coordination node's relay ([`crate::relay`]).
 pub struct Node {
     endpoint: Endpoint,
+    relay_endpoint: Endpoint,
+    relay: Arc<RelaySocket>,
     cert: LocalCert,
+}
+
+fn server_config(cert: &LocalCert) -> Result<quinn::ServerConfig, NetError> {
+    let tls = tls::server_config(cert)?;
+    let crypto = quinn::crypto::rustls::QuicServerConfig::try_from(tls).map_err(|e| NetError::Tls(e.to_string()))?;
+    let mut server = quinn::ServerConfig::with_crypto(Arc::new(crypto));
+    server.transport_config(transport());
+    // Bound what waiting connections can hold before admission decides on them. No 0-RTT
+    // data is accepted (TLS early data is off), so the buffers only hold Initial packets.
+    server.max_incoming(256);
+    server.incoming_buffer_size(64 * 1024);
+    server.incoming_buffer_size_total(4 << 20);
+    Ok(server)
 }
 
 impl Node {
@@ -150,21 +167,34 @@ impl Node {
     }
 
     fn with_socket(socket: std::net::UdpSocket) -> Result<Self, NetError> {
+        Self::with_abstract_socket(quinn::TokioRuntime.wrap_udp_socket(socket).map_err(NetError::io)?)
+    }
+
+    /// An endpoint on `socket` instead of a UDP socket of its own: for tests that put a
+    /// simulated NAT in front of a device. Must be called inside a Tokio runtime.
+    ///
+    /// # Errors
+    /// [`NetError`] if the certificate or endpoint cannot be set up.
+    #[doc(hidden)]
+    pub fn with_abstract_socket(socket: Arc<dyn AsyncUdpSocket>) -> Result<Self, NetError> {
         let cert = LocalCert::generate()?;
-        let tls = tls::server_config(&cert)?;
-        let crypto =
-            quinn::crypto::rustls::QuicServerConfig::try_from(tls).map_err(|e| NetError::Tls(e.to_string()))?;
-        let mut server = quinn::ServerConfig::with_crypto(Arc::new(crypto));
-        server.transport_config(transport());
-        // Bound what waiting connections can hold before admission decides on them. No 0-RTT
-        // data is accepted (TLS early data is off), so the buffers only hold Initial packets.
-        server.max_incoming(256);
-        server.incoming_buffer_size(64 * 1024);
-        server.incoming_buffer_size_total(4 << 20);
-        let endpoint =
-            Endpoint::new(quinn::EndpointConfig::default(), Some(server), socket, Arc::new(quinn::TokioRuntime))
-                .map_err(NetError::io)?;
-        Ok(Self { endpoint, cert })
+        let runtime = Arc::new(quinn::TokioRuntime);
+        let endpoint = Endpoint::new_with_abstract_socket(
+            quinn::EndpointConfig::default(),
+            Some(server_config(&cert)?),
+            socket,
+            runtime.clone(),
+        )
+        .map_err(NetError::io)?;
+        let relay = RelaySocket::new();
+        let relay_endpoint = Endpoint::new_with_abstract_socket(
+            quinn::EndpointConfig::default(),
+            Some(server_config(&cert)?),
+            relay.clone(),
+            runtime,
+        )
+        .map_err(NetError::io)?;
+        Ok(Self { endpoint, relay_endpoint, relay, cert })
     }
 
     /// Binds `port` on all interfaces: one dual-stack IPv6 socket where the system allows it,
@@ -222,7 +252,8 @@ impl Node {
         self.cert.fingerprint()
     }
 
-    /// Connects to `addr`, pinning the certificate fingerprint when known.
+    /// Connects to `addr`, pinning the certificate fingerprint when known. A virtual address
+    /// ([`crate::relay::virtual_addr`]) is reached through the relay endpoint.
     ///
     /// # Errors
     /// [`NetError`] if the connection fails (including a pin mismatch).
@@ -232,8 +263,21 @@ impl Node {
             quinn::crypto::rustls::QuicClientConfig::try_from(tls).map_err(|e| NetError::Tls(e.to_string()))?;
         let mut cfg = quinn::ClientConfig::new(Arc::new(crypto));
         cfg.transport_config(transport());
-        let connecting = self.endpoint.connect_with(cfg, addr, tls::SERVER_NAME).map_err(NetError::io)?;
+        let endpoint = if crate::relay::is_relayed(addr) { &self.relay_endpoint } else { &self.endpoint };
+        let connecting = endpoint.connect_with(cfg, addr, tls::SERVER_NAME).map_err(NetError::io)?;
         connecting.await.map_err(NetError::io)
+    }
+
+    /// The socket under the relay endpoint, which the connection to the coordination node
+    /// feeds ([`crate::relay`]).
+    #[must_use]
+    pub fn relay(&self) -> &Arc<RelaySocket> {
+        &self.relay
+    }
+
+    /// The next connection that came through the relay, or `None` once the endpoint is closed.
+    pub async fn accept_relayed(&self) -> Option<quinn::Incoming> {
+        self.relay_endpoint.accept().await
     }
 
     /// Connects to a coordination node at `addr` ([`crate::node`]), which must present the
@@ -258,9 +302,10 @@ impl Node {
         self.endpoint.accept().await
     }
 
-    /// Closes every connection and the endpoint.
+    /// Closes every connection and both endpoints.
     pub fn close(&self) {
         self.endpoint.close(VarInt::from_u32(close_code::NOT_ACCEPTING), b"shutting down");
+        self.relay_endpoint.close(VarInt::from_u32(close_code::NOT_ACCEPTING), b"shutting down");
     }
 }
 

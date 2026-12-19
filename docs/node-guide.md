@@ -4,19 +4,21 @@
 |---|---|
 | Document | Operator guide for `qs-node` |
 | Date | 2026-12-18 |
-| Applies to | Version 0.1 (development). Protocol: QS-DOC-05 §9 |
+| Applies to | Version 0.1 (development). Protocol: QS-DOC-05 §9 and §11 (node protocol version 2) |
 
 A coordination node lets paired QuantumShield devices on different networks find each other. It passes sealed messages between them and tells each device the address it sees it at. Files never go through it, and it holds no device keys: it cannot read the messages, change them, or pass as one of the devices.
 
 It does see the addresses of the devices that use it, when they are online, and how often they exchange messages. Run it, or let it be run, only by someone the users trust with that.
 
-> **Status.** Tested on one computer over loopback, including against a dishonest node. It has not yet been run on a public server or between real networks. Some networks still stop devices connecting even with a node (QS-DOC-05 §10). Not audited.
+When two devices cannot reach each other directly, the node can also **relay** their connection: it copies their encrypted QUIC packets, which it cannot read (QS-DOC-05 §11.3). It then also sees how much they send and when. Anyone who knows the node's address can use its relay, within limits; run it with `--no-relay` if you share the address beyond your own devices (ADR-0005, R4, not yet decided by the owner).
+
+> **Status.** Tested on one computer over loopback, including against a dishonest node and devices behind simulated NATs. It has not yet been run on a public server or between real networks. Networks that block UDP still stop devices connecting (QS-DOC-05 §10). Not audited. Devices of this version need a node of this version; the node still serves older devices (without the relay).
 
 ## 1. What you need
 
-* A computer that stays on and that devices can reach from the internet on **UDP port 47810**:
+* A computer that stays on and that devices can reach from the internet on **UDP ports 47810 and 47811** (47811 is the probe port that tells devices how their NAT behaves):
   - a small rented server with a public IP address; or
-  - a computer at home, with the router forwarding UDP 47810 to it. Your home connection needs a public IPv4 address (not carrier-grade NAT) or IPv6.
+  - a computer at home, with the router forwarding UDP 47810 and 47811 to it. Your home connection needs a public IPv4 address (not carrier-grade NAT) or IPv6.
 * Optionally a DNS name for it. An IP address works too, but if it changes, every device has to enter the new node address.
 * About 300 MB of memory to unlock the key (64 MB with `--low-memory`), and very little afterwards.
 
@@ -60,9 +62,10 @@ Give this address to the people who will use the node. On each of their devices:
 QS_NODE_PASSPHRASE='…' qs-node run --key /var/lib/qs-node/node.key --host node.example.org
 ```
 
-* It listens on `[::]:47810` (IPv6 and IPv4); `--listen ADDR` changes that.
-* Open UDP 47810 in the firewall, and forward it on the router if the node is at home.
-* It prints a line of counts every 10 minutes (connections, mailboxes, messages passed or dropped). It logs no addresses, mailboxes or messages.
+* It listens on `[::]:47810` (IPv6 and IPv4); `--listen ADDR` changes that. The probe port is the next port up (47811); `--probe-port N` changes it, and `--probe-port 0` turns it off (devices then cannot check their NAT).
+* The relay is on; `--no-relay` turns it off.
+* Open UDP 47810 and 47811 in the firewall, and forward them on the router if the node is at home.
+* It prints a line of counts every 10 minutes (connections, mailboxes, messages passed or dropped, probes, relay slots, channels and bytes). It logs no addresses, mailboxes, slots or messages.
 * Ctrl-C or SIGTERM stops it. Devices reconnect by themselves when it is back.
 
 ### As a service (Linux, systemd)
@@ -93,11 +96,11 @@ WantedBy=multi-user.target
 
 ## 6. Limits
 
-The node limits connections per address, mailboxes, waiting messages and message rates (defaults in QS-DOC-05 §9.7), so one device or address cannot use it up. They cannot be changed from the command line yet. A flood from many addresses can still stop the node; devices on the same network keep working without it.
+The node limits connections per address, mailboxes, waiting messages and message rates (defaults in QS-DOC-05 §9.7), and relay slots, channels and relayed bytes per connection and in all (32 MiB/s in all by default, QS-DOC-05 §11.4), so one device or address cannot use it up. They cannot be changed from the command line yet. A flood from many addresses can still stop the node; devices on the same network keep working without it.
 
 ## 7. If something goes wrong
 
 * **Devices say "Cannot reach the node".** Check that the node runs, that UDP 47810 is open and forwarded, and that the address they entered matches `qs-node show`. A node with a different key is refused on purpose.
-* **Devices show as online but do not connect.** The node did its part; a network between them blocks direct connections (QS-DOC-05 §10). There is no relay yet.
+* **Devices show as online but do not connect.** A network between them blocks direct connections. With the relay on, they connect through it (the device list says "Through the node's relay"). Without it, or in strict mode on a device, they wait; the device list says why. Networks that block UDP block the node too (QS-DOC-05 §10).
 * **The key file or passphrase is lost.** Create a new key (`init` with another file name) and give everyone the new address.
 * **The key file and passphrase leaked.** Someone could run a node with your address. It could do what any dishonest node can (QS-DOC-05 §9.6): see addresses and timing, and drop messages, but not read or forge them or connect a device to the wrong device. Create a new key and give everyone the new address.

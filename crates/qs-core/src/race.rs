@@ -4,7 +4,6 @@
 //! [`close_code::SUPERSEDED`], which the other device does not treat as a problem.
 
 use std::future::Future;
-use std::net::SocketAddr;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -17,27 +16,29 @@ use crate::service::lock;
 /// The delay before the next attempt starts (RFC 8305 §5 recommends 250 ms).
 pub(crate) const ATTEMPT_DELAY: Duration = Duration::from_millis(250);
 
-/// Runs `attempt` for each address in order, starting the next one after `delay` or as soon as
-/// one fails, until one succeeds. Returns its result once `on_win` has seen it and the other
-/// attempts are stopped, or every address's error. An error for which `stop` is true ends the
-/// race at once: the other addresses would fail the same way.
-pub(crate) async fn first<T, E, F, Fut>(
-    addrs: Vec<SocketAddr>,
+/// Runs `attempt` for each path (an address, or a [`crate::paths::Pair`]) in order, starting
+/// the next one after `delay` or as soon as one fails, until one succeeds. Returns its result
+/// once `on_win` has seen it and the other attempts are stopped, or every path's error. An
+/// error for which `stop` is true ends the race at once: the other paths would fail the same
+/// way.
+pub(crate) async fn first<A, T, E, F, Fut>(
+    paths: Vec<A>,
     delay: Duration,
     mut attempt: F,
     stop: impl Fn(&E) -> bool,
     on_win: impl FnOnce(&T),
-) -> Result<T, Vec<(SocketAddr, E)>>
+) -> Result<T, Vec<(A, E)>>
 where
-    F: FnMut(SocketAddr) -> Fut,
+    A: Copy + Send + 'static,
+    F: FnMut(A) -> Fut,
     Fut: Future<Output = Result<T, E>> + Send + 'static,
     T: Send + 'static,
     E: Send + 'static,
 {
-    let mut queue = addrs.into_iter().peekable();
+    let mut queue = paths.into_iter().peekable();
     let mut running = JoinSet::new();
     let mut errors = Vec::new();
-    let mut start = |running: &mut JoinSet<_>, a: SocketAddr| {
+    let mut start = |running: &mut JoinSet<_>, a: A| {
         let fut = attempt(a);
         running.spawn(async move { (a, fut.await) });
     };
@@ -119,6 +120,7 @@ impl Race {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::SocketAddr;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 

@@ -37,9 +37,11 @@ export interface PeerInfo {
   /** Where the session runs while one is up, otherwise the newest address known. */
   address: string | null;
   /** How the session reaches the device, while one is up. */
-  path: "direct_ipv6" | "direct_ipv4" | null;
+  path: "direct_ipv6" | "direct_ipv4" | "relayed" | null;
   /** The session's round-trip time in milliseconds, while one is up. */
   rtt_ms: number | null;
+  /** Why no session can start while the device is online, if the policy or the node is the reason. */
+  blocked: string | null;
 }
 
 export type TransferState =
@@ -121,6 +123,14 @@ export interface NodeInfo {
   /** This device's address as the node sees it, while connected. */
   observed: string | null;
   problem: string | null;
+  /** How this device's network maps its address: checked from two of the node's ports. */
+  nat: "unknown" | "none" | "independent" | "dependent";
+  /** Whether the node's relay is ready for this device's sessions. */
+  relay: boolean;
+  /** The path policy: false in strict mode (direct paths only). */
+  relay_allowed: boolean;
+  /** Set when a paired device sees this one at another address than the node reports. */
+  check: string | null;
 }
 
 export type CoreEvent =
@@ -183,6 +193,8 @@ export const api = {
   nodeInfo: () => invoke<NodeInfo>("node_info"),
   setNode: (address: string | null) => invoke<NodeInfo>("set_node", { address }),
   setNodeEnabled: (enabled: boolean) => invoke<NodeInfo>("set_node_enabled", { enabled }),
+  /** False: strict mode, direct paths only. */
+  setRelayAllowed: (allowed: boolean) => invoke<NodeInfo>("set_relay_allowed", { allowed }),
 };
 
 export function onCoreEvent(handler: (e: CoreEvent) => void): Promise<UnlistenFn> {

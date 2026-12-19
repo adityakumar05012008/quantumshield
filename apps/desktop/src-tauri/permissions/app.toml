@@ -31,5 +31,9 @@ permissions = [
   "allow-set-peer-address",
   "allow-rename-peer",
   "allow-connect",
+  "allow-node-info",
+  "allow-set-node",
+  "allow-set-node-enabled",
+  "allow-set-relay-allowed",
   "allow-pick-files",
 ]

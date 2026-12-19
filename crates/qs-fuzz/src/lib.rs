@@ -543,7 +543,7 @@ fn path_stays_inside(rel: &str) {
 // ----------------------------------------------------------------------------------------------
 
 /// Number of inputs [`network`] selects among.
-pub const NETWORK_SELECTOR_COUNT: u8 = 6;
+pub const NETWORK_SELECTOR_COUNT: u8 = 7;
 
 /// The pairwise key [`network`] opens envelopes with; the seeds are sealed under it.
 #[allow(clippy::panic)] // fuzz setup cannot continue without it
@@ -558,7 +558,7 @@ pub fn network_key() -> &'static qs_net::signal::DirKey {
 /// `data[0] % NETWORK_SELECTOR_COUNT` picks what the rest is: a signaling plaintext, a signaling
 /// envelope (presence beacon or connection preamble) opened under [`network_key`], an
 /// invitation's `server_url`, a coordination node frame from a device or from a node
-/// (`type ‖ body`), or a node address.
+/// (`type ‖ body`), a node address, or a relay stream frame (`type ‖ body`).
 #[allow(clippy::panic)] // a failed oracle is a finding
 pub fn network(data: &[u8]) {
     use qs_net::invite::{InviteAddress, is_listen_address};
@@ -599,11 +599,24 @@ pub fn network(data: &[u8]) {
                 assert_eq!(again.ok(), Some(frame), "node frame decode is not canonical");
             }
         }
-        _ => {
+        5 => {
             use qs_net::node::NodeAddress;
             let s = String::from_utf8_lossy(input);
             if let Some(a) = NodeAddress::parse(&s) {
                 assert_eq!(NodeAddress::parse(&a.to_string()), Some(a), "node address does not round-trip");
+            }
+        }
+        _ => {
+            use qs_net::node::{MAX_RELAY_PACKET, RelayFrame};
+            let Some((&ty, body)) = input.split_first() else { return };
+            let Ok(len) = u16::try_from(body.len()) else { return };
+            if let Ok(f) = RelayFrame::decode(ty, body) {
+                if let RelayFrame::Data { packet, .. } = &f {
+                    assert!((1..=MAX_RELAY_PACKET).contains(&packet.len()), "relayed packet size not enforced");
+                }
+                // Oracle: a frame that decodes encodes to exactly the same bytes.
+                let frame = [&[ty][..], &len.to_be_bytes(), body].concat();
+                assert_eq!(f.encode().ok(), Some(frame), "relay frame decode is not canonical");
             }
         }
     }
@@ -614,7 +627,7 @@ pub fn network(data: &[u8]) {
 // ----------------------------------------------------------------------------------------------
 
 /// Number of inputs [`storage`] selects among.
-pub const STORAGE_SELECTOR_COUNT: u8 = 5;
+pub const STORAGE_SELECTOR_COUNT: u8 = 6;
 
 /// What every genuine security log made for fuzzing holds: entry `n` (from 1) is
 /// `LOG_MESSAGES[n - 1]`, recorded at `n * 1000` ms
@@ -632,8 +645,8 @@ pub const TABLE_CONTENTS: [(usize, u64, &[u8]); 4] =
     [(0, 1, b"trust store"), (1, 7, b"history"), (2, 2, b""), (3, 40, b"head: seq and tag")];
 
 /// `data[0] % STORAGE_SELECTOR_COUNT` picks what the rest is: a security log file, a sealed
-/// table file, `pending.db`'s plaintext, `history.db`'s plaintext, or one device's saved
-/// transfer state. Files on disk can be changed by anything running as the user; these checks
+/// table file, `pending.db`'s plaintext, `history.db`'s plaintext, one device's saved transfer
+/// state, or `network.db`'s plaintext (the node and the path policy). Files on disk can be changed by anything running as the user; these checks
 /// say such changes are detected or refused, never misread.
 pub fn storage(data: &[u8]) {
     let Some((&sel, input)) = data.split_first() else { return };
@@ -679,6 +692,16 @@ pub fn storage(data: &[u8]) {
         4 => {
             let _ = qs_transfer::fuzzing::saved_engine_state(input);
         }
-        _ => {}
+        _ => {
+            // Oracle: what decodes re-encodes to a fixed point (version 1 files become version 2,
+            // and a node address is written the one way it is printed).
+            if let Some(again) = qs_core::fuzzing::network_settings(input) {
+                assert_eq!(
+                    qs_core::fuzzing::network_settings(&again).as_ref(),
+                    Some(&again),
+                    "network.db plaintext does not settle"
+                );
+            }
+        }
     }
 }

@@ -52,6 +52,7 @@ const peers: PeerInfo[] = [
     address: "[fe80::8a1:4cff:fe3b:92d7%4]:47801",
     path: "direct_ipv6",
     rtt_ms: 3.2,
+    blocked: null,
   },
   {
     device_id: "a1c4e9f0b7d2235e4a6f8c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f",
@@ -67,6 +68,7 @@ const peers: PeerInfo[] = [
     address: null,
     path: null,
     rtt_ms: null,
+    blocked: null,
   },
 ];
 const base = {
@@ -160,12 +162,20 @@ const log: LogEntry[] = [
 
 let autoLock = 30;
 let node: { address: string | null; enabled: boolean } = { address: null, enabled: false };
-const nodeInfo = () => ({
-  ...node,
-  state: !node.address || !node.enabled ? "off" : "connected",
-  observed: node.address && node.enabled ? "203.0.113.24:47801" : null,
-  problem: null,
-});
+let relayAllowed = true;
+const nodeInfo = () => {
+  const up = !!node.address && node.enabled;
+  return {
+    ...node,
+    state: up ? "connected" : "off",
+    observed: up ? "203.0.113.24:47801" : null,
+    problem: null,
+    nat: up ? "dependent" : "unknown",
+    relay: up && relayAllowed,
+    relay_allowed: relayAllowed,
+    check: null,
+  };
+};
 
 mockWindows("main");
 mockIPC(
@@ -267,6 +277,10 @@ mockIPC(
         node = { ...node, enabled: !!a.enabled };
         setTimeout(() => void emit("qs://event", { type: "node_changed", ...nodeInfo() }), 0);
         return nodeInfo();
+      case "set_relay_allowed":
+        relayAllowed = !!a.allowed;
+        setTimeout(() => void emit("qs://event", { type: "node_changed", ...nodeInfo() }), 0);
+        return nodeInfo();
       case "plugin:dialog|open":
         return ["/Users/me/Documents/report.pdf"];
       default:
@@ -280,15 +294,15 @@ mockIPC(
 // qsMock.complete(), qsMock.emit({...}).
 (window as unknown as { qsMock: object }).qsMock = {
   emit: (payload: unknown) => emit("qs://event", payload),
-  /** Device `i` connects (or, with `on = false`, disconnects). */
-  connect: (i = 1, on = true) => {
+  /** Device `i` connects (or, with `on = false`, disconnects); through the relay with `relayed`. */
+  connect: (i = 1, on = true, relayed = false) => {
     const p = peers[i];
     if (p) {
       p.connected = on;
       p.online = p.online || on;
-      p.path = on ? "direct_ipv4" : null;
+      p.path = on ? (relayed ? "relayed" : "direct_ipv4") : null;
       p.rtt_ms = on ? 24.6 : null;
-      p.address = on ? "192.168.1.31:47801" : p.address;
+      p.address = on ? (relayed ? null : "192.168.1.31:47801") : p.address;
     }
     return emit("qs://event", { type: "peers_changed" });
   },

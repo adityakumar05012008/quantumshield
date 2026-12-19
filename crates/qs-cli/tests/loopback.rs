@@ -325,7 +325,17 @@ fn node_setting() {
     assert!(run_ok(&d.0, PASS_A, &["node", "--off"]).contains("(off)"));
     assert!(run_ok(&d.0, PASS_A, &["node"]).contains(&format!("{address} (off)")));
     assert!(run_ok(&d.0, PASS_A, &["node", "--on"]).contains("(on)"));
-    for bad in [&["node", "qsnode://node.example.org:47810/abc"][..], &["node", "--on", "--off"]] {
+    // Strict mode: kept with the node setting, and through changes to it.
+    assert!(run_ok(&d.0, PASS_A, &["node"]).contains("relay: allowed"));
+    assert!(run_ok(&d.0, PASS_A, &["node", "--relay", "off"]).contains("strict mode"));
+    let out = run_ok(&d.0, PASS_A, &["node", "--off"]);
+    assert!(out.contains("(off)") && out.contains("strict mode"), "{out}");
+    assert!(run_ok(&d.0, PASS_A, &["node", "--on", "--relay", "on"]).contains("relay: allowed"));
+    for bad in [
+        &["node", "qsnode://node.example.org:47810/abc"][..],
+        &["node", "--on", "--off"],
+        &["node", "--relay", "maybe"],
+    ] {
         let out = qs(&d.0, PASS_A, bad).limited();
         assert!(!out.status.success(), "{bad:?}");
     }

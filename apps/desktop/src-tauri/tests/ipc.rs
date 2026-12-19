@@ -73,6 +73,19 @@ fn commands_work_through_the_capability_and_refuse_other_windows() {
     let seclog = call(&main, "security_log", json!({})).unwrap();
     assert_eq!((seclog["available"].as_bool(), seclog["problem"].is_null()), (Some(true), true));
     assert!(seclog["recorded"].as_u64().unwrap() >= 1, "creating the invitation was recorded: {seclog}");
+    // The coordination node and strict mode. Port 9 on loopback: nothing answers, nothing leaves.
+    let node = call(&main, "node_info", json!({})).unwrap();
+    assert_eq!((node["address"].is_null(), node["state"].as_str()), (true, Some("off")));
+    assert_eq!(node["relay_allowed"], true);
+    assert!(call(&main, "set_node", json!({ "address": "qsnode://node.example:47810/abc" })).is_err());
+    assert!(call(&main, "set_node_enabled", json!({ "enabled": true })).is_err(), "no node to switch on");
+    let address = format!("qsnode://127.0.0.1:9/{}", "ab".repeat(48));
+    let node = call(&main, "set_node", json!({ "address": address })).unwrap();
+    assert_eq!((node["address"].as_str(), node["enabled"].as_bool()), (Some(address.as_str()), Some(true)));
+    assert_eq!(call(&main, "set_node_enabled", json!({ "enabled": false })).unwrap()["enabled"], false);
+    assert_eq!(call(&main, "set_relay_allowed", json!({ "allowed": false })).unwrap()["relay_allowed"], false);
+    assert_eq!(call(&main, "set_relay_allowed", json!({ "allowed": true })).unwrap()["relay_allowed"], true);
+    assert!(call(&main, "set_node", json!({ "address": null })).unwrap()["address"].is_null());
     // camelCase arguments reach the handlers; unknown IDs are errors, not panics.
     assert!(call(&main, "decide_pairing", json!({ "pairingId": 12345, "approve": true })).is_err());
     assert!(call(&main, "set_peer_address", json!({ "peer": "abcd", "address": "nonsense" })).is_err());

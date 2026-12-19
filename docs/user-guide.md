@@ -6,7 +6,7 @@
 | Date | 2026-12-18 |
 | Applies to | Version 0.1 (development): the desktop app, the Android and iOS apps (in development) and the `qs` command-line client |
 
-> **Before you rely on it.** QuantumShield 0.1 has not been audited, and its builds are not code-signed. Read [Known limitations](known-limitations.md) first. Most importantly, devices on different networks need a coordination node (section 6.1) or a VPN, and even then some networks stop them connecting: there is no relay yet.
+> **Before you rely on it.** QuantumShield 0.1 has not been audited, and its builds are not code-signed. Read [Known limitations](known-limitations.md) first. Most importantly, devices on different networks need a coordination node (section 6.1) or a VPN. The node's relay has been tested only in simulation, and networks that block UDP still stop devices connecting.
 
 ## 1. Install
 
@@ -204,7 +204,10 @@ A coordination node is a small server that passes sealed messages between your p
 What to know:
 
 * **The node cannot read your files or messages, or pass as one of your devices.** It does see your devices' internet addresses, when they are online, and roughly how often they talk. Use a node run by someone you trust with that.
-* **Some networks still stop devices connecting**, even through a node: those that block unsolicited traffic or give each connection a different port (common on mobile networks and in offices). Then the device shows as online but does not connect. There is no relay for that case yet.
+* **When no direct path works**, for example when both networks give each connection a different port (common on mobile networks), the devices connect **through the node's relay**. The device list then says "Through the node's relay (still end-to-end encrypted)". The node copies the encrypted packets and cannot read them; it does see how much is sent and when. A relayed connection may be slower.
+* **Strict mode** (This device → Devices on other networks → "Strict mode: direct connections only"; CLI: `qs node --relay off`) keeps every session off the relay. Devices that cannot reach each other directly then do not connect: transfers wait, and the device list says why.
+* **Networks that block UDP** stop devices connecting even through a node: the node uses UDP only.
+* **The node and the devices must be up to date together:** devices of this version need a node of this version.
 * **While a node is on**, this device accepts connections from the internet only from your devices on the same node. Devices on your own network, or on a VPN such as Tailscale, connect as before.
 * **Turn off** keeps the address; **Remove node** forgets it.
 

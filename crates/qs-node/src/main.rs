@@ -19,11 +19,15 @@ qs-node: a QuantumShield coordination node
   init  --key FILE [--low-memory]                  create the node's certificate and key
   show  --key FILE --host NAME [--port N]          print the node address for the apps
   run   --key FILE [--listen ADDR] [--host NAME]   serve until stopped (Ctrl-C or SIGTERM)
+        [--probe-port N] [--no-relay]
 
-  --key FILE     the node's key file, encrypted under the passphrase
-  --host NAME    the DNS name or public IP address devices reach this node at
-  --port N       the port devices reach it at (default 47810)
-  --listen ADDR  where to listen (default [::]:47810, IPv6 and IPv4)
+  --key FILE        the node's key file, encrypted under the passphrase
+  --host NAME       the DNS name or public IP address devices reach this node at
+  --port N          the port devices reach it at (default 47810)
+  --listen ADDR     where to listen (default [::]:47810, IPv6 and IPv4)
+  --probe-port N    the second UDP port, on which devices check their NAT (default: the
+                    listening port + 1, so 47811; 0: none). Forward it like the first.
+  --no-relay        do not relay packets for devices that cannot reach each other directly
 
 Passphrase: QS_NODE_PASSPHRASE, or --passphrase-stdin.";
 
@@ -32,7 +36,7 @@ struct Args {
     opts: Vec<(String, Option<String>)>,
 }
 
-const FLAGS: &[&str] = &["--low-memory", "--passphrase-stdin"];
+const FLAGS: &[&str] = &["--low-memory", "--passphrase-stdin", "--no-relay"];
 
 impl Args {
     fn parse() -> Result<Self, String> {
@@ -130,7 +134,8 @@ fn cmd_show(args: &Args) -> Result<(), String> {
 fn summary(s: &qs_node::Stats) -> String {
     format!(
         "connections: {} open, {} accepted, {} refused; mailboxes: {}; claims: {} granted, {} refused; \
-         envelopes: {} posted, {} delivered, {} waiting, {} dropped",
+         envelopes: {} posted, {} delivered, {} waiting, {} dropped; probes: {}; relay: {} slots, {} channels \
+         open, {} opened, {} refused, {} packets ({} bytes) relayed, {} dropped",
         s.open,
         s.accepted,
         s.refused,
@@ -140,7 +145,15 @@ fn summary(s: &qs_node::Stats) -> String {
         s.posted,
         s.delivered,
         s.waiting,
-        s.dropped
+        s.dropped,
+        s.probes,
+        s.relay_slots,
+        s.relay_channels,
+        s.relay_opened,
+        s.relay_refused,
+        s.relayed_packets,
+        s.relayed_bytes,
+        s.relay_dropped
     )
 }
 
@@ -167,10 +180,21 @@ fn cmd_run(args: &Args) -> Result<(), String> {
         None => SocketAddr::from((Ipv6Addr::UNSPECIFIED, DEFAULT_PORT)),
     };
     let address = args.address(&key)?;
+    let probe = match args.get("--probe-port") {
+        None => qs_node::probe_port_for(listen.port()),
+        Some("0") => None,
+        Some(p) => Some(p.parse::<u16>().ok().filter(|p| *p != 0).ok_or_else(|| format!("bad --probe-port {p}"))?),
+    };
+    let limits = Limits { relay: !args.flag("--no-relay"), ..Limits::default() };
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
     rt.block_on(async move {
-        let server = Server::bind(&key, listen, Limits::default()).map_err(|e| e.to_string())?;
+        let server = Server::bind_with_probe(&key, listen, probe, limits).map_err(|e| e.to_string())?;
         println!("listening on {}", server.local_addr().map_err(|e| e.to_string())?);
+        match server.probe_addr() {
+            Some(p) => println!("probe port: {} (forward it like the listening port)", p.port()),
+            None => println!("no probe port: devices cannot check their NAT"),
+        }
+        println!("relay: {}", if limits.relay { "on" } else { "off" });
         println!("certificate fingerprint: {}", hex(key.fingerprint()));
         if let Some(a) = address {
             println!("node address: {a}");

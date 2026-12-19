@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use qs_core::{Config, Core, CoreEvent, TransferState};
-use qs_net::node::{ALPN, ClaimStatus, FromNode, Mailbox, ToNode, VERSION, read_frame, write_frame};
+use qs_net::node::{ALPN, ClaimStatus, FromNode, Mailbox, Offers, ToNode, VERSION, read_frame, write_frame};
 use tokio::sync::broadcast::Receiver;
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
@@ -244,7 +244,10 @@ fn dishonest_node(state: Arc<Mutex<Dishonest>>) -> String {
                     s.conns.push((conn.remote_address(), tx.clone()));
                     s.lie.unwrap_or_else(|| conn.remote_address())
                 };
-                tx.send((FromNode::Welcome { version: VERSION, observed }).encode().unwrap()).unwrap();
+                tx.send(
+                    (FromNode::Welcome { version: VERSION, observed, offers: Offers::default() }).encode().unwrap(),
+                )
+                .unwrap();
                 tokio::spawn(async move {
                     while let Some(f) = rx.recv().await {
                         if write_frame(&mut send, &f).await.is_err() {

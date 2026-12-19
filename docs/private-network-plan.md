@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Document | Plan, with the owner's decisions recorded in [ADR-0004](adr/0004-private-network-approach.md). Not a specification. |
-| Status | **Recommendations accepted by the owner on 2026-12-18, except N7, which stays open. Nothing in this plan is built or tested.** |
-| Date | 2026-12-18 |
+| Status | **Recommendations accepted by the owner on 2026-12-18, except N7, which stays open. Stages N1 to N3 are built and tested on one computer only, over loopback (2026-12-19); nothing is tested on a real network.** |
+| Date | 2026-12-18; status updated 2026-12-19 |
 | Depends on | QS-DOC-01 §5 (networking research), QS-DOC-02 (threat model), QS-DOC-03 §3, §6, §12, QS-DOC-04 Gate 0 (D2, D7, D8) and Stage 4, QS-DOC-05 §9, known limitations §2 and §4, vulnerability register (QS-VR-008, QS-VR-011), ADR-0003 |
 | Author | An AI coding agent working for the owner. **This is not an independent review.** |
 
@@ -331,6 +331,7 @@ Tests on real networks in several countries need devices there, or rented server
 - The owner accepted every recommendation below. [ADR-0004](adr/0004-private-network-approach.md) records them.
 - N7 had no recommendation to accept, so it stays open.
 - N2 waits for the reachability check in §5.1.
+- N3: stage N3 built the node's own relay instead of TURN with coturn. [ADR-0005](adr/0005-connectivity-relay-and-iroh.md) proposes this change to D8; the owner has not decided (2026-12-19).
 
 | # | Question | Recommendation | Why |
 |---|---|---|---|
@@ -352,7 +353,7 @@ Tests on real networks in several countries need devices there, or rented server
 
 ## 10. Not claimed
 
-Nothing in this plan is built, and no part of it has been tested on any network. The audit, penetration test and protocol review are all **Not done**.
+Stages N1 to N3 are built, and tested on one computer only, over loopback with simulated NATs (2026-12-19). No part of this plan has been tested on a real network. The audit, penetration test and protocol review are all **Not done**.
 
 ---
 
