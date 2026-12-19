@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-relay-allowed"
+description = "Enables the set_relay_allowed command without any pre-configured scope."
+commands.allow = ["set_relay_allowed"]
+
+[[permission]]
+identifier = "deny-set-relay-allowed"
+description = "Denies the set_relay_allowed command without any pre-configured scope."
+commands.deny = ["set_relay_allowed"]

@@ -156,11 +156,105 @@ pub enum SignalBody {
         /// time, which gets through more NATs.
         connect: bool,
     },
+    /// Sent through a coordination node (QS-DOC-05 §11.2), in place of `Candidates` from
+    /// version 2 of the node protocol: where the sender can be reached, what kind of address
+    /// each is, what its NAT does, and its relay slot.
+    ///
+    /// ```text
+    /// body_type 0x13 Paths { opaque cert_fp[48]; uint8 flags; uint8 nat; uint8 count;
+    ///                        Candidate candidates[count];
+    ///                        [opaque relay_slot[32];]          if flags bit 1
+    ///                        [Address seen;] }                 if flags bit 2
+    /// flags: bit 0 = connect; bit 1 = relay slot; bit 2 = seen; other bits 0
+    /// nat: 0 unknown, 1 none, 2 endpoint-independent mapping, 3 endpoint-dependent mapping
+    /// Candidate: uint8 kind (1 host, 2 reflexive) ‖ Address
+    /// count: 0 to 8; 0 only with a relay slot
+    /// ```
+    Paths {
+        /// Current TLS certificate fingerprint.
+        cert_fp: [u8; 48],
+        /// Where to connect directly, in the sender's order of preference.
+        candidates: Vec<Candidate>,
+        /// As in [`SignalBody::Candidates`].
+        connect: bool,
+        /// What the sender's NAT does, as far as it could tell.
+        nat: NatMapping,
+        /// The relay slot under which the sender can be reached through the node's relay.
+        relay: Option<[u8; 32]>,
+        /// The recipient's address as the sender saw it on their direct session, if one is up
+        /// over IPv4: a second observation of the recipient's public address, made without the
+        /// node (QS-VR-025).
+        seen: Option<SocketAddr>,
+    },
+}
+
+/// What kind of address a candidate is (RFC 8445 §5.1.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CandidateKind {
+    /// One of the sender's own addresses.
+    Host,
+    /// The sender's address as the coordination node sees it: the public address a NAT gave it.
+    Reflexive,
+}
+
+/// An address a device can be reached at directly, and its kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Candidate {
+    /// Host or reflexive.
+    pub kind: CandidateKind,
+    /// The address.
+    pub addr: SocketAddr,
+}
+
+/// How a device's NAT maps its socket to public addresses, as far as the device could tell
+/// from the coordination node's two ports (QS-DOC-05 §11.1, RFC 4787 §4.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NatMapping {
+    /// Not checked, or the check failed.
+    #[default]
+    Unknown,
+    /// No NAT: the node saw one of the device's own addresses.
+    None,
+    /// The same public address and port toward both of the node's ports: endpoint-independent
+    /// mapping, which other devices can usually reach once both sides send.
+    Independent,
+    /// A different public port toward each of the node's ports: a new mapping for each
+    /// destination ("symmetric NAT"), which other devices usually cannot reach.
+    Dependent,
+}
+
+impl NatMapping {
+    /// The byte in [`SignalBody::Paths`].
+    #[must_use]
+    pub fn byte(self) -> u8 {
+        match self {
+            Self::Unknown => 0,
+            Self::None => 1,
+            Self::Independent => 2,
+            Self::Dependent => 3,
+        }
+    }
+
+    /// The value of a [`SignalBody::Paths`] byte; `None` for an unknown one.
+    #[must_use]
+    pub fn from_byte(b: u8) -> Option<Self> {
+        Some(match b {
+            0 => Self::Unknown,
+            1 => Self::None,
+            2 => Self::Independent,
+            3 => Self::Dependent,
+            _ => return None,
+        })
+    }
 }
 
 const BODY_PRESENCE: u8 = 0x10;
 const BODY_DIRECT_CONNECT: u8 = 0x11;
 const BODY_CANDIDATES: u8 = 0x12;
+const BODY_PATHS: u8 = 0x13;
+const PATHS_CONNECT: u8 = 1;
+const PATHS_RELAY: u8 = 2;
+const PATHS_SEEN: u8 = 4;
 
 /// Writes `addr` as `uint8 family (4 | 6) ‖ opaque ip[4 | 16] ‖ uint16 port`. An IPv4-mapped
 /// IPv6 address is written as IPv4; an IPv6 zone is not written.
@@ -229,6 +323,35 @@ impl Encode for SignalPlaintext {
                 }
                 BODY_CANDIDATES
             }
+            SignalBody::Paths { cert_fp, candidates, connect, nat, relay, seen } => {
+                if candidates.len() > MAX_CANDIDATES || (candidates.is_empty() && relay.is_none()) {
+                    return Err(WireError::InvalidValue);
+                }
+                let mut flags = 0;
+                for (on, bit) in
+                    [(*connect, PATHS_CONNECT), (relay.is_some(), PATHS_RELAY), (seen.is_some(), PATHS_SEEN)]
+                {
+                    if on {
+                        flags |= bit;
+                    }
+                }
+                b.fixed(cert_fp).u8(flags).u8(nat.byte());
+                b.u8(u8::try_from(candidates.len()).map_err(|_| WireError::InvalidValue)?);
+                for c in candidates {
+                    b.u8(match c.kind {
+                        CandidateKind::Host => 1,
+                        CandidateKind::Reflexive => 2,
+                    });
+                    write_address(&mut b, c.addr);
+                }
+                if let Some(slot) = relay {
+                    b.fixed(slot);
+                }
+                if let Some(a) = seen {
+                    write_address(&mut b, *a);
+                }
+                BODY_PATHS
+            }
         };
         w.u8(ty);
         w.vec(Prefix::U16, &b.into_bytes())?;
@@ -266,6 +389,42 @@ impl<'a> Decode<'a> for SignalPlaintext {
                     addrs.push(a);
                 }
                 SignalBody::Candidates { cert_fp, addrs, connect }
+            }
+            BODY_PATHS => {
+                let cert_fp = b.fixed()?;
+                let flags = b.u8()?;
+                if flags & !(PATHS_CONNECT | PATHS_RELAY | PATHS_SEEN) != 0 {
+                    return Err(WireError::InvalidValue);
+                }
+                let nat = NatMapping::from_byte(b.u8()?).ok_or(WireError::InvalidValue)?;
+                let n = usize::from(b.u8()?);
+                if n > MAX_CANDIDATES || (n == 0 && flags & PATHS_RELAY == 0) {
+                    return Err(WireError::InvalidValue);
+                }
+                let mut candidates = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let kind = match b.u8()? {
+                        1 => CandidateKind::Host,
+                        2 => CandidateKind::Reflexive,
+                        _ => return Err(WireError::InvalidValue),
+                    };
+                    let addr = read_address(&mut b)?;
+                    if !crate::invite::is_listen_address(&addr) {
+                        return Err(WireError::InvalidValue);
+                    }
+                    candidates.push(Candidate { kind, addr });
+                }
+                let relay = if flags & PATHS_RELAY != 0 { Some(b.fixed()?) } else { None };
+                let seen = if flags & PATHS_SEEN != 0 {
+                    let a = read_address(&mut b)?;
+                    if !crate::invite::is_listen_address(&a) {
+                        return Err(WireError::InvalidValue);
+                    }
+                    Some(a)
+                } else {
+                    None
+                };
+                SignalBody::Paths { cert_fp, candidates, connect: flags & PATHS_CONNECT != 0, nat, relay, seen }
             }
             _ => return Err(WireError::InvalidValue),
         };
@@ -466,6 +625,80 @@ mod tests {
         assert!(SignalPlaintext::from_bytes(&body(1, 4, &[203, 0, 113, 7])).is_ok());
         assert!(SignalPlaintext::from_bytes(&body(2, 4, &[203, 0, 113, 7])).is_err());
         assert!(SignalPlaintext::from_bytes(&body(0, 6, &mapped)).is_err());
+    }
+
+    #[test]
+    fn paths_round_trip_and_are_bounded() {
+        let k = k_dir(&[9; 32], &[1; 32], &[2; 32]).unwrap();
+        let host = Candidate { kind: CandidateKind::Host, addr: "192.168.1.20:47801".parse().unwrap() };
+        let reflexive = Candidate { kind: CandidateKind::Reflexive, addr: "203.0.113.7:40000".parse().unwrap() };
+        let p = |body| SignalPlaintext { sender: [1; 32], counter: 5, timestamp_ms: now_ms(), body };
+        let bodies = [
+            SignalBody::Paths {
+                cert_fp: [3; 48],
+                candidates: vec![reflexive, host],
+                connect: true,
+                nat: NatMapping::Independent,
+                relay: Some([7; 32]),
+                seen: Some("198.51.100.4:41000".parse().unwrap()),
+            },
+            SignalBody::Paths {
+                cert_fp: [3; 48],
+                candidates: vec![host],
+                connect: false,
+                nat: NatMapping::Unknown,
+                relay: None,
+                seen: None,
+            },
+            // Only a relay slot: a device whose NAT no other device can reach.
+            SignalBody::Paths {
+                cert_fp: [3; 48],
+                candidates: Vec::new(),
+                connect: false,
+                nat: NatMapping::Dependent,
+                relay: Some([8; 32]),
+                seen: None,
+            },
+        ];
+        for body in bodies {
+            let pt = p(body);
+            assert_eq!(k.open(&k.seal(&[0xAB; 32], &pt).unwrap()).unwrap(), pt);
+        }
+        let many = |n: usize, relay: Option<[u8; 32]>| {
+            p(SignalBody::Paths {
+                cert_fp: [3; 48],
+                candidates: vec![host; n],
+                connect: false,
+                nat: NatMapping::None,
+                relay,
+                seen: None,
+            })
+        };
+        assert!(many(0, None).to_bytes().is_err(), "nothing to connect to");
+        assert!(many(MAX_CANDIDATES, Some([1; 32])).to_bytes().is_ok());
+        assert!(many(MAX_CANDIDATES + 1, None).to_bytes().is_err());
+
+        // Hand-made bodies: one candidate, then whatever follows.
+        let raw = |flags: u8, nat: u8, kind: u8, tail: &[u8]| {
+            let mut w = Writer::new();
+            w.fixed(&[1; 32]).u64(5).u64(now_ms()).u8(BODY_PATHS);
+            let mut b = Writer::new();
+            b.fixed(&[3; 48]).u8(flags).u8(nat).u8(1).u8(kind).u8(4).fixed(&[203, 0, 113, 7]).u16(47801);
+            b.fixed(tail);
+            w.vec(Prefix::U16, &b.into_bytes()).unwrap();
+            SignalPlaintext::from_bytes(&w.into_bytes())
+        };
+        assert!(raw(0, 0, 1, &[]).is_ok());
+        assert!(raw(1, 3, 2, &[]).is_ok());
+        assert!(raw(8, 0, 1, &[]).is_err(), "an unknown flag");
+        assert!(raw(0, 4, 1, &[]).is_err(), "an unknown NAT behaviour");
+        assert!(raw(0, 0, 3, &[]).is_err(), "an unknown kind");
+        assert!(raw(2, 0, 1, &[0; 31]).is_err(), "a short relay slot");
+        assert!(raw(2, 0, 1, &[0; 32]).is_ok());
+        assert!(raw(0, 0, 1, &[0]).is_err(), "trailing bytes");
+        assert!(raw(4, 0, 1, &[4, 198, 51, 100, 4, 0xA0, 0x28]).is_ok());
+        assert!(raw(4, 0, 1, &[4, 0, 0, 0, 0, 0xA0, 0x28]).is_err(), "an unspecified address seen");
+        assert!(raw(4, 0, 1, &[4, 198, 51, 100, 4, 0, 0]).is_err(), "port 0 seen");
     }
 
     #[test]

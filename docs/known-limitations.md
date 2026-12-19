@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Document | Known limitations (required document, QS-DOC-04 §6) |
-| Date | 2026-12-18 |
+| Date | 2026-12-19 |
 | Applies to | Version 0.1 (development): `qs` CLI, the desktop app, and the Android and iOS apps (in development) |
 
 This list is meant to be complete and plain. If something is not here and you think it should be, it is a documentation bug.
@@ -24,11 +24,16 @@ This list is meant to be complete and plain. If something is not here and you th
 
 ## 2. Connectivity
 
-* **Other networks need a coordination node, and some still fail.** A coordination node (QS-DOC-05 §9, [node guide](node-guide.md)) tells paired devices on different networks where to connect, and both then try at the same time. There is no relay and no full NAT traversal yet (stage N3).
+* **Other networks need a coordination node, and have been tested only in simulation.** A coordination node (QS-DOC-05 §9, §11, [node guide](node-guide.md)) tells paired devices on different networks where to connect, checks how each device's NAT behaves, and relays their encrypted connection when no direct path works.
   - Without a node, two devices connect when they are on the same local network, or when one is reachable at a routable address (for example over a VPN such as WireGuard or Tailscale).
-  - With a node, they also connect across many home routers. They do not where a network blocks unsolicited traffic or changes the port for each destination (symmetric NAT, common on mobile networks and in offices); the device then shows as online but does not connect.
-  - The node was tested on one computer, over loopback, including a dishonest node. It has not been run on a public server, or between real networks and NATs.
-  - Someone has to run the node on a machine with a public address. The node sees devices' addresses and when they are online (QS-DOC-05 §9.6).
+  - With a node, they try each other directly first, and use the node's relay when that fails (for example when both networks change the port for each destination, as mobile networks often do). A relayed connection is still encrypted end to end, but may be slower, and it counts against the node's limits.
+  - **Networks that block UDP** stop devices connecting even with a node: the node speaks QUIC over UDP only, and there is no TCP or TLS fallback.
+  - The NAT check and the relay were tested on one computer, over loopback, with simulated NATs (QS-DOC-05 §8). They have not been run on a public server, between real networks, behind carrier-grade NAT or on a phone hotspot. How often connections succeed on real networks is unmeasured.
+  - A relayed session stays relayed until it ends; it does not switch to a direct path that starts working later.
+  - The relay protocol is the project's own framing over QUIC (ADR-0005, Proposed: the owner has not chosen between it, TURN and iroh) and has not been reviewed independently.
+  - **Strict mode** (direct paths only) keeps sessions off the relay. Then devices that cannot reach each other directly do not connect; transfers wait and the device list says why.
+  - Someone has to run the node on a machine with a public address. The node sees devices' addresses and when they are online (QS-DOC-05 §9.6), and, for relayed sessions, how much they send and when (§11.3). Anyone who knows the node's address can use its relay within its limits, unless it runs with `--no-relay` (QS-VR-026).
+  - Devices of this version need a node of this version (node protocol version 2).
   - While a node is in use, connections from internet addresses are accepted only from devices that announced themselves through it (F9). A device that does not use the same node cannot connect from the internet, and pairing over the internet is not possible: pair on one network or over a VPN first.
   - The node address is entered on each device; invitations do not carry it yet.
 * **IPv6 is new, and tested on one computer only.** Devices connect over IPv6 or IPv4, whichever answers first, and the device list shows which, with the round-trip time. This was tested over loopback on one computer: not yet between two computers, or on a real IPv6 network.
@@ -83,7 +88,7 @@ This list is meant to be complete and plain. If something is not here and you th
   - Presence beacons reveal that a QuantumShield device is at an IP address, and roughly how many pairings it has (for each paired device, every 3 seconds, one beacon over IPv4 and one over IPv6 on each network interface).
   - Tags change every minute and do not identify the paired devices.
 * **Addresses in invitations.** An invitation lists this device's addresses: private IPv4 addresses and, where the network has IPv6, an IPv6 address that may be reachable from the internet. Where the system uses temporary IPv6 addresses (RFC 8981), it is the current temporary one. Share an invitation only with the person you are pairing with.
-* **Traffic analysis.** File sizes are padded only to the chunk size, and timing is not hidden.
+* **Traffic analysis.** File sizes are padded only to the chunk size, and timing is not hidden. A node relaying a session sees its volume and timing.
 * **Compromised endpoints.** Malware on your computer can read your files before encryption and after decryption, and can capture your passphrase. No protocol can prevent that (QS-DOC-02 §7).
 
 ## 6. Desktop app

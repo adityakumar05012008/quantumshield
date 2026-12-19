@@ -142,7 +142,7 @@
           <li class="card reveal">
             <span class="card-num" aria-hidden="true">03</span>
             <h3>Direct communication</h3>
-            <p>Devices connect to each other directly over QUIC, on the same local network or over a VPN. No server sits in between. A relay for connections across the internet is planned, not built.</p>
+            <p>Devices connect to each other directly over QUIC: on the same local network, over a VPN, or across the internet after a coordination node, which anyone can run, has told them where to connect. When no direct path works, the node relays the encrypted connection without being able to read it. The node and its relay have been tested on one computer only, with simulated networks.</p>
           </li>
         </ul>
       </div>
@@ -268,7 +268,7 @@
         <div class="flow" id="flow" data-step="5">
           <figure class="flow-figure">
             <svg class="flow-svg" viewBox="0 0 800 330" role="img" aria-labelledby="flow-svg-title">
-              <title id="flow-svg-title">Diagram: your device and a paired device, connected directly over a local network or VPN. A relay between them is planned, not built.</title>
+              <title id="flow-svg-title">Diagram: your device and a paired device, connected directly over QUIC. When no direct path works, a coordination node relays the encrypted connection, which it cannot read.</title>
               <defs>
                 <linearGradient id="g-wire" gradientUnits="userSpaceOnUse" x1="190" y1="0" x2="610" y2="0">
                   <stop offset="0" stop-color="#7536D9"/><stop offset=".5" stop-color="#438BFF"/><stop offset="1" stop-color="#63D9FF"/>
@@ -277,17 +277,17 @@
                   <stop offset="0" stop-color="#1c1840"/><stop offset="1" stop-color="#0c0d22"/>
                 </radialGradient>
               </defs>
-              <!-- Relay: planned -->
+              <!-- Relay: the coordination node's, used only when no direct path works -->
               <g class="relay">
                 <path d="M190 150 C260 70 320 52 400 52 C480 52 540 70 610 150" fill="none" stroke="#7D80A0" stroke-width="1.5" stroke-dasharray="5 7"/>
                 <rect x="330" y="30" width="140" height="44" rx="12" fill="#0c0d22" stroke="#7D80A0" stroke-dasharray="5 5"/>
                 <text x="400" y="50" text-anchor="middle" class="t-strong wide-only">Relay</text>
-                <text x="400" y="65" text-anchor="middle" class="t-small wide-only">planned · not built</text>
-                <text x="400" y="61" text-anchor="middle" class="t-narrow narrow-only">Relay: planned</text>
+                <text x="400" y="65" text-anchor="middle" class="t-small wide-only">if no direct path</text>
+                <text x="400" y="61" text-anchor="middle" class="t-narrow narrow-only">Relay: fallback</text>
               </g>
               <!-- The direct path -->
               <path id="wire" d="M190 205 H610" stroke="url(#g-wire)" stroke-width="2.5" fill="none" class="wire"/>
-              <text x="400" y="240" text-anchor="middle" class="t-small">Local network or VPN · QUIC, TLS 1.3 (X25519MLKEM768)</text>
+              <text x="400" y="240" text-anchor="middle" class="t-small">Direct path · QUIC, TLS 1.3 (X25519MLKEM768)</text>
               <!-- Devices -->
               <g class="node node-a">
                 <rect x="40" y="140" width="150" height="130" rx="18" fill="url(#g-node)" stroke="#2b2a55"/>
@@ -374,7 +374,7 @@
               </li>
               <li class="step" id="step-5">
                 <h3><span class="step-n">Step 5</span> Secure transfer</h3>
-                <p>The encrypted chunks travel over QUIC, straight from one device to the other, on your network or over a VPN. If the connection drops, or either app restarts, the transfer resumes where it stopped. A relay for the internet is planned, not built.</p>
+                <p>The encrypted chunks travel over QUIC, straight from one device to the other where the networks allow it: on your network, over a VPN, or across the internet. When no direct path works, the coordination node relays the encrypted packets, which it cannot read. If the connection drops, or either app restarts, the transfer resumes where it stopped.</p>
               </li>
               <li class="step" id="step-6">
                 <h3><span class="step-n">Step 6</span> Decryption and checks</h3>
@@ -402,7 +402,7 @@
           <li class="feature reveal">
             <svg class="feature-icon" aria-hidden="true"><use href="#i-lock"/></svg>
             <h3>End-to-end encryption</h3>
-            <p>Encrypted on the sending device, decrypted only on the paired device that accepts the files. No server stores or forwards them.</p>
+            <p>Encrypted on the sending device, decrypted only on the paired device that accepts the files. No server stores them, and a relay, when one is needed, forwards only encrypted packets it cannot read.</p>
             <p class="state state-built">Built</p>
           </li>
           <li class="feature reveal">
@@ -486,18 +486,18 @@
             <ol class="chain" role="list">
               <li>Sender</li>
               <li>Encrypted on the device</li>
-              <li class="chain-cool">Direct encrypted transfer <small>relay planned, not built</small></li>
+              <li class="chain-cool">Direct encrypted transfer <small>or through a relay that cannot read it</small></li>
               <li>Checked and decrypted on the device</li>
               <li>Receiver</li>
             </ol>
           </div>
         </div>
-        <p class="prose">Today there is no QuantumShield server at all. The design for connections across the internet treats any signaling server or relay as untrusted: such a server would carry only encrypted data, and never hold your keys or your files in readable form.</p>
+        <p class="prose">On one network, no server is involved at all. Across the internet, devices use a coordination node that anyone can run, and QuantumShield treats it as untrusted: it passes sealed messages and, when no direct path works, relays encrypted packets. It never holds your keys or your files in readable form, though it does see addresses, timing and volume.</p>
 
         <h3 class="subhead">What it cannot protect you from</h3>
         <ul class="limits" role="list">
           <li><strong>A compromised device.</strong> Malware on your computer can read files before they are encrypted and after they are decrypted, and can capture your passphrase.</li>
-          <li><strong>Metadata.</strong> On the local network, presence beacons show that a QuantumShield device is at an IP address. File sizes are padded only to the chunk size, and timing is not hidden.</li>
+          <li><strong>Metadata.</strong> On the local network, presence beacons show that a QuantumShield device is at an IP address. A coordination node sees your devices' internet addresses and when they are online, and, when it relays, how much they send. File sizes are padded only to the chunk size, and timing is not hidden.</li>
           <li><strong>Availability.</strong> Floods from many senders, or a saturated network link, can stop devices connecting until they end.</li>
           <li><strong>Mistakes in the code.</strong> There has been no independent audit or penetration test. Internal tests are not an audit.</li>
         </ul>
@@ -521,6 +521,7 @@
               <li><strong>Fuzzing:</strong> a short run in every CI run, and 1-hour libFuzzer runs on demand. It found two bugs, both fixed.</li>
               <li><strong>A symbolic Tamarin model</strong> of the QSH handshake and both ways of pairing: 17 lemmas verified. It is not a computational proof, and it does not model rekeying, transfers or the network layer.</li>
               <li><strong>Load tests:</strong> floods of discovery beacons and connections over loopback, on one Mac and in CI. Paired devices kept working. Not tested over a real network or by outside testers.</li>
+              <li><strong>The coordination node and its relay,</strong> over loopback with simulated NATs, including a dishonest node and strict mode (direct paths only). Not yet on a public server or between real networks.</li>
               <li><strong>The apps, by hand,</strong> on macOS, Windows, Linux, Android and iOS, and the <code>qs</code> command-line client.</li>
             </ul>
           </div>
@@ -535,7 +536,7 @@
             </dl>
             <h3 class="status-sub"><svg class="icon icon-dash" aria-hidden="true"><use href="#i-dash"/></svg> Not built yet</h3>
             <ul role="list" class="compact">
-              <li>The rendezvous server and relays, for connections across the internet without a VPN</li>
+              <li>Pairing across the internet (pair on one network first), and a relay for networks that block UDP</li>
               <li>Groups</li>
               <li>Keys in the operating system's keystore</li>
               <li>Signed releases and automatic updates</li>
@@ -804,7 +805,7 @@
           </details>
           <details>
             <summary>Can files be transferred directly between computers?</summary>
-            <p>Yes. That is the only way today: both devices must be on the same local network, or reachable over a VPN such as WireGuard or Tailscale. There is no internet relay yet. Discovery uses multicast; where a network blocks it, you can enter the other device's address.</p>
+            <p>Yes, whenever the networks allow it. On the same local network, or over a VPN such as WireGuard or Tailscale, devices connect directly. On different networks, a coordination node that anyone can run tells them where to connect; when no direct path works, it relays their encrypted connection, and strict mode turns that off. The node and relay have been tested on one computer only, with simulated networks. Discovery uses multicast; where a network blocks it, you can enter the other device's address.</p>
           </details>
           <details>
             <summary>Can I connect multiple devices?</summary>

@@ -4,10 +4,10 @@ A post-quantum, end-to-end encrypted, peer-to-peer file-sharing application for 
 
 > **Status: development version 0.1. Not audited. Unsigned builds.**
 >
-> Two devices on the same network can pair (with an invitation, or by address with fingerprint comparison) and send each other files and folders. Paired devices on different networks can find each other through a **coordination node** that anyone can run (`qs-node`; it passes sealed signals only), where their networks allow a direct connection. Unfinished transfers resume after a restart, and security events go to an encrypted, hash-chained log. Transport is QUIC with hybrid post-quantum TLS. QSH sessions use ML-KEM-768 + X25519 and ML-DSA identities. Every file is verified against a signed manifest. This works from the **desktop app** (Tauri; built and tested on macOS), from the `qs` command-line client, and from early **Android and iOS apps** (the same app with a phone layout and QR-code pairing; tried on the Android emulator and the iOS Simulator only). See the [user guide](docs/user-guide.md).
+> Two devices on the same network can pair (with an invitation, or by address with fingerprint comparison) and send each other files and folders. Paired devices on different networks can find each other through a **coordination node** that anyone can run (`qs-node`). It passes sealed signals, checks how each device's NAT behaves, and relays the devices' encrypted connection when no direct path works (strict mode turns the relay off). The node and relay have been tested on one computer only, with simulated NATs. Unfinished transfers resume after a restart, and security events go to an encrypted, hash-chained log. Transport is QUIC with hybrid post-quantum TLS. QSH sessions use ML-KEM-768 + X25519 and ML-DSA identities. Every file is verified against a signed manifest. This works from the **desktop app** (Tauri; built and tested on macOS), from the `qs` command-line client, and from early **Android and iOS apps** (the same app with a phone layout and QR-code pairing; tried on the Android emulator and the iOS Simulator only). See the [user guide](docs/user-guide.md).
 >
 > **Not yet built:**
-> - relays and full NAT traversal, so connections between networks that block direct ones (the coordination node is built, but tested on one computer only);
+> - full ICE, TURN, and a relay over TCP for networks that block UDP (the node's own relay is built, but tested on one computer only; ADR-0005 is proposed);
 > - groups;
 > - an external audit and signed releases.
 >
@@ -17,7 +17,7 @@ A post-quantum, end-to-end encrypted, peer-to-peer file-sharing application for 
 
 ## Status at a glance
 
-Updated 2026-12-11. Every entry is the project's own assessment; nothing here has been checked by an outside reviewer.
+Updated 2026-12-19. Every entry is the project's own assessment; nothing here has been checked by an outside reviewer.
 
 | Area | Status | Evidence |
 |---|---|---|
@@ -30,7 +30,7 @@ Updated 2026-12-11. Every entry is the project's own assessment; nothing here ha
 | Resource exhaustion controls | **Built and tested locally.** Limits before any handshake: 128 connections at once, 8 per address, a rate per address, and a stateless Retry for every unproven address. Also: beacons from unknown senders dropped after one lookup; free-space checks while receiving; log-flood limits; invitations that close after 3 failed tries. Two weaknesses found by the load tests are fixed (QS-VR-024) | [Load tests](docs/test-reports/load-tests.md), [threat model](docs/02-threat-model.md) §6.4 (rows marked D) |
 | Sustained flood resistance | **Tested over loopback, on the development Mac and in CI on Linux, macOS and Windows.** 5-minute floods of 230,000–320,000 beacons and 4,000–24,500 connection attempts a second. Paired devices kept working (every transfer completed) and the live heap stayed level. The device used 46–84% of one core. Not tested over a real network or by outside testers | [Load tests](docs/test-reports/load-tests.md) §3, §5 |
 | Distributed flood resistance | **Partly tested:** 250 addresses at once for 5 minutes, on loopback, in CI on Linux and Windows. Paired devices' sessions kept working, and the live heap levelled off (at most 44 MiB). But while those addresses held connections open, new devices got in only 2–3% of the time. On Linux the memory the system reports rose to 229 MiB, because the allocator keeps freed memory. CPU use grows with the packet rate. No test with many real machines | [Load tests](docs/test-reports/load-tests.md) §5.1, QS-VR-001 |
-| Internet relay protection | **Not built:** there is no relay yet. The coordination node is internet-facing: it has admission limits, per-address limits, mailbox and queue limits, and post rates, tested on loopback only (QS-DOC-05 §9.7). While a device uses a node, it accepts connections from internet addresses only after a signal through it. A relay's protection will be designed with it | [Known limitations](docs/known-limitations.md) §2, [node guide](docs/node-guide.md) |
+| Internet relay protection | **Built, tested on loopback only:** the coordination node relays devices' encrypted QUIC packets when no direct path works, with limits on slots, channels and relayed bytes per connection and in all; `--no-relay` turns it off, and strict mode keeps a device off it. It is open to anyone who knows the node's address, within those limits (QS-VR-026). The node itself has admission limits, per-address limits, mailbox and queue limits, and post rates (QS-DOC-05 §9.7, §11.4). While a device uses a node, it accepts connections from internet addresses only after a signal through it | [Known limitations](docs/known-limitations.md) §2, [node guide](docs/node-guide.md) |
 | Endpoint protection | **Limited, by design.** Keys encrypted at rest under the passphrase (Argon2id), automatic lock, core dumps off, owner-only data folder. Not built: OS keystore (QS-VR-008), memory locking (QS-VR-023). Nothing can protect files from malware on the device itself | [Known limitations](docs/known-limitations.md) |
 | Group security | Designed (QS-DOC-03 §12). **Not built** | [Known limitations](docs/known-limitations.md) |
 | Vulnerability management | **Process in place:** a reporting policy, a public vulnerability register, dependency advisories checked in CI, Dependabot. No signed releases or automatic updates yet, so a fix reaches users only when they reinstall (QS-VR-012) | [SECURITY.md](SECURITY.md), [vulnerability register](docs/vulnerability-register.md) |
@@ -40,7 +40,7 @@ Updated 2026-12-11. Every entry is the project's own assessment; nothing here ha
 
 ## Design in one paragraph
 
-Each device has an **ML-DSA-65** identity (FIPS 204). Devices are paired by QR code or fingerprint comparison, always with explicit approval on both sides. Paired devices find each other through an **untrusted, self-hostable signaling server** using end-to-end-encrypted signaling. They connect by ICE (direct, or relayed through **coturn**) over **QUIC** with post-quantum TLS. Inside that connection they run **QSH**, a TLS-1.3-shaped handshake using ephemeral **ML-KEM-768** (FIPS 203), hybrid with X25519 by default or PQ-only by choice, and ML-DSA signatures over the transcript. Sessions use **AES-256-GCM** with **HKDF-SHA-384** key schedules, symmetric ratcheting and periodic PQ rekeys. Files are encrypted again per transfer: chunked authenticated encryption under a fresh key, a **signed manifest** with a SHA-384 Merkle root, and verification before anything is released to the user. Groups use owner-signed rosters with epoch keys that rotate on every membership change. No RSA anywhere in QuantumShield's cryptosystem.
+Each device has an **ML-DSA-65** identity (FIPS 204). Devices are paired by QR code or fingerprint comparison, always with explicit approval on both sides. Paired devices find each other through an **untrusted, self-hostable signaling server** using end-to-end-encrypted signaling. They connect directly where the networks allow, or through the coordination node's relay (ADR-0005, proposed, in place of the ICE and **coturn** of the original design), over **QUIC** with post-quantum TLS. Inside that connection they run **QSH**, a TLS-1.3-shaped handshake using ephemeral **ML-KEM-768** (FIPS 203), hybrid with X25519 by default or PQ-only by choice, and ML-DSA signatures over the transcript. Sessions use **AES-256-GCM** with **HKDF-SHA-384** key schedules, symmetric ratcheting and periodic PQ rekeys. Files are encrypted again per transfer: chunked authenticated encryption under a fresh key, a **signed manifest** with a SHA-384 Merkle root, and verification before anything is released to the user. Groups use owner-signed rosters with epoch keys that rotate on every membership change. No RSA anywhere in QuantumShield's cryptosystem.
 
 ## Documents
 
@@ -53,20 +53,21 @@ Each device has an **ML-DSA-65** identity (FIPS 204). Devices are paired by QR c
 | QS-DOC-05 | [Network Protocol](docs/05-network-protocol.md) | Draft v0.1 (direct connections and LAN presence; no server yet) |
 | QS-DOC-06 | [File Transfer Protocol](docs/06-file-transfer-protocol.md) | Draft v0.1 |
 | | [Installation and user guide](docs/user-guide.md) | 2026-12-10 |
-| | [Known limitations](docs/known-limitations.md) | 2026-12-11 |
+| | [Known limitations](docs/known-limitations.md) | 2026-12-19 |
 | | [Dependency audit and bill of materials](docs/dependency-audit.md) | 2026-12-10 |
-| | [Vulnerability register](docs/vulnerability-register.md) | 2026-12-11 |
+| | [Vulnerability register](docs/vulnerability-register.md) | 2026-12-19 |
 | | [V4 security assessment](docs/v4-assessment.md): what the V4 directive needs, what is done, gate status | 2026-12-11 |
-| | [Private network plan](docs/private-network-plan.md): options, a staged plan and the owner's decisions (ADR-0004). Nothing built | 2026-12-18 |
+| | [Private network plan](docs/private-network-plan.md): options, a staged plan and the owner's decisions (ADR-0004). Stages N1 to N3 built, tested on one computer only | 2026-12-19 |
 | | [Incident response](docs/incident-response.md) | 2026-12-10 |
 | | [Security policy: how to report a vulnerability](SECURITY.md) | 2026-12-10 |
 | ADR-0001 | [aws-lc-rs API verification](docs/adr/0001-aws-lc-rs-api-verification.md) | Accepted |
 | ADR-0002 | [Hand-written strict wire codec](docs/adr/0002-hand-written-wire-codec.md) | Accepted |
 | ADR-0003 | [OS keystore access for the KWK](docs/adr/0003-os-keystore-adapter.md) | Proposed |
-| ADR-0004 | [Private network approach](docs/adr/0004-private-network-approach.md) | Accepted, except N7 (open). Nothing built |
+| ADR-0004 | [Private network approach](docs/adr/0004-private-network-approach.md) | Accepted, except N7 (open) |
+| ADR-0005 | [NAT traversal and relay: coturn, the node's own relay, or iroh](docs/adr/0005-connectivity-relay-and-iroh.md) | Proposed; option B, the node's own relay, is built |
 | Formal | [Tamarin model of QSH](formal/README.md) | Run with Tamarin 1.12.0: all 17 lemmas verified (symbolic model) |
 | Test record | [Stage 3 cryptographic prototype](docs/test-reports/stage3-crypto-prototype.md) | 2026-12-10 |
-| Test record | [Stage 4 direct networking](docs/test-reports/stage4-network.md) | 2026-12-10 |
+| Test record | [Stage 4 direct networking](docs/test-reports/stage4-network.md), with stages N1 and N3 | 2026-12-19 |
 | Test record | [Stage 5 file transfer](docs/test-reports/stage5-file-transfer.md) | 2026-12-10 |
 | Test record | [Stage 7 desktop app](docs/test-reports/stage7-desktop.md) | 2026-12-10 |
 | Test record | [Android app on the emulator](docs/test-reports/android-emulator.md) | 2026-12-11 |

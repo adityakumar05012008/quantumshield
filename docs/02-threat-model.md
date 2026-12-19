@@ -259,10 +259,17 @@ Evidence names a test, a document or an entry in the [vulnerability register](vu
 | EP-11 | S | Someone takes over another device's mailbox | A mailbox is bound to a hash of a token only the pair can derive; claims with another token are refused | ✓ | `qs-node` test `only_the_first_token_claims_a_mailbox_and_the_latest_holder_receives` |
 | EP-11 | E | A malformed frame exploits a parser | Memory-safe Rust; length-checked decoders that accept one encoding only | ✓ | fuzz target `network` (node frames and addresses) |
 | EP-11 | I | The node's key file is stolen | Encrypted under the operator's passphrase (Argon2id, AES-256-GCM), owner-only | ✓ | `qs-node` test `saved_keys_load_with_the_same_fingerprint_and_nothing_else` |
+| EP-10 | I/T | The node's relay reads or changes relayed sessions (T-10) | Relayed packets are the devices' own QUIC packets: TLS with X25519MLKEM768 only, the certificate pin, the envelope bound to the connection and QSH, end to end. The node can drop, delay or count them | ✓ | `tests/nat.rs`: no relayed packet contains the files' bytes; every relayed packet is QUIC |
+| EP-10 | S | The node, or a stranger who learns a slot, connects to a device through the relay | A relayed connection passes the same admission, envelope check and QSH as a direct one, and can only start a session, never a pairing | ✓ | by design; no test of its own (the envelope and QSH tests apply) |
+| EP-10 | I | The relay learns which connections relay to each other, when and how much | Slots are random and announced only in sealed envelopes; no identities reach the node | ◐ | QS-VR-026; accepted |
+| EP-10 | I | A user does not want the node to carry their sessions at all | Strict mode: direct paths only. Transfers wait instead, and the device says why; switched on, it ends relayed sessions at once | ✓ | `strict_mode_pauses_instead_of_using_the_relay`, `strict_mode_pauses_when_the_direct_path_is_cut` |
+| EP-11 | D | Strangers use the relay, or fill its tables | Limits on slots, channels and relayed bytes, per connection and in all; drops instead of queueing; `--no-relay` | ◐ | `qs-node` test `relay_limits_hold`; QS-VR-026 |
+| EP-11 | S | Someone takes over another device's relay slot | A slot is bound to SHA-384 of a random token only its device has | ✓ | `qs-node` test `relay_slots_are_bound_to_their_token` |
+| EP-11 | E | A malformed relay frame exploits a parser | Memory-safe Rust; length-checked decoders that accept one encoding only | ✓ | fuzz target `network` (relay frames, version 2 node frames, Paths) |
 | EP-9 | S/T | Compromised build or update (T-26, T-27) | No signed releases, notarization, reproducible builds or updater yet. Released Windows installers get a build-provenance attestation (from the next tag on). | ✗ | QS-VR-012 |
 
 **Designed, not applicable until built:**
-- The TURN relay and full NAT traversal (T-10). The coordination node (signaling) has its rows above (EP-10, EP-11).
+- TURN and full ICE (T-10). The coordination node's own relay is built instead (ADR-0005, Proposed) and has its rows above (EP-10, EP-11), as does the node itself.
 - Groups (T-15).
 - Identity rotation (T-21).
 - Recovery keys (T-14).
@@ -282,7 +289,7 @@ None of them exists, so none of them can be attacked yet. Each needs its own row
 | **User-authorized disclosure** (the recipient shares the file onward) | E2E ends at the recipient. | none (by definition) |
 | **Traffic analysis**: who talks to whom, when, how much, and approximate file sizes | Padding and cover traffic are costly, and the server and relay see IPs and timing. | Final chunks and control messages are padded (Padmé, ≤ 12% overhead), so observers learn only approximate sizes. Mailbox IDs rotate. No accounts. Self-hosting. |
 | **Denial of service** against servers, relays or peers | An on-path attacker can always drop packets. | Rate limits. Cheap early rejects. Multiple self-hostable servers. |
-| **Anonymity** | Peers learn each other's IP addresses on direct paths. | Users can force relay-only mode (hides IP from peer, not from relay). |
+| **Anonymity** | Peers learn each other's IP addresses on direct paths. | Users can force relay-only mode (hides IP from peer, not from relay). Not built: the relay is used only when no direct path works, and strict mode is the opposite (direct only). |
 | **Deniability** | Signed transcripts and manifests. | Documented (T-23). |
 | **Recovery of files already delivered to a later-revoked device** | Data cannot be "un-sent". | Documented. Fast revocation. |
 | **Side channels on shared hardware** (cache timing across VMs, power analysis, EM, fault injection) | Beyond a desktop app's control. | Constant-time library implementations. Hedged ML-DSA signing. |

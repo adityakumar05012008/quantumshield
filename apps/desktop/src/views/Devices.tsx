@@ -45,6 +45,7 @@ export function Devices({
                     {p.platform} · paired {formatDate(p.paired_at)} · {p.suite}
                   </p>
                   {p.connected && p.path && <p className="path">{pathText(p.path, p.rtt_ms)}</p>}
+                  {!p.connected && p.blocked && <p className="hint">{p.blocked}</p>}
                 </div>
                 <StatusDot connected={p.connected} online={p.online} />
               </div>
@@ -92,7 +93,8 @@ export function Devices({
 
 /** "Direct · IPv6 · 3.2 ms": how the session reaches the device, and its round-trip time. */
 function pathText(path: NonNullable<PeerInfo["path"]>, rttMs: number | null): string {
-  const parts = ["Direct", path === "direct_ipv6" ? "IPv6" : "IPv4"];
+  const parts =
+    path === "relayed" ? ["Through the node's relay (still end-to-end encrypted)"] : ["Direct", path === "direct_ipv6" ? "IPv6" : "IPv4"];
   if (rttMs !== null) parts.push(`${rttMs < 10 ? rttMs.toFixed(1) : Math.round(rttMs)} ms`);
   return parts.join(" · ");
 }

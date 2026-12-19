@@ -31,6 +31,10 @@ fn main() {
         "set_peer_address",
         "rename_peer",
         "connect",
+        "node_info",
+        "set_node",
+        "set_node_enabled",
+        "set_relay_allowed",
         "pick_files",
     ];
     tauri_build::try_build(

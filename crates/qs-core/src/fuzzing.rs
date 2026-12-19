@@ -1,5 +1,21 @@
 //! Entry points for the fuzz targets in `qs-fuzz`: the plaintext formats sealed in
-//! `pending.db` and `history.db`. Not part of the API.
+//! `pending.db`, `history.db` and `network.db`. Not part of the API.
+
+/// Decodes `bytes` as `network.db`'s plaintext and encodes the result again.
+#[must_use]
+pub fn network_settings(bytes: &[u8]) -> Option<Vec<u8>> {
+    crate::coord::decode(bytes).ok().map(|s| crate::coord::encode(&s))
+}
+
+/// A genuine `network.db` plaintext for seeds: a node, switched on, and strict mode.
+#[must_use]
+pub fn network_settings_seed() -> Vec<u8> {
+    let address = qs_net::node::NodeAddress::parse(&format!("qsnode://node.example:47810/{}", "cd".repeat(48)));
+    crate::coord::encode(&crate::coord::Stored {
+        node: address.map(|address| crate::coord::NodeSettings { address, enabled: true }),
+        policy: crate::PathPolicy::DirectOnly,
+    })
+}
 
 /// Decodes `bytes` as `pending.db`'s plaintext and encodes the result again.
 #[must_use]
@@ -75,5 +91,8 @@ mod tests {
         let h = history_seed();
         assert!(!h.is_empty());
         assert_eq!(history(&h), Some(h));
+        let n = network_settings_seed();
+        assert!(n.len() > 100, "the seed has a node");
+        assert_eq!(network_settings(&n), Some(n));
     }
 }

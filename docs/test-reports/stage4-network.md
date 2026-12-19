@@ -99,7 +99,7 @@ The new target `network` selects among three inputs:
 
 ## 5. Limits that matter to users
 
-* Devices must be on the same network, or one must be reachable at a routable address (for example over a VPN). There is no internet relay yet.
+* Devices must be on the same network, or one must be reachable at a routable address (for example over a VPN). There is no internet relay yet. (Stages N2 and N3 later added the coordination node and its relay: §7.)
 * Pairing needs both devices online at the same time. An invitation lasts 10 minutes and is single use.
 * Transfers are resumable while both apps keep running, not across an app restart (QS-DOC-06 §10).
 
@@ -153,3 +153,48 @@ The desktop app's device list was checked in the UI preview with made-up data, a
 * **IPv6 multicast between machines.** Presence over `ff12::5131` was tested on the loopback interface only.
 * **NAT64.** IPv4 addresses are not translated on an IPv6-only network (QS-DOC-05 §9).
 * **Windows and Linux.** CI runs the suite there; the address selection (temporary addresses, LAN interfaces) was checked on macOS only.
+
+## 7. Stage N3: NAT check, relay and strict mode (2026-12-19)
+
+What was built: the node's probe port and relay (node protocol version 2), the device's NAT check, the `Paths` announcement, candidate pairs and their order, relayed sessions over a second QUIC endpoint, and strict mode (QS-DOC-05 §11). ADR-0005 (Proposed) compares the relay with TURN and iroh.
+
+### 7.1 Results
+
+All on the development Mac, over loopback. NATs are simulated by a socket that maps and filters as RFC 4787 describes (`crates/qs-core/tests/nat.rs`): the device's own address is a socket nobody reads, like a private address, and packets leave from "external" sockets on 127.0.0.1.
+
+| Test | What it shows |
+|---|---|
+| `port_restricted_cone_nats_on_both_sides_connect_directly` | Endpoint-independent mapping with address- and port-dependent filtering on both sides: the simultaneous attempts get through, directly. 256 KiB one way, 64 KiB back. Nothing goes through the relay. |
+| `a_full_cone_nat_and_a_symmetric_nat_connect_directly` | The device behind the symmetric NAT reaches the other directly; nothing goes through the relay. |
+| `a_port_restricted_cone_nat_and_a_symmetric_nat_need_the_relay` | No direct path works; the session goes through the relay, shown as relayed on both sides. |
+| `symmetric_nats_on_both_sides_need_the_relay` | Both NATs map each destination separately; the relay is tried first and carries the session. |
+| `strict_mode_pauses_instead_of_using_the_relay` | Symmetric NATs, strict mode: nothing goes through the relay, the transfer waits, and the device says why. Relay allowed: the transfer completes through it. Strict mode switched on during the relayed session: it ends at once, and a new transfer waits with nothing sent through the relay. |
+| `strict_mode_pauses_when_the_direct_path_is_cut` | Strict mode, direct path, 64 MiB transfer. One device's network is cut once data moves: the session ends at the idle timeout, the transfer pauses, and nothing goes through the relay. The network comes back: the transfer completes, byte for byte, directly. |
+| every case above | The NAT check reports each device's mapping (independent or dependent) correctly. No packet on either device's network, or through the relay, contains the files' bytes (a known pattern) in the clear. Every relayed packet is a QUIC packet: 1 to 1500 bytes, and a long header names QUIC version 1. |
+| `qs-core` `structure.rs`: five source-scan tests | Only one code path sends file data, and it goes through the session's sealing: the transfer engine and the crates it links have no network access; only `qs-core` uses the engine; the engine's output is taken in one place and each kind goes into the session's `send_*` methods; nothing else reads or encrypts file chunks with the engine's helpers; only `session.rs`, `pairing.rs` and `coord.rs` open or write network streams. Each test was shown to fail by planting a violation (a second `poll`, a second use of `Outgoing`, a new stream, a chunk helper in the desktop app, a socket in the engine) in a file the scan reads. |
+| `qs-node`: `the_probe_port_sees_the_same_socket_at_the_same_address`, `version_1_devices_get_mailboxes_only`, `the_relay_carries_packets_between_two_devices`, `relay_slots_are_bound_to_their_token`, `relay_limits_hold`, `a_relay_stream_must_start_properly` | The node side: the second observation, backward compatibility, channel renumbering, slot ownership, every relay limit, and the relay stream's framing. |
+| `qs-net`: frame and body tests | Every new frame and the `Paths` body round-trip, and malformed forms are refused. |
+| `qs-cli`: `node_setting` | `qs node --relay on|off` is stored with the node setting and kept through changes to it. |
+| fuzz target `network`, `storage` | New selectors: relay frames, version 2 node frames and `Paths` (through the signaling plaintext), and `network.db` version 2. |
+
+The plan's four checks that file data cannot leave the tunnel (private network plan §8) are covered above: 1 (structure) by the source scan, and 2 (capture), 3 (strict mode with the path cut) and 4 (the relay carries only QUIC packets) on loopback. The source scan cannot show that no code reads a file some other way and sends it on an allowed stream; that is left to the protocol review (ADR-0004 N13).
+
+The desktop app's changes (the relayed path, the reason a device cannot connect, the NAT check's result and the strict-mode switch) were type-checked and built (`tsc`, `vite build`); they were not tried by hand.
+
+### 7.2 Problems found and fixed during this stage
+
+| Found by | Problem | Fix |
+|---|---|---|
+| `paired_devices_find_each_other_through_a_node` hung | After the NAT check, the device announced its paths while still holding the lock on the node state (`if let Some(tx) = lock(..).out.clone() { announce(..) }` keeps the guard until the end of the block), and `announce` takes the same lock: every task touching the node state stopped. Found with `sample` on the hung test. | The value is read into a variable first. Other `if let` and `match` uses of these locks were checked. |
+| Review | A device whose paired device had already connected directly to it could still try the relay a moment later, sending packets through the node for nothing. | Direct pairs get a 1 s head start before the relay, unless the relay goes first, and the relay attempt is skipped once a session is up. |
+| Review | When a direct and a relayed connection completed at once, the one from the lower device ID was kept, which could be the relayed one. | A direct connection is kept over a relayed one (QS-DOC-05 §3.3). |
+| The relay leak check | The test's first version required QUIC's fixed bit (0x40) in every relayed packet; quinn greases it (RFC 9287), so the test failed on genuine QUIC packets. The code was right. | The check looks for version 1 in long headers only. |
+
+### 7.3 Not covered
+
+* **Real networks.** Nothing in this stage ran between two machines, behind a real NAT, behind carrier-grade NAT, on a phone hotspot or with a node on a public server. The success rate across the NAT test matrix (the plan's target is 99%) is unmeasured.
+* **Address-dependent behaviour.** Every simulated address is 127.0.0.1, so mapping or filtering that depends on the address but not the port is not simulated, and the NAT check cannot tell it from endpoint-independent mapping (QS-DOC-05 §11.1).
+* **The `seen` check** (QS-VR-025): on loopback no address counts as an internet address, so it never runs in these tests.
+* **Networks that block UDP**, loss and latency (`tc netem`), and relayed throughput on a real link.
+* **Resuming after a dropped session** takes up to 60 s after the session ended, even when the network is back sooner: the sender offers again only then (`REOFFER_AFTER_MS`, from earlier stages). Not changed in this stage.
+

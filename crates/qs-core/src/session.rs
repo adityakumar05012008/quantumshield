@@ -6,10 +6,11 @@
 //! value stops the envelope from being replayed on another connection. QSH then authenticates
 //! both devices and pins their identities.
 //!
-//! The initiator tries every address it knows for the device at once, a new attempt every
-//! 250 ms (QS-DOC-05 §3.6, RFC 8305). Each attempt runs QSH up to the initiator's last flight
-//! and holds it back: only the first attempt to get there sends it, so the responder sees one
-//! session complete, and the others are closed as superseded.
+//! The initiator tries every path it knows for the device at once, a new attempt every 250 ms
+//! (QS-DOC-05 §3.6, RFC 8305), in the order of [`crate::paths`]: its addresses, then the
+//! coordination node's relay where the path policy allows it (§11). Each attempt runs QSH up to
+//! the initiator's last flight and holds it back: only the first attempt to get there sends it,
+//! so the responder sees one session complete, and the others are closed as superseded.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -30,13 +31,17 @@ use quinn::{Connection, RecvStream, SendStream};
 use tokio::sync::{Notify, mpsc, watch};
 use zeroize::Zeroizing;
 
-use crate::CoreEvent;
-use crate::addr::{attempt_order, link_local_scopes};
+use crate::addr::link_local_scopes;
+use crate::paths::{Known, Pair, order};
 use crate::race::{ATTEMPT_DELAY, Race, first};
 use crate::service::{Inner, PeerShared, SessionMeta, lock};
+use crate::{CoreEvent, PathPolicy};
 
 /// Handshake time limit.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long direct paths have before the relay is tried, unless it goes first
+/// ([`crate::paths`]): a direct path that answers in this time is used instead.
+const RELAY_HEAD_START: Duration = Duration::from_secs(1);
 /// QUIC connect time limit.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Stop pulling chunks from the engine while this much is queued for the network.
@@ -75,25 +80,32 @@ struct Ready {
 
 /// Starts a connection to `peer` unless one is up or being made.
 pub(crate) fn ensure_session(inner: Arc<Inner>, peer: DeviceId) {
-    let (known, pin) = {
+    // The relay counts only where the policy allows it and this device holds its slot.
+    let (relay_ok, my_nat) = {
+        let st = lock(&inner.coord);
+        (st.policy == PathPolicy::RelayAllowed && st.relay_link.is_some(), st.nat)
+    };
+    let (addrs, reflexive, proven, nat, relay, pin) = {
         let mut peers = lock(&inner.peers);
         let Some(slot) = peers.get_mut(&peer) else { return };
         if let Some(m) = &slot.session {
             m.wake.notify_one();
             return;
         }
-        if slot.connecting || qs_net::now_ms() < slot.next_try_ms || slot.addrs.is_empty() {
+        let relay = slot.relay_slot.filter(|_| relay_ok);
+        if slot.connecting || qs_net::now_ms() < slot.next_try_ms || (slot.addrs.is_empty() && relay.is_none()) {
             return;
         }
         slot.connecting = true;
-        (slot.addrs.clone(), slot.cert_fp)
+        (slot.addrs.clone(), slot.reflexive.clone(), slot.proven, slot.nat, relay, slot.cert_fp)
     };
     // F9: tell the device first, through the coordination node if one is in use, so that it
     // accepts this connection from the internet and connects back at the same time.
     crate::coord::signal(&inner, peer);
     tokio::spawn(async move {
-        let addrs = attempt_order(&known, &link_local_scopes(), inner.node.is_ipv6());
-        let r = connect(inner.clone(), peer, addrs, pin).await;
+        let known = Known { addrs: &addrs, reflexive: &reflexive, proven, nat, relay };
+        let pairs = order(&known, my_nat, &link_local_scopes(), inner.node.is_ipv6());
+        let r = connect(inner.clone(), peer, pairs, pin).await;
         let failures = {
             let mut peers = lock(&inner.peers);
             let Some(s) = peers.get_mut(&peer) else { return };
@@ -116,15 +128,10 @@ pub(crate) fn ensure_session(inner: Arc<Inner>, peer: DeviceId) {
     });
 }
 
-/// Connects to `peer`, trying `addrs` in parallel; the first attempt to complete QSH becomes the
+/// Connects to `peer`, trying `pairs` in parallel; the first attempt to complete QSH becomes the
 /// session.
-async fn connect(
-    inner: Arc<Inner>,
-    peer: DeviceId,
-    addrs: Vec<SocketAddr>,
-    pin: Option<[u8; 48]>,
-) -> Result<(), String> {
-    if addrs.is_empty() {
+async fn connect(inner: Arc<Inner>, peer: DeviceId, pairs: Vec<Pair>, pin: Option<[u8; 48]>) -> Result<(), String> {
+    if pairs.is_empty() {
         return Err("no address this device can use is known for it".into());
     }
     let (keys, tag) = {
@@ -141,19 +148,25 @@ async fn connect(
     // block (at most 8 addresses × 2 keys), which its 64-message replay window accepts in any
     // order; counters read from the clock would not be (QS-DOC-05 §3.6).
     let per = keys.len() as u64;
-    let block = inner.counter.reserve(addrs.len() as u64 * per);
+    let block = inner.counter.reserve(pairs.len() as u64 * per);
     let mut started = 0;
-    let each = |addr| {
+    let each = |pair| {
         let counters = block + started * per;
+        let wait = if started == 0 { Duration::ZERO } else { RELAY_HEAD_START };
         started += 1;
         let (inner, keys, race) = (inner.clone(), keys.clone(), race.clone());
-        async move { attempt(&inner, peer, addr, pin, &keys, &tag, &race, counters).await }
+        async move {
+            if matches!(pair, Pair::Relay(_)) {
+                tokio::time::sleep(wait).await;
+            }
+            attempt_pair(&inner, peer, pair, pin, &keys, &tag, &race, counters).await
+        }
     };
     // With the certificate pinned, a refusal comes from the device itself: it does not know this
-    // one, whichever address it is reached at. Without a pin, it may be another device that now
-    // has one of the old addresses.
+    // one, whichever path it is reached by. Without a pin, it may be another device that now has
+    // one of the old addresses.
     let stop = |e: &ConnectError| pin.is_some() && matches!(e, ConnectError::Refused);
-    let won = first(addrs, ATTEMPT_DELAY, each, stop, |r: &Ready| race.decide(Some(&r.conn))).await;
+    let won = first(pairs, ATTEMPT_DELAY, each, stop, |r: &Ready| race.decide(Some(&r.conn))).await;
     let Ready { conn, mut streams, hs, last } = match won {
         Ok(r) => r,
         Err(errors) => {
@@ -167,9 +180,13 @@ async fn connect(
     };
     match finished {
         Ok((session, early)) => {
-            // The address that worked is tried first next time.
-            if let Some(s) = lock(&inner.peers).get_mut(&peer) {
-                s.learn(remote_address(&conn));
+            // A direct address that worked is tried first next time.
+            let to = remote_address(&conn);
+            if !qs_net::relay::is_relayed(to)
+                && let Some(s) = lock(&inner.peers).get_mut(&peer)
+            {
+                s.learn(to);
+                s.proven = Some(to);
             }
             established(inner.clone(), peer, conn, streams, session, early, inner.me).await;
             Ok(())
@@ -182,12 +199,44 @@ async fn connect(
 }
 
 /// Why no attempt worked, for the log.
-fn describe(errors: &[(SocketAddr, ConnectError)]) -> String {
+fn describe(errors: &[(Pair, ConnectError)]) -> String {
     if errors.iter().any(|(_, e)| matches!(e, ConnectError::Refused)) {
         return "the device did not recognise this one (is it still paired?)".into();
     }
     let each: Vec<String> = errors.iter().map(|(a, e)| format!("{a} ({e})")).collect();
     format!("tried {}", each.join(", "))
+}
+
+/// One pair. Through the relay: open a channel to the device's slot first, and close it again
+/// unless the attempt becomes the session.
+#[allow(clippy::too_many_arguments)]
+async fn attempt_pair(
+    inner: &Arc<Inner>,
+    peer: DeviceId,
+    pair: Pair,
+    pin: Option<[u8; 48]>,
+    keys: &[Zeroizing<[u8; 32]>],
+    tag: &[u8; 32],
+    race: &Race,
+    counters: u64,
+) -> Result<Ready, ConnectError> {
+    match pair {
+        Pair::Direct(addr) => attempt(inner, peer, addr, pin, keys, tag, race, counters).await,
+        Pair::Relay(slot) => {
+            // The device may have connected to this one in the meantime, directly: then the
+            // relay is not needed.
+            if lock(&inner.peers).get(&peer).is_some_and(|s| s.session.is_some()) {
+                return Err(ConnectError::Other("a session is up already".into()));
+            }
+            let addr = crate::coord::open_channel(inner, slot).await.map_err(ConnectError::Other)?;
+            let r = attempt(inner, peer, addr, pin, keys, tag, race, counters).await;
+            match &r {
+                Ok(ready) => crate::coord::close_channel_when_closed(inner, &ready.conn),
+                Err(_) => crate::coord::close_channel(inner, addr),
+            }
+            r
+        }
+    }
 }
 
 /// One address: with the current signaling key, then with the previous one if the device did
@@ -315,7 +364,9 @@ pub(crate) async fn accept(inner: Arc<Inner>, conn: Connection, mut streams: Str
     };
     match tokio::time::timeout(HANDSHAKE_TIMEOUT, drive_responder(Responder::new(cfg), &mut streams)).await {
         Ok(Ok((session, early))) => {
-            if let Some(s) = lock(&inner.peers).get_mut(&peer) {
+            if !qs_net::relay::is_relayed(from)
+                && let Some(s) = lock(&inner.peers).get_mut(&peer)
+            {
                 s.learn(from);
             }
             established(inner.clone(), peer, conn, streams, session, early, peer).await;
@@ -437,9 +488,18 @@ async fn established(
             return;
         };
         if let Some(old) = &slot.session {
-            // Simultaneous connections: keep the one opened by the lower device ID on both sides.
-            // A new connection from the same initiator replaces a stale one.
-            let keep_new = old.initiator == initiator || initiator < old.initiator;
+            // Simultaneous connections: both sides keep the same one. A new connection from the
+            // same initiator replaces a stale one. Otherwise a direct one is kept over a relayed
+            // one, and between two of a kind, the one opened by the lower device ID.
+            let new_direct = !qs_net::relay::is_relayed(conn.remote_address());
+            let old_direct = !qs_net::relay::is_relayed(old.conn.remote_address());
+            let keep_new = if old.initiator == initiator {
+                true
+            } else if new_direct != old_direct {
+                new_direct
+            } else {
+                initiator < old.initiator
+            };
             if !keep_new {
                 drop(peers);
                 conn.close(close_code::DUPLICATE.into(), b"");
@@ -461,10 +521,16 @@ async fn established(
         e.session_started();
     }
     let name = inner.peer_name(&peer);
+    let path = remote_address(&conn);
+    let via = if qs_net::relay::is_relayed(path) {
+        "through the coordination node's relay, which cannot read it".to_owned()
+    } else {
+        format!("direct to {path}")
+    };
     inner.log(
         "info",
         format!(
-            "Secure session {} with \"{name}\" ({}).",
+            "Secure session {} with \"{name}\" ({}), {via}.",
             hex(&session.session_id()[..4]),
             crate::service::suite_name(session.suite())
         ),
@@ -730,7 +796,18 @@ async fn run(
             () = wake.notified() => {}
             _ = tick.tick() => {
                 let now_path = remote_address(conn);
-                if now_path != path {
+                if qs_net::relay::is_relayed(now_path) {
+                    // The relay channel closed, or the connection to the node ended: the path is
+                    // gone, and waiting for QUIC's idle timeout would only delay the next one.
+                    // Under strict mode a relayed session must not carry on either.
+                    if !inner.node.relay().is_open(now_path) {
+                        clean = false;
+                        break;
+                    }
+                    if lock(&inner.coord).policy == PathPolicy::DirectOnly {
+                        let _ = session.close(0);
+                    }
+                } else if now_path != path {
                     path = now_path;
                     moved(&inner, &peer, now_path);
                 }

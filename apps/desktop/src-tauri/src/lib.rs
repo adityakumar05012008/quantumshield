@@ -10,8 +10,8 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use qs_core::{
-    Config, Core, CoreEvent, InviteInfo, LogEntry, ManualPairingInfo, MeInfo, NodeInfo, PeerInfo, SecurityLogInfo,
-    TransferInfo, TransferState,
+    Config, Core, CoreEvent, InviteInfo, LogEntry, ManualPairingInfo, MeInfo, NodeInfo, PathPolicy, PeerInfo,
+    SecurityLogInfo, TransferInfo, TransferState,
 };
 use qs_identity::RevocationReason;
 use serde::Serialize;
@@ -443,6 +443,13 @@ async fn set_node_enabled(state: State<'_, AppState>, enabled: bool) -> CmdResul
     state.core().await?.set_node_enabled(enabled).map_err(|e| e.0)
 }
 
+/// `allowed`: false for strict mode, where sessions take direct paths only.
+#[tauri::command]
+async fn set_relay_allowed(state: State<'_, AppState>, allowed: bool) -> CmdResult<NodeInfo> {
+    let policy = if allowed { PathPolicy::RelayAllowed } else { PathPolicy::DirectOnly };
+    state.core().await?.set_path_policy(policy).map_err(|e| e.0)
+}
+
 /// Development builds only: `QS_DATA_DIR` keeps the identity (and received files) in another
 /// folder, so a second copy can run beside an installed one without touching its identity.
 /// Release builds ignore it.
@@ -529,6 +536,7 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>, dirs: Option<Dirs>) -> Build
         node_info,
         set_node,
         set_node_enabled,
+        set_relay_allowed,
         pick_files,
     ])
 }

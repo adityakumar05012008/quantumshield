@@ -236,8 +236,8 @@ pub fn transfer() -> Vec<Vec<u8>> {
 }
 
 pub fn network() -> Vec<Vec<u8>> {
-    use qs_net::node::{ClaimStatus, FromNode, ToNode};
-    use qs_net::signal::{SignalBody, SignalPlaintext};
+    use qs_net::node::{ClaimStatus, FromNode, Offers, RelayFrame, RelayStatus, ToNode};
+    use qs_net::signal::{Candidate, CandidateKind, NatMapping, SignalBody, SignalPlaintext};
     let presence = SignalPlaintext {
         sender: [1; 32],
         counter: 1_796_852_449_000 * 1024,
@@ -260,6 +260,22 @@ pub fn network() -> Vec<Vec<u8>> {
             connect: true,
         },
     };
+    let paths = SignalPlaintext {
+        sender: [1; 32],
+        counter: 1_796_852_449_003 * 1024,
+        timestamp_ms: 1_796_852_449_003,
+        body: SignalBody::Paths {
+            cert_fp: [0xC3; 48],
+            candidates: vec![
+                Candidate { kind: CandidateKind::Reflexive, addr: "203.0.113.7:40000".parse().unwrap() },
+                Candidate { kind: CandidateKind::Host, addr: "192.168.1.20:47801".parse().unwrap() },
+            ],
+            connect: true,
+            nat: NatMapping::Dependent,
+            relay: Some([0x66; 32]),
+            seen: Some("198.51.100.4:41000".parse().unwrap()),
+        },
+    };
     let k = qs_fuzz::network_key();
     let fp = "c3".repeat(48);
     vec![
@@ -276,7 +292,13 @@ pub fn network() -> Vec<Vec<u8>> {
         tagged(
             4,
             node_frame(
-                (FromNode::Welcome { version: 1, observed: "203.0.113.7:47801".parse().unwrap() }).encode().unwrap(),
+                (FromNode::Welcome {
+                    version: 1,
+                    observed: "203.0.113.7:47801".parse().unwrap(),
+                    offers: Offers::default(),
+                })
+                .encode()
+                .unwrap(),
             ),
         ),
         tagged(
@@ -285,6 +307,33 @@ pub fn network() -> Vec<Vec<u8>> {
         ),
         tagged(5, format!("qsnode://node.example.org:47810/{fp}").into_bytes()),
         tagged(5, format!("qsnode://[2001:db8::1]:47810/{fp}").into_bytes()),
+        // Stage N3: the Paths signal, relay and probe frames, and version 2 of the node protocol.
+        tagged(0, paths.to_bytes().unwrap()),
+        tagged(1, k.seal(&[0x44; 32], &paths).unwrap()),
+        tagged(3, node_frame((ToNode::Listen { slot: [0x66; 32], token: [0x77; 32] }).encode().unwrap())),
+        tagged(3, node_frame((ToNode::Open { request: 9, slot: [0x66; 32] }).encode().unwrap())),
+        tagged(3, node_frame((ToNode::Close { channel: 3 }).encode().unwrap())),
+        tagged(
+            4,
+            node_frame(
+                (FromNode::Welcome {
+                    version: 2,
+                    observed: "[2001:db8::7]:40000".parse().unwrap(),
+                    offers: Offers { probe_port: 47811, relay: true },
+                })
+                .encode()
+                .unwrap(),
+            ),
+        ),
+        tagged(4, node_frame((FromNode::Listening { slot: [0x66; 32], status: RelayStatus::Ok }).encode().unwrap())),
+        tagged(4, node_frame((FromNode::Opened { request: 9, channel: 4, status: RelayStatus::Ok }).encode().unwrap())),
+        tagged(
+            4,
+            node_frame((FromNode::Opened { request: 9, channel: 0, status: RelayStatus::Absent }).encode().unwrap()),
+        ),
+        tagged(4, node_frame((FromNode::Closed { channel: 4 }).encode().unwrap())),
+        tagged(6, node_frame(RelayFrame::Start.encode().unwrap())),
+        tagged(6, node_frame((RelayFrame::Data { channel: 4, packet: vec![0xC0; 1200] }).encode().unwrap())),
     ]
 }
 
@@ -326,5 +375,7 @@ pub fn storage() -> Vec<Vec<u8>> {
     }
     w.u32(1).fixed(&[5; 32]).u8(0).u64(1_765_000_000_000);
     out.push(with(4, &w.into_bytes()));
+    out.push(with(5, &qs_core::fuzzing::network_settings_seed()));
+    out.push(with(5, &[1, 0]));
     out
 }

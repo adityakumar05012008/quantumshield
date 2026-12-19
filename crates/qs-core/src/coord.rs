@@ -9,25 +9,38 @@
 //! beacon: the device's addresses are learned, and it shows as online.
 //!
 //! **A signal before every session (F9).** Before connecting to a device, this one posts it a
-//! `Candidates` envelope with `connect` set, and the other device connects back at the same
-//! time, which also gets through many NATs. While a node is in use, a connection from an
-//! internet address is accepted only from an address a paired device announced in the last
+//! `Paths` envelope with `connect` set, and the other device connects back at the same time,
+//! which also gets through many NATs. While a node is in use, a connection from an internet
+//! address is accepted only from an address a paired device announced in the last
 //! [`EXPECT_FOR_MS`], or where a paired device was reached before ([`admits`]).
+//!
+//! **Version 2 of the node protocol (QS-DOC-05 §11).** After the welcome the device checks its
+//! NAT on the node's probe port ([`probe`]), and, while the path policy allows it and the node
+//! relays, opens the relay stream and holds a relay slot. `Paths` envelopes then carry the kind
+//! of each address, what the NAT does, and the slot; paired devices that cannot reach this one
+//! directly open a relay channel to it ([`open_channel`]).
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use qs_net::node::{ClaimStatus, FromNode, Mailbox, NodeAddress, ToNode, VERSION, read_frame, write_frame};
-use qs_net::signal::{DirKey, MAX_CANDIDATES, SignalBody, SignalPlaintext, check_fresh, envelope_tag, k_dir};
+use qs_net::node::{
+    ClaimStatus, FromNode, Mailbox, NodeAddress, Offers, RelayFrame, RelayStatus, Slot, ToNode, VERSION, read_frame,
+    read_relay_frame, write_frame,
+};
+use qs_net::relay::{RelaySocket, channel_of, virtual_addr};
+use qs_net::signal::{
+    Candidate, CandidateKind, DirKey, MAX_CANDIDATES, NatMapping, SignalBody, SignalPlaintext, check_fresh,
+    envelope_tag, k_dir,
+};
 use qs_proto::identity::DeviceId;
 use qs_wire::{Prefix, Reader, Writer};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use zeroize::Zeroizing;
 
 use crate::service::{Inner, lock};
-use crate::{CoreEvent, NodeInfo};
+use crate::{CoreEvent, NodeInfo, PathPolicy};
 
 /// How often each paired device is told where this one is. Under the 10-second window in which
 /// a device counts as online, like LAN beacons.
@@ -45,6 +58,10 @@ const RETRY_MAX: Duration = Duration::from_secs(60);
 const OUTBOX: usize = 256;
 /// Most announced addresses remembered for F9.
 const MAX_EXPECTED: usize = 1024;
+/// How long the node has to answer a relay channel request.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the probe port has to answer.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The user's node setting.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,7 +83,11 @@ pub(crate) enum LinkState {
 #[derive(Default)]
 pub(crate) struct NodeState {
     pub settings: Option<NodeSettings>,
+    /// Which paths sessions may take.
+    pub policy: PathPolicy,
     pub state: LinkState,
+    /// Counts connections to the node, so that late results of an earlier one are ignored.
+    pub link_id: u64,
     /// This device's address as the node sees it.
     pub observed: Option<SocketAddr>,
     pub problem: Option<String>,
@@ -76,6 +97,18 @@ pub(crate) struct NodeState {
     pub signalled: HashMap<DeviceId, u64>,
     /// Internet addresses paired devices announced, and until when they may connect (F9).
     pub expected: HashMap<IpAddr, u64>,
+    /// What the node offers, while connected.
+    pub offers: Offers,
+    /// What this device's NAT does, from the probe.
+    pub nat: NatMapping,
+    /// The relay connection's number ([`qs_net::relay`]) while this device holds its slot.
+    pub relay_link: Option<u32>,
+    /// Relay channel requests waiting for the node's answer.
+    pub opens: HashMap<u32, oneshot::Sender<Result<u32, RelayStatus>>>,
+    pub next_request: u32,
+    /// The public IPv4 address a paired device saw this one at, when it is not the one the node
+    /// reports (QS-VR-025).
+    pub disputed: Option<SocketAddr>,
 }
 
 impl NodeState {
@@ -86,12 +119,30 @@ impl NodeState {
             (_, LinkState::Connected) => "connected",
             (_, LinkState::Unreachable) => "unreachable",
         };
+        let connected = self.state == LinkState::Connected;
         NodeInfo {
             address: self.settings.as_ref().map(|s| s.address.to_string()),
             enabled: self.settings.as_ref().is_some_and(|s| s.enabled),
             state,
             observed: self.observed.map(|a| a.to_string()),
             problem: self.problem.clone(),
+            nat: match self.nat {
+                _ if !connected => "unknown",
+                NatMapping::Unknown => "unknown",
+                NatMapping::None => "none",
+                NatMapping::Independent => "independent",
+                NatMapping::Dependent => "dependent",
+            },
+            relay: connected && self.relay_link.is_some(),
+            relay_allowed: self.policy == PathPolicy::RelayAllowed,
+            check: self.disputed.filter(|_| connected).map(|a| {
+                format!(
+                    "A paired device sees this one at {}, not at the address the node reports. The node may be \
+                     misreporting it, or this network sends from more than one public address. Connections still \
+                     need the paired device's certificate and keys.",
+                    a.ip()
+                )
+            }),
         }
     }
 
@@ -101,46 +152,86 @@ impl NodeState {
     }
 }
 
+/// The network settings: the node, and the path policy.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Stored {
+    pub node: Option<NodeSettings>,
+    pub policy: PathPolicy,
+}
+
 /// Settings file (`network.db`, encrypted by the install):
-/// `uint8 version = 1 ‖ uint8 has_node ‖ [opaque address<1..1024> ‖ uint8 enabled]`.
-pub(crate) fn encode(s: Option<&NodeSettings>) -> Vec<u8> {
+///
+/// ```text
+/// uint8 version = 2 ‖ uint8 has_node ‖ [opaque address<1..1024> ‖ uint8 enabled] ‖ uint8 policy
+/// policy: 0 relay allowed, 1 direct only
+/// ```
+///
+/// Version 1 (stage N2) has no policy byte: the relay is allowed.
+pub(crate) fn encode(s: &Stored) -> Vec<u8> {
     let mut w = Writer::new();
-    w.u8(1);
-    match s {
+    w.u8(2);
+    match &s.node {
         None => {
             w.u8(0);
         }
-        Some(s) => {
+        Some(n) => {
             w.u8(1);
             // A node address is far shorter than the prefix allows.
-            let _ = w.vec(Prefix::U16, s.address.to_string().as_bytes());
-            w.u8(u8::from(s.enabled));
+            let _ = w.vec(Prefix::U16, n.address.to_string().as_bytes());
+            w.u8(u8::from(n.enabled));
         }
     }
+    w.u8(match s.policy {
+        PathPolicy::RelayAllowed => 0,
+        PathPolicy::DirectOnly => 1,
+    });
     w.into_bytes()
 }
 
-pub(crate) fn decode(b: &[u8]) -> Result<Option<NodeSettings>, String> {
+pub(crate) fn decode(b: &[u8]) -> Result<Stored, String> {
     if b.is_empty() {
-        return Ok(None);
+        return Ok(Stored::default());
     }
     let bad = |_| "malformed network settings".to_owned();
     let mut r = Reader::new(b);
-    if r.u8().map_err(bad)? != 1 {
+    let version = r.u8().map_err(bad)?;
+    if !(1..=2).contains(&version) {
         return Err("network settings from a newer version".into());
     }
-    let s = match r.u8().map_err(bad)? {
+    let node = match r.u8().map_err(bad)? {
         0 => None,
         1 => {
             let text = core::str::from_utf8(r.vec(Prefix::U16, 1, 1024).map_err(bad)?)
                 .map_err(|_| "malformed network settings")?;
             let address = NodeAddress::parse(text).ok_or("malformed network settings")?;
-            Some(NodeSettings { address, enabled: r.u8().map_err(bad)? == 1 })
+            let enabled = match r.u8().map_err(bad)? {
+                0 => false,
+                1 => true,
+                _ => return Err("malformed network settings".into()),
+            };
+            Some(NodeSettings { address, enabled })
         }
         _ => return Err("malformed network settings".into()),
     };
+    let policy = match version {
+        1 => PathPolicy::RelayAllowed,
+        _ => match r.u8().map_err(bad)? {
+            0 => PathPolicy::RelayAllowed,
+            1 => PathPolicy::DirectOnly,
+            _ => return Err("malformed network settings".into()),
+        },
+    };
     r.finish().map_err(bad)?;
-    Ok(s)
+    Ok(Stored { node, policy })
+}
+
+fn load(install: &mut qs_identity::Install) -> Result<Stored, crate::CoreError> {
+    let bytes = install.load_network().map_err(|e| crate::CoreError::new(e.to_string()))?;
+    decode(&bytes).map_err(crate::CoreError::new)
+}
+
+fn save(install: &mut qs_identity::Install, s: &Stored) -> Result<(), crate::CoreError> {
+    install.save_network(&encode(s)).map_err(|e| crate::CoreError::new(e.to_string()))
 }
 
 /// The node setting stored in `install`, as `(address, switched on)`: for the command-line tool,
@@ -149,8 +240,7 @@ pub(crate) fn decode(b: &[u8]) -> Result<Option<NodeSettings>, String> {
 /// # Errors
 /// The setting cannot be read.
 pub fn stored_node(install: &mut qs_identity::Install) -> Result<Option<(String, bool)>, crate::CoreError> {
-    let bytes = install.load_network().map_err(|e| crate::CoreError::new(e.to_string()))?;
-    Ok(decode(&bytes).map_err(crate::CoreError::new)?.map(|s| (s.address.to_string(), s.enabled)))
+    Ok(load(install)?.node.map(|s| (s.address.to_string(), s.enabled)))
 }
 
 /// Stores the node setting in `install` (see [`stored_node`]); `None`: no node. A running
@@ -163,14 +253,32 @@ pub fn store_node(
     address: Option<&str>,
     enabled: bool,
 ) -> Result<(), crate::CoreError> {
-    let settings = match address {
+    let node = match address {
         None => None,
         Some(a) => Some(NodeSettings {
             address: NodeAddress::parse(a).ok_or_else(|| crate::CoreError::new(BAD_ADDRESS))?,
             enabled,
         }),
     };
-    install.save_network(&encode(settings.as_ref())).map_err(|e| crate::CoreError::new(e.to_string()))
+    let s = Stored { node, ..load(install)? };
+    save(install, &s)
+}
+
+/// The path policy stored in `install`, for the command-line tool.
+///
+/// # Errors
+/// The setting cannot be read.
+pub fn stored_path_policy(install: &mut qs_identity::Install) -> Result<PathPolicy, crate::CoreError> {
+    Ok(load(install)?.policy)
+}
+
+/// Stores the path policy in `install`. A running service reads it when it starts.
+///
+/// # Errors
+/// The setting cannot be saved.
+pub fn store_path_policy(install: &mut qs_identity::Install, policy: PathPolicy) -> Result<(), crate::CoreError> {
+    let s = Stored { policy, ..load(install)? };
+    save(install, &s)
 }
 
 /// Shown for a malformed node address.
@@ -230,6 +338,11 @@ fn set_state(inner: &Inner, state: LinkState, problem: Option<String>) {
         if state != LinkState::Connected {
             st.observed = None;
             st.out = None;
+            st.offers = Offers::default();
+            st.nat = NatMapping::Unknown;
+            st.relay_link = None;
+            st.disputed = None;
+            st.opens.clear();
         }
     }
     changed(inner);
@@ -288,6 +401,49 @@ impl Drop for Link {
     }
 }
 
+/// The relay stream of a connection to the node, feeding this device's [`RelaySocket`]. When
+/// it stops, every relay channel of the connection is gone.
+struct RelayPump {
+    relay: Arc<RelaySocket>,
+    link: u32,
+    writer: tokio::task::JoinHandle<()>,
+    reader: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for RelayPump {
+    fn drop(&mut self) {
+        self.writer.abort();
+        self.reader.abort();
+        self.relay.detach(self.link);
+    }
+}
+
+/// Opens the relay stream on `conn` and connects it to this device's relay socket.
+async fn start_relay(inner: &Inner, conn: &quinn::Connection) -> Result<RelayPump, String> {
+    let (mut send, mut recv) = conn.open_bi().await.map_err(|e| e.to_string())?;
+    let start = RelayFrame::Start.encode().map_err(|e| e.to_string())?;
+    write_frame(&mut send, &start).await.map_err(|e| e.to_string())?;
+    let relay = inner.node.relay().clone();
+    let carrier = relay.attach();
+    let link = carrier.link;
+    let mut outgoing = carrier.outgoing;
+    let writer = tokio::spawn(async move {
+        while let Some(f) = outgoing.recv().await {
+            if write_frame(&mut send, &f).await.is_err() {
+                break;
+            }
+        }
+        let _ = send.finish();
+    });
+    let r = relay.clone();
+    let reader = tokio::spawn(async move {
+        while let Ok(Some(RelayFrame::Data { channel, packet })) = read_relay_frame(&mut recv).await {
+            r.deliver(link, channel, packet);
+        }
+    });
+    Ok(RelayPump { relay, link, writer, reader })
+}
+
 /// One connection to the node, until it fails. `Ok(true)`: it was up for a while.
 ///
 /// IPv4 first: the address the node sees over IPv4 is the one a NAT gives this device, which
@@ -302,34 +458,57 @@ async fn link(inner: &Arc<Inner>, address: &NodeAddress) -> Result<bool, String>
     for a in addrs {
         match tokio::time::timeout(CONNECT_TIMEOUT, inner.node.connect_node(a, address.fingerprint)).await {
             Ok(Ok(c)) => {
-                conn = Some(c);
+                conn = Some((c, a));
                 break;
             }
             Ok(Err(e)) => last = format!("cannot reach {}: {e}", address.host_port()),
             Err(_) => last = format!("{} did not answer", address.host_port()),
         }
     }
-    let conn = conn.ok_or(last)?;
+    let (conn, node_addr) = conn.ok_or(last)?;
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| e.to_string())?;
     let hello = (ToNode::Hello { version: VERSION }).encode().map_err(|e| e.to_string())?;
     write_frame(&mut send, &hello).await.map_err(|e| e.to_string())?;
-    let observed = match tokio::time::timeout(HELLO_TIMEOUT, read_frame(&mut recv)).await {
+    let (observed, offers) = match tokio::time::timeout(HELLO_TIMEOUT, read_frame(&mut recv)).await {
         Ok(Ok(Some((ty, body)))) => match FromNode::decode(ty, &body) {
-            Ok(FromNode::Welcome { version: VERSION, observed }) => observed,
+            Ok(FromNode::Welcome { version: VERSION, observed, offers }) => (observed, offers),
             _ => return Err("the node answered in a way this version does not understand".into()),
         },
+        Ok(Ok(None) | Err(_)) if conn.close_reason().is_some() => {
+            return Err("the node closed the connection: it may run an older version".into());
+        }
         _ => return Err("the node did not answer".into()),
     };
+    let policy = lock(&inner.coord).policy;
+    let use_relay = offers.relay && policy == PathPolicy::RelayAllowed;
+    let pump = if use_relay { Some(start_relay(inner, &conn).await?) } else { None };
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(OUTBOX);
-    {
+    let link_id = {
         let mut st = lock(&inner.coord);
         st.state = LinkState::Connected;
         st.problem = None;
         st.observed = Some(observed);
         st.out = Some(tx.clone());
+        st.offers = offers;
+        st.nat = NatMapping::Unknown;
+        st.relay_link = None;
+        st.disputed = None;
+        st.link_id = st.link_id.wrapping_add(1);
+        st.link_id
+    };
+    if pump.is_some()
+        && let Ok(f) = (ToNode::Listen { slot: inner.relay_slot, token: *inner.relay_token }).encode()
+    {
+        let _ = tx.try_send(f);
     }
     changed(inner);
     inner.log("info", format!("Connected to the coordination node at {}.", address.host_port()));
+    if !offers.relay && policy == PathPolicy::RelayAllowed {
+        inner.log(
+            "info",
+            "The coordination node does not relay: devices that cannot reach each other directly will not connect.",
+        );
+    }
     let writer = tokio::spawn(async move {
         while let Some(f) = rx.recv().await {
             if write_frame(&mut send, &f).await.is_err() {
@@ -339,10 +518,13 @@ async fn link(inner: &Arc<Inner>, address: &NodeAddress) -> Result<bool, String>
         let _ = send.finish();
     });
     let link = Link { conn, writer };
+    if offers.probe_port != 0 {
+        tokio::spawn(probe(inner.clone(), link_id, node_addr, offers.probe_port, address.fingerprint));
+    }
     let started = std::time::Instant::now();
     let mut claimed: HashMap<Mailbox, [u8; 32]> = HashMap::new();
     let mut inboxes: HashMap<Mailbox, (DeviceId, Arc<DirKey>)> = HashMap::new();
-    let mut warned = false;
+    let (mut warned, mut relay_warned) = (false, false);
     let mut tick = tokio::time::interval(ANNOUNCE_EVERY);
     let end = loop {
         tokio::select! {
@@ -354,14 +536,50 @@ async fn link(inner: &Arc<Inner>, address: &NodeAddress) -> Result<bool, String>
                 Ok(Some((ty, body))) => match FromNode::decode(ty, &body) {
                     Ok(FromNode::Deliver { envelope }) => received(inner, &inboxes, &envelope),
                     Ok(FromNode::Observed { observed }) => {
-                        lock(&inner.coord).observed = Some(observed);
+                        {
+                            let mut st = lock(&inner.coord);
+                            st.observed = Some(observed);
+                            st.disputed = None;
+                        }
                         changed(inner);
                         announce(inner, &tx, false, None);
+                        if offers.probe_port != 0 {
+                            tokio::spawn(probe(inner.clone(), link_id, node_addr, offers.probe_port, address.fingerprint));
+                        }
                     }
                     Ok(FromNode::Claimed { status: ClaimStatus::Taken | ClaimStatus::Limit, .. }) => {
                         if !warned {
                             warned = true;
                             inner.log("warning", "The coordination node refused a mailbox; messages from some paired devices may not arrive through it.");
+                        }
+                    }
+                    Ok(FromNode::Listening { slot, status }) if slot == inner.relay_slot => {
+                        if let (RelayStatus::Ok, Some(p)) = (status, &pump) {
+                            lock(&inner.coord).relay_link = Some(p.link);
+                            changed(inner);
+                            announce(inner, &tx, false, None);
+                        } else if !relay_warned {
+                            relay_warned = true;
+                            inner.log("warning", "The coordination node refused this device's relay slot: devices that cannot reach this one directly will not connect.");
+                        }
+                    }
+                    Ok(FromNode::Opened { request, channel, status }) => {
+                        let waiting = lock(&inner.coord).opens.remove(&request);
+                        let r = if status == RelayStatus::Ok { Ok(channel) } else { Err(status) };
+                        let unclaimed = match waiting {
+                            Some(w) => w.send(r).err().and_then(Result::ok),
+                            None => r.ok(),
+                        };
+                        // Nobody waits for this channel any more: close it again.
+                        if let Some(ch) = unclaimed
+                            && let Ok(f) = (ToNode::Close { channel: ch }).encode()
+                        {
+                            let _ = tx.try_send(f);
+                        }
+                    }
+                    Ok(FromNode::Closed { channel }) => {
+                        if let Some(p) = &pump {
+                            p.relay.close(p.link, channel);
                         }
                     }
                     Ok(_) => {}
@@ -372,10 +590,93 @@ async fn link(inner: &Arc<Inner>, address: &NodeAddress) -> Result<bool, String>
             },
         }
     };
+    drop(pump);
     drop(link);
     let reached = started.elapsed() > ANNOUNCE_EVERY;
     inner.log("warning", format!("Lost the connection to the coordination node ({end}). Trying again."));
     Ok(reached)
+}
+
+/// Checks what this device's NAT does (QS-DOC-05 §11.1): connects to the node's probe port from
+/// the same socket, and compares the address the probe port sees with the one the main port
+/// sees. A different port means the NAT gives each destination its own mapping. The result
+/// counts only while connection `link_id` to the node is up.
+async fn probe(inner: Arc<Inner>, link_id: u64, node: SocketAddr, port: u16, pin: [u8; 48]) {
+    let probe_addr = SocketAddr::new(node.ip(), port);
+    let seen = tokio::time::timeout(PROBE_TIMEOUT, async {
+        let conn = inner.node.connect_node(probe_addr, pin).await.ok()?;
+        let r = async {
+            let (mut send, mut recv) = conn.open_bi().await.ok()?;
+            write_frame(&mut send, &(ToNode::Hello { version: VERSION }).encode().ok()?).await.ok()?;
+            let (ty, body) = read_frame(&mut recv).await.ok()??;
+            match FromNode::decode(ty, &body).ok()? {
+                FromNode::Welcome { observed, .. } => Some(observed),
+                _ => None,
+            }
+        }
+        .await;
+        conn.close(0u32.into(), b"");
+        r
+    })
+    .await
+    .ok()
+    .flatten();
+    let own = own_addresses(&inner);
+    let nat = {
+        let mut st = lock(&inner.coord);
+        if st.link_id != link_id || st.state != LinkState::Connected {
+            return;
+        }
+        let Some(main) = st.observed else { return };
+        let nat = classify(main, seen, &own);
+        if st.nat == nat {
+            return;
+        }
+        st.nat = nat;
+        nat
+    };
+    changed(&inner);
+    let text = match nat {
+        NatMapping::Unknown => "could not be checked (the node's probe port did not answer)",
+        NatMapping::None => "none: the node sees this device's own address",
+        NatMapping::Independent => {
+            "one public address and port for every destination; other devices can usually reach this one"
+        }
+        NatMapping::Dependent => {
+            "a new public port for each destination; other devices usually cannot reach this one directly, so sessions with them go through the relay"
+        }
+    };
+    inner.log("info", format!("This network's NAT: {text}."));
+    // Not `if let Some(tx) = lock(..).out.clone()`: the guard would live through the block, and
+    // `announce` takes the lock again.
+    let out = lock(&inner.coord).out.clone();
+    if let Some(tx) = out {
+        announce(&inner, &tx, false, None);
+    }
+}
+
+/// What the NAT does, from the address the node's main port sees (`main`) and the one its
+/// probe port sees from the same socket (`probe`). `own`: this device's own addresses.
+pub(crate) fn classify(main: SocketAddr, probe: Option<SocketAddr>, own: &[SocketAddr]) -> NatMapping {
+    let main = qs_net::canonical(main);
+    match probe.map(qs_net::canonical) {
+        None => NatMapping::Unknown,
+        Some(p) if p != main => NatMapping::Dependent,
+        Some(_) if own.iter().any(|a| qs_net::canonical(*a) == main) => NatMapping::None,
+        Some(_) => NatMapping::Independent,
+    }
+}
+
+/// This device's own addresses with its QUIC port: what it advertises, and its interfaces'.
+fn own_addresses(inner: &Inner) -> Vec<SocketAddr> {
+    let mut v = inner.reachable_at();
+    if let Ok(local) = inner.node.local_addr() {
+        v.extend(crate::addr::local_addrs(local.is_ipv6()).into_iter().map(|ip| SocketAddr::new(ip, local.port())));
+        if !local.ip().is_unspecified() {
+            v.push(local);
+        }
+    }
+    v
 }
 
 /// The mailboxes this device receives in: one per paired device and signaling key (current and
@@ -419,27 +720,60 @@ fn claim(
     want.into_iter().map(|(m, (_, peer, dk))| (m, (peer, dk))).collect()
 }
 
-/// This device's addresses for devices on other networks: the one the node sees first, then the
-/// ones it has on its own networks (link-local IPv6 left out: its zone means nothing elsewhere).
-fn candidates(inner: &Inner) -> Vec<SocketAddr> {
-    let mut v: Vec<SocketAddr> = lock(&inner.coord).observed.into_iter().collect();
+/// This device's addresses for devices on other networks: the one the node sees first (or, if
+/// a paired device saw another public address, that one first), then the ones it has on its
+/// own networks (link-local IPv6 left out: its zone means nothing elsewhere).
+fn candidates(inner: &Inner) -> Vec<Candidate> {
+    let mut hosts = Vec::new();
     for a in inner.reachable_at() {
         let a = qs_net::invite::portable(a);
         let link_local = matches!(a, SocketAddr::V6(s) if s.ip().is_unicast_link_local());
-        if !link_local && !v.contains(&a) && qs_net::invite::is_listen_address(&a) {
-            v.push(a);
+        if !link_local && !hosts.contains(&a) && qs_net::invite::is_listen_address(&a) {
+            hosts.push(a);
         }
+    }
+    let (observed, disputed) = {
+        let st = lock(&inner.coord);
+        (st.observed, st.disputed)
+    };
+    let mut v: Vec<Candidate> = Vec::new();
+    let mut add = |kind, addr: SocketAddr| {
+        if qs_net::invite::is_listen_address(&addr) && !v.iter().any(|c| c.addr == addr) {
+            v.push(Candidate { kind, addr });
+        }
+    };
+    for a in disputed.into_iter().chain(observed) {
+        let kind = if hosts.contains(&a) { CandidateKind::Host } else { CandidateKind::Reflexive };
+        add(kind, a);
+    }
+    for a in hosts {
+        add(CandidateKind::Host, a);
     }
     v.truncate(MAX_CANDIDATES);
     v
 }
 
-/// Posts this device's candidates to every paired device, or only to `only`.
+/// This device's relay slot, while it holds it.
+fn relay_slot(inner: &Inner) -> Option<Slot> {
+    lock(&inner.coord).relay_link.map(|_| inner.relay_slot)
+}
+
+/// Where this device sees `peer` on a direct session over IPv4 from the internet, if one is up
+/// (the `seen` of [`SignalBody::Paths`]).
+fn seen(inner: &Inner, peer: &DeviceId) -> Option<SocketAddr> {
+    let peers = lock(&inner.peers);
+    let a = qs_net::quic::remote_address(&peers.get(peer)?.session.as_ref()?.conn);
+    (a.is_ipv4() && is_internet(a.ip())).then_some(a)
+}
+
+/// Posts this device's paths to every paired device, or only to `only`.
 fn announce(inner: &Inner, tx: &mpsc::Sender<Vec<u8>>, connect: bool, only: Option<DeviceId>) {
-    let addrs = candidates(inner);
-    if addrs.is_empty() {
+    let candidates = candidates(inner);
+    let relay = relay_slot(inner);
+    if candidates.is_empty() && relay.is_none() {
         return;
     }
+    let nat = lock(&inner.coord).nat;
     let cert_fp = *inner.node.cert_fingerprint();
     let keys: Vec<(DeviceId, Zeroizing<[u8; 32]>)> = {
         let install = lock(&inner.install);
@@ -459,7 +793,14 @@ fn announce(inner: &Inner, tx: &mpsc::Sender<Vec<u8>>, connect: bool, only: Opti
             sender: inner.me,
             counter: inner.counter.next(),
             timestamp_ms: qs_net::now_ms(),
-            body: SignalBody::Candidates { cert_fp, addrs: addrs.clone(), connect },
+            body: SignalBody::Paths {
+                cert_fp,
+                candidates: candidates.clone(),
+                connect,
+                nat,
+                relay,
+                seen: seen(inner, &peer),
+            },
         };
         if let Ok(envelope) = dk.seal(&mailbox, &pt)
             && let Ok(f) = (ToNode::Post { envelope }).encode()
@@ -498,11 +839,77 @@ fn received(inner: &Arc<Inner>, inboxes: &HashMap<Mailbox, (DeviceId, Arc<DirKey
     if !lock(&inner.node_replay).entry(*peer).or_default().accept(pt.counter) {
         return;
     }
-    let SignalBody::Candidates { cert_fp, addrs, connect } = pt.body else { return };
-    learned(inner, *peer, &addrs, cert_fp, connect);
+    match pt.body {
+        // Stage N2 devices.
+        SignalBody::Candidates { cert_fp, addrs, connect } => {
+            let paths = Paths { addrs, reflexive: Vec::new(), nat: NatMapping::Unknown, relay: None };
+            learned(inner, *peer, &paths, cert_fp, connect);
+        }
+        SignalBody::Paths { cert_fp, candidates, connect, nat, relay, seen } => {
+            let paths = Paths {
+                addrs: candidates.iter().map(|c| c.addr).collect(),
+                reflexive: candidates.iter().filter(|c| c.kind == CandidateKind::Reflexive).map(|c| c.addr).collect(),
+                nat,
+                relay,
+            };
+            if let Some(a) = seen {
+                check_seen(inner, *peer, a);
+            }
+            learned(inner, *peer, &paths, cert_fp, connect);
+        }
+        _ => {}
+    }
 }
 
-fn learned(inner: &Arc<Inner>, peer: DeviceId, addrs: &[SocketAddr], cert_fp: [u8; 48], connect: bool) {
+/// What a paired device announced about its paths.
+struct Paths {
+    addrs: Vec<SocketAddr>,
+    reflexive: Vec<SocketAddr>,
+    nat: NatMapping,
+    relay: Option<Slot>,
+}
+
+/// QS-VR-025: a paired device says where it sees this one, on a direct session over IPv4. If
+/// that is not the public IP address the node reports, the node may be misreporting it (or this
+/// network sends from several public addresses). The address the paired device saw is then
+/// announced first, and the user is told once.
+fn check_seen(inner: &Inner, peer: DeviceId, seen: SocketAddr) {
+    if !seen.is_ipv4() || !is_internet(seen.ip()) {
+        return;
+    }
+    let first = {
+        let mut st = lock(&inner.coord);
+        let Some(observed) = st.observed.filter(SocketAddr::is_ipv4) else { return };
+        if observed.ip() == seen.ip() {
+            if st.disputed.take().is_none() {
+                return;
+            }
+            None
+        } else {
+            if st.disputed.is_some_and(|d| d.ip() == seen.ip()) {
+                return;
+            }
+            st.disputed = Some(seen);
+            Some(observed)
+        }
+    };
+    changed(inner);
+    if let Some(observed) = first {
+        let name = inner.peer_name(&peer);
+        inner.log(
+            "warning",
+            format!(
+                "\"{name}\" sees this device at {}, but the coordination node reports {}. Paired devices are told \
+                 both. Connections still need each device's certificate and keys.",
+                seen.ip(),
+                observed.ip()
+            ),
+        );
+    }
+}
+
+fn learned(inner: &Arc<Inner>, peer: DeviceId, paths: &Paths, cert_fp: [u8; 48], connect: bool) {
+    let addrs = &paths.addrs;
     let now = qs_net::now_ms();
     {
         let mut st = lock(&inner.coord);
@@ -527,6 +934,10 @@ fn learned(inner: &Arc<Inner>, peer: DeviceId, addrs: &[SocketAddr], cert_fp: [u
         for a in addrs.iter().rev() {
             new |= s.learn(*a);
         }
+        new |= s.relay_slot != paths.relay && paths.relay.is_some();
+        s.relay_slot = paths.relay;
+        s.nat = paths.nat;
+        s.reflexive.clone_from(&paths.reflexive);
         if new || s.cert_fp != Some(cert_fp) || connect {
             s.next_try_ms = 0;
         }
@@ -542,6 +953,72 @@ fn learned(inner: &Arc<Inner>, peer: DeviceId, addrs: &[SocketAddr], cert_fp: [u
     if wants {
         crate::session::ensure_session(inner.clone(), peer);
     }
+}
+
+/// Opens a relay channel to `slot` (QS-DOC-05 §11.3) and returns its virtual address, to
+/// connect to through the relay endpoint. Close it with [`close_channel`].
+pub(crate) async fn open_channel(inner: &Inner, slot: Slot) -> Result<SocketAddr, String> {
+    let (rx, link, request) = {
+        let mut st = lock(&inner.coord);
+        let (Some(link), Some(tx)) = (st.relay_link, st.out.clone()) else {
+            return Err("the coordination node's relay is not in use".into());
+        };
+        st.next_request = st.next_request.wrapping_add(1);
+        let request = st.next_request;
+        let f = (ToNode::Open { request, slot }).encode().map_err(|e| e.to_string())?;
+        let (otx, orx) = oneshot::channel();
+        st.opens.insert(request, otx);
+        if tx.try_send(f).is_err() {
+            st.opens.remove(&request);
+            return Err("the connection to the coordination node is busy".into());
+        }
+        (orx, link, request)
+    };
+    match tokio::time::timeout(OPEN_TIMEOUT, rx).await {
+        Ok(Ok(Ok(channel))) => Ok(virtual_addr(link, channel)),
+        Ok(Ok(Err(status))) => Err(match status {
+            RelayStatus::Absent => "the device is not connected to the relay".into(),
+            RelayStatus::Limit => "the relay is at its limit".into(),
+            RelayStatus::Off => "the coordination node does not relay".into(),
+            RelayStatus::Ok | RelayStatus::Taken => "the relay refused the channel".into(),
+        }),
+        Ok(Err(_)) => Err("the connection to the coordination node ended".into()),
+        Err(_) => {
+            lock(&inner.coord).opens.remove(&request);
+            Err("the relay did not answer".into())
+        }
+    }
+}
+
+/// Closes the relay channel behind virtual address `addr`, if it is still open: the node tells
+/// the other end.
+pub(crate) fn close_channel(inner: &Inner, addr: SocketAddr) {
+    let Some((link, channel)) = channel_of(addr) else { return };
+    let relay = inner.node.relay();
+    if !relay.is_open(addr) {
+        return;
+    }
+    relay.close(link, channel);
+    let st = lock(&inner.coord);
+    if st.relay_link == Some(link)
+        && let Some(tx) = &st.out
+        && let Ok(f) = (ToNode::Close { channel }).encode()
+    {
+        let _ = tx.try_send(f);
+    }
+}
+
+/// Closes the relay channel of `conn` once the connection ends.
+pub(crate) fn close_channel_when_closed(inner: &Arc<Inner>, conn: &quinn::Connection) {
+    let addr = conn.remote_address();
+    if channel_of(addr).is_none() {
+        return;
+    }
+    let (inner, conn) = (inner.clone(), conn.clone());
+    tokio::spawn(async move {
+        conn.closed().await;
+        close_channel(&inner, addr);
+    });
 }
 
 #[cfg(test)]
@@ -576,17 +1053,46 @@ mod tests {
     #[test]
     fn settings_round_trip() {
         let fp = "cd".repeat(48);
-        let s = NodeSettings {
+        let n = NodeSettings {
             address: NodeAddress::parse(&format!("qsnode://node.example:47810/{fp}")).unwrap(),
             enabled: true,
         };
-        assert_eq!(decode(&encode(Some(&s))).unwrap(), Some(s.clone()));
-        let off = NodeSettings { enabled: false, ..s };
-        assert_eq!(decode(&encode(Some(&off))).unwrap(), Some(off));
-        assert_eq!(decode(&encode(None)).unwrap(), None);
-        assert_eq!(decode(&[]).unwrap(), None, "no file yet");
-        assert!(decode(&[2, 0]).is_err(), "a newer version");
-        assert!(decode(&[1, 0, 0]).is_err(), "trailing bytes");
+        let s = Stored { node: Some(n.clone()), policy: PathPolicy::RelayAllowed };
+        assert_eq!(decode(&encode(&s)).unwrap(), s);
+        let off = Stored { node: Some(NodeSettings { enabled: false, ..n.clone() }), policy: PathPolicy::DirectOnly };
+        assert_eq!(decode(&encode(&off)).unwrap(), off);
+        let none = Stored { node: None, policy: PathPolicy::DirectOnly };
+        assert_eq!(decode(&encode(&none)).unwrap(), none);
+        assert_eq!(decode(&[]).unwrap(), Stored::default(), "no file yet");
+        assert!(decode(&[3, 0, 0]).is_err(), "a newer version");
+        assert!(decode(&[2, 0, 0, 0]).is_err(), "trailing bytes");
+        assert!(decode(&[2, 0, 2]).is_err(), "an unknown policy");
+        assert!(decode(&[2, 0]).is_err(), "no policy");
+        // Version 1 (stage N2): no policy byte, the relay is allowed.
+        assert_eq!(decode(&[1, 0]).unwrap(), Stored::default());
+        let mut v1 = vec![1u8, 1];
+        let text = n.address.to_string();
+        v1.extend((text.len() as u16).to_be_bytes());
+        v1.extend(text.as_bytes());
+        v1.push(1);
+        assert_eq!(decode(&v1).unwrap(), Stored { node: Some(n), policy: PathPolicy::RelayAllowed });
+        assert!(decode(&[1, 0, 0]).is_err(), "trailing bytes in version 1");
+    }
+
+    #[test]
+    fn nat_behaviour_from_two_observations() {
+        let own = ["192.168.1.5:47801".parse().unwrap(), "[2001:db8::5]:47801".parse().unwrap()];
+        let a = |s: &str| -> SocketAddr { s.parse().unwrap() };
+        assert_eq!(classify(a("203.0.113.7:40000"), None, &own), NatMapping::Unknown);
+        assert_eq!(classify(a("203.0.113.7:40000"), Some(a("203.0.113.7:40001")), &own), NatMapping::Dependent);
+        assert_eq!(classify(a("203.0.113.7:40000"), Some(a("203.0.113.7:40000")), &own), NatMapping::Independent);
+        assert_eq!(classify(a("192.168.1.5:47801"), Some(a("192.168.1.5:47801")), &own), NatMapping::None);
+        assert_eq!(
+            classify(a("[2001:db8::5]:47801"), Some(a("[::ffff:192.168.1.5]:47801")), &own),
+            NatMapping::Dependent,
+            "another address altogether"
+        );
+        assert_eq!(classify(a("[::ffff:203.0.113.7]:4"), Some(a("203.0.113.7:4")), &own), NatMapping::Independent);
     }
 
     #[test]
