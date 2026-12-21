@@ -186,6 +186,42 @@ impl PresenceSocket {
         }
     }
 
+    /// Sends one beacon to each of `targets` as well, from the IPv4 socket (or the one socket of
+    /// [`PresenceSocket::bind_unicast`]), each copy with its own envelope from `seal` as in
+    /// [`PresenceSocket::send`]: for devices that multicast does not reach, such as those across
+    /// a mesh VPN. A target that socket cannot reach (IPv6 from an IPv4 socket) is skipped.
+    ///
+    /// # Errors
+    /// [`NetError::Io`] when there are targets and not one copy could be sent;
+    /// [`NetError::Protocol`] if a beacon is too large; any error from `seal`.
+    pub async fn send_to(
+        &self,
+        targets: &[SocketAddr],
+        mut seal: impl FnMut() -> Result<Vec<u8>, NetError>,
+    ) -> Result<(), NetError> {
+        if targets.is_empty() {
+            return Ok(());
+        }
+        let Some(c) = &self.main else { return Err(NetError::Io("no IPv4 presence socket".into())) };
+        let v6 = c.sock.local_addr().map_err(NetError::io)?.is_ipv6();
+        let (mut sent, mut failed) = (false, None);
+        for t in targets {
+            let dest = match (v6, t) {
+                (true, _) => mapped(*t),
+                (false, SocketAddr::V4(_)) => *t,
+                (false, SocketAddr::V6(_)) => continue,
+            };
+            match c.sock.send_to(&beacon(seal()?)?, dest).await {
+                Ok(_) => sent = true,
+                Err(e) => failed = Some(NetError::io(e)),
+            }
+        }
+        match failed {
+            Some(e) if !sent => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     /// The next beacon: its envelope and the address it came from (IPv4 as IPv4; IPv6
     /// link-local with the zone it arrived on). Other datagrams are skipped.
     ///

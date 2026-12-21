@@ -30,8 +30,9 @@ const PROBE_V4: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(192,
 ///   selection). With IPv6 privacy addresses on, that is a temporary address (RFC 8981), so an
 ///   invitation does not give out a long-lived one. Then a link-local address, without zone, of
 ///   the same interface.
-/// * IPv4, as before: private (RFC 1918) and link-local addresses, the one the system would send
-///   from first, then private ones before link-local ones.
+/// * IPv4: the one the system would send from first, then Tailscale's address (in the shared
+///   address space, `100.64.0.0/10`, on Tailscale's interface), then private (RFC 1918) ones, then
+///   link-local ones ([`order_ipv4`]).
 #[must_use]
 pub fn local_addrs(ipv6: bool) -> Vec<IpAddr> {
     let ifs = if_addrs::get_if_addrs().unwrap_or_default();
@@ -99,20 +100,90 @@ pub fn parse_address(text: &str) -> Option<SocketAddr> {
     [t.to_owned(), format!("{t}:{port}"), format!("[{t}]:{port}")].iter().find_map(|c| c.parse().ok())
 }
 
-/// Private and link-local IPv4 addresses: the system's preferred source address first, then
-/// private before link-local.
+/// Whether `a` is in the shared address space, `100.64.0.0/10` (RFC 6598). Carrier-grade NAT uses
+/// it inside a provider's network, and Tailscale gives each device of a tailnet an address in it,
+/// reachable from that tailnet's other devices wherever they are.
+#[must_use]
+pub(crate) fn is_shared(a: Ipv4Addr) -> bool {
+    let [x, y, ..] = a.octets();
+    x == 100 && (64..128).contains(&y)
+}
+
+/// Whether `a` is in Tailscale's IPv6 prefix, `fd7a:115c:a1e0::/48`: each device of a tailnet has
+/// an address in it, unless the tailnet turned IPv6 off.
+fn is_tailscale_v6(a: &Ipv6Addr) -> bool {
+    a.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0]
+}
+
+/// Whether the interface `name` is Tailscale's: it has an address in Tailscale's IPv6 prefix
+/// (`utun` on macOS and iOS, `tun0` on Android), or it is named after it (`tailscale0` on Linux,
+/// "Tailscale" on Windows). Telling it apart matters because a phone on a mobile network often has
+/// an address in the same range from its carrier, which no other device can reach.
+fn is_tailnet(ifs: &[Interface], name: &str) -> bool {
+    name.to_ascii_lowercase().contains("tailscale")
+        || ifs.iter().any(|i| i.name == name && matches!(i.ip(), IpAddr::V6(a) if is_tailscale_v6(&a)))
+}
+
+/// Whether this machine is in a tailnet now: it has a shared address ([`is_shared`]) on
+/// Tailscale's interface. Only then do presence beacons go to paired devices' shared addresses
+/// (QS-DOC-05 §5): Tailscale carries them there, where otherwise one could reach a stranger
+/// behind the same carrier's NAT.
+#[must_use]
+pub(crate) fn in_tailnet() -> bool {
+    let ifs = if_addrs::get_if_addrs().unwrap_or_default();
+    ifs.iter().any(|i| matches!(i.ip(), IpAddr::V4(a) if is_shared(a)) && is_tailnet(&ifs, &i.name))
+}
+
+/// An IPv4 address of this machine, as [`order_ipv4`] weighs it.
+#[derive(Debug, Clone, Copy)]
+struct Found {
+    addr: Ipv4Addr,
+    /// Its interface is up.
+    up: bool,
+    /// Its interface is Tailscale's ([`is_tailnet`]).
+    tailnet: bool,
+}
+
+/// This machine's IPv4 addresses for [`local_addrs`] ([`order_ipv4`]).
 fn ipv4s(ifs: &[Interface]) -> Vec<Ipv4Addr> {
-    let preferred = preferred_source(PROBE_V4);
-    let mut v: Vec<Ipv4Addr> = ifs
+    let found: Vec<Found> = ifs
         .iter()
         .filter_map(|i| match i.ip() {
-            // 169.254.x.x only on an interface that is up: Windows gives one to each unplugged
-            // adapter.
-            IpAddr::V4(a) if !a.is_loopback() && (a.is_private() || (a.is_link_local() && i.is_oper_up())) => Some(a),
-            _ => None,
+            IpAddr::V4(addr) => Some(Found { addr, up: i.is_oper_up(), tailnet: is_tailnet(ifs, &i.name) }),
+            IpAddr::V6(_) => None,
         })
         .collect();
-    v.sort_by_key(|a| (preferred != Some(IpAddr::V4(*a)), !a.is_private(), *a));
+    order_ipv4(&found, preferred_source(PROBE_V4))
+}
+
+/// Which IPv4 addresses another device may reach this one at, in order: `preferred` (the system's
+/// source address towards the internet) first, then Tailscale's (a shared address on its
+/// interface, which a second local network must not crowd out of an invitation), then private
+/// (RFC 1918) ones, then link-local ones. A shared address elsewhere, a carrier's, is left out:
+/// nothing outside the carrier's network can reach it.
+fn order_ipv4(found: &[Found], preferred: Option<IpAddr>) -> Vec<Ipv4Addr> {
+    let rank = |f: &Found| {
+        if is_shared(f.addr) {
+            0
+        } else if f.addr.is_private() {
+            1
+        } else {
+            2
+        }
+    };
+    let mut v: Vec<&Found> = found
+        .iter()
+        .filter(|f| {
+            !f.addr.is_loopback()
+                && (f.addr.is_private()
+                    || (is_shared(f.addr) && f.tailnet)
+                    // 169.254.x.x only on an interface that is up: Windows gives one to each
+                    // unplugged adapter.
+                    || (f.addr.is_link_local() && f.up))
+        })
+        .collect();
+    v.sort_by_key(|f| (preferred != Some(IpAddr::V4(f.addr)), rank(f), f.addr));
+    let mut v: Vec<Ipv4Addr> = v.into_iter().map(|f| f.addr).collect();
     v.dedup();
     v
 }
@@ -270,6 +341,51 @@ mod tests {
     fn link_local_addresses_lose_an_embedded_interface_index() {
         let kame: Ipv6Addr = "fe80:4::1c2d:3e4f:5a6b:7c8d".parse().unwrap();
         assert_eq!(plain_link_local(kame), "fe80::1c2d:3e4f:5a6b:7c8d".parse::<Ipv6Addr>().unwrap());
+    }
+
+    #[test]
+    fn tailscale_addresses_come_after_the_preferred_one() {
+        let v4 = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        for (a, shared) in [
+            ("100.64.0.0", true),
+            ("100.101.102.103", true),
+            ("100.127.255.255", true),
+            ("100.63.255.255", false),
+            ("100.128.0.0", false),
+            ("10.0.0.1", false),
+            ("192.168.1.5", false),
+        ] {
+            assert_eq!(is_shared(v4(a)), shared, "{a}");
+        }
+        assert!(is_tailscale_v6(&"fd7a:115c:a1e0::1234:5678".parse().unwrap()));
+        assert!(!is_tailscale_v6(&"fd7a:115c:a1e1::1".parse().unwrap()));
+        let f = |a: &str, up: bool, tailnet: bool| Found { addr: v4(a), up, tailnet };
+        let found = [
+            f("169.254.7.7", true, false),
+            f("192.168.1.5", true, false),
+            f("100.101.102.103", true, true),
+            f("10.0.0.9", true, false),
+            f("127.0.0.1", true, false),
+            f("203.0.113.9", true, false),
+            f("169.254.8.8", false, false),
+            // A carrier's shared address: no other device can reach it.
+            f("100.80.1.2", true, false),
+        ];
+        // The system's own source first; then Tailscale's address, before a second local network.
+        let preferred = Some(IpAddr::V4(v4("192.168.1.5")));
+        assert_eq!(
+            order_ipv4(&found, preferred),
+            [v4("192.168.1.5"), v4("100.101.102.103"), v4("10.0.0.9"), v4("169.254.7.7")]
+        );
+        // With an exit node, Tailscale's address is the source.
+        let preferred = Some(IpAddr::V4(v4("100.101.102.103")));
+        assert_eq!(order_ipv4(&found, preferred)[..2], [v4("100.101.102.103"), v4("10.0.0.9")]);
+        // An invitation keeps it: IPv6 and IPv4 take turns within four addresses.
+        let v6: Vec<IpAddr> = vec!["2001:db8::5".parse().unwrap(), "fe80::5".parse().unwrap()];
+        let v4s = order_ipv4(&found, Some(IpAddr::V4(v4("192.168.1.5"))));
+        let mut all = interleave(v6, v4s.into_iter().map(IpAddr::V4).collect());
+        all.truncate(MAX_INVITE_ADDRS);
+        assert!(all.contains(&IpAddr::V4(v4("100.101.102.103"))), "{all:?}");
     }
 
     #[test]

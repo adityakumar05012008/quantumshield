@@ -163,8 +163,9 @@ async fn paired_devices_find_each_other_through_a_node() {
     assert_eq!(info.address.as_deref(), Some(node.as_str()));
     b.set_node(Some(&node)).unwrap();
 
-    // The setting is kept (sealed: the node's address is not in the clear), and after a restart
-    // neither device knows where the other is: only the node can tell them.
+    // The setting is kept (sealed: the node's address is not in the clear). After a restart, both
+    // on new ports, the addresses each device kept for the other are out of date: only the node
+    // can tell them where the other is now.
     let a = restart(a, &d.0, "a", LOOPBACK).await;
     let b = restart(b, &d.0, "b", LOOPBACK).await;
     assert_eq!(a.node_info().address.as_deref(), Some(node.as_str()));

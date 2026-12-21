@@ -192,12 +192,12 @@ Evidence names a test, a document or an entry in the [vulnerability register](vu
 | ID | Entry point | Who can reach it |
 |---|---|---|
 | EP-1 | QUIC listener, UDP 47801 | Anyone who can send packets to the device (TB-3) |
-| EP-2 | Presence beacons, UDP 47802 (local multicast) | Anyone on the local network |
+| EP-2 | Presence beacons, UDP 47802 (local multicast, and directly to paired devices' Tailscale addresses) | Anyone on the local network; over Tailscale, the devices of the tailnet |
 | EP-3 | Pairing, by invitation or by address | Anyone on the network while a pairing window is open |
 | EP-4 | Session with a paired device: handshake, records, rekey | Paired, non-revoked devices (TB-5), and the network between them |
 | EP-5 | Offers and file data | Paired devices |
 | EP-6 | IPC from the web view to the Rust core | The app's own web view (TB-2) |
-| EP-7 | Stored state: identity, trust store, `history.db`, `pending.db`, security log | Anyone with access to the disk (TB-1) |
+| EP-7 | Stored state: identity, trust store, `history.db`, `pending.db`, `network.db` (node setting, strict mode, paired devices' last known addresses), security log | Anyone with access to the disk (TB-1) |
 | EP-8 | The received-files folder | The user and other programs |
 | EP-9 | Dependencies, CI and builds | Upstream maintainers, GitHub, the build machine (TB-6) |
 | EP-10 | The device's connection to a coordination node (QS-DOC-05 §9) | The node and whoever runs it (AD-3), and the network on the way |
@@ -215,6 +215,7 @@ Evidence names a test, a document or an entry in the [vulnerability register](vu
 | EP-1 | I | A port scan shows something listens (T-12) | Nothing beyond the port | ◐ | accepted (minor) |
 | EP-2 | S/T | Forged or replayed beacons | A beacon only says where to try; the session that follows must authenticate (EP-4) | ◐ | QS-DOC-05 |
 | EP-2 | I | Beacons reveal that a device is there and roughly how many pairings it has | Tags change every minute and do not name the paired devices | ◐ | known limitations §5 |
+| EP-2 | I | Direct beacons to a paired device's Tailscale address reach someone else (on a carrier's NAT, the same range is in use) | Sent only while this device is in a tailnet, recognized by Tailscale's interface, and at most 2 addresses per paired device; sealed like every beacon | ◐ | `beacons_go_to_tailscale_addresses_only_from_inside_a_tailnet`; QS-DOC-05 §5 |
 | EP-2 | D | Beacon flood | A datagram with an unknown tag is dropped after one table lookup; a replayed real beacon after decryption and the replay check. The system drops what the device cannot take. In the load tests a flood cost the device 76–121% of one core | ✓ | `a_flood_of_discovery_beacons_is_dropped_and_the_paired_device_stays_visible` ([load tests](test-reports/load-tests.md)) |
 | EP-3 | S | Man in the middle at pairing (T-9) | An invitation carries the inviter's device ID and a 256-bit secret. Without one, both users compare fingerprints, and the app refuses to approve without that confirmation. | ✓ | Tamarin: agreement both ways and key secrecy for both pairing modes, plus a negative check showing the attack without the comparison (`formal/README.md`); QS-VR-015 |
 | EP-3 | S | The visual identicon of §9 item 2 | Not built: the full fingerprint is shown in groups instead | ✗ | (none) |
@@ -238,7 +239,7 @@ Evidence names a test, a document or an entry in the [vulnerability register](vu
 | EP-6 | S | The window is navigated to a remote page that imitates the app, for example to ask for the passphrase | The window may show only the app's own pages (navigation guard); CSP; commands only for the app's own pages | ✓ | QS-VR-021 |
 | EP-7 | T | Stored files changed or swapped | Sealed tables bound to device, table and seal count; the security log is MAC-chained | ✓ | fuzz target `storage`; QS-VR-006 |
 | EP-7 | R | Events denied or erased | Security log: changes, removals and reordering are detected. It is tamper-evident, not tamper-proof: restoring every log file together is not detected. | ◐ | known limitations §4 |
-| EP-7 | I | Disk theft (T-13, T-14) | Everything encrypted under a key from the passphrase (Argon2id, 256 MiB, t=3, p=4). Folder 0700 and files 0600 on macOS and Linux. | ✓ | `no_secret_is_stored_in_the_clear` |
+| EP-7 | I | Disk theft (T-13, T-14) | Everything encrypted under a key from the passphrase (Argon2id, 256 MiB, t=3, p=4), including where paired devices were last seen (`network.db`, since 2026-12-21). Folder 0700 and files 0600 on macOS and Linux. | ✓ | `no_secret_is_stored_in_the_clear`; `known_addresses_survive_a_restart` |
 | EP-7 | I | The KWK in the OS keystore (T-13) | Not built: the passphrase only | ✗ | QS-VR-008 |
 | EP-7 | I | Keys written to disk in a core dump after a crash (T-20) | Core-file limit 0 (soft and hard) at start-up; not dumpable on Linux and Android. Not on Windows. | ◐ | QS-VR-009 |
 | EP-7 | I | Other accounts on the computer list the data folder | Folder created 0700, and tightened at each unlock if an older build made it 0755 | ✓ | QS-VR-020 |
@@ -306,6 +307,7 @@ None of them exists, so none of them can be attacked yet. Each needs its own row
 | Signaling server (AD-3) | IPs of connecting devices, mailbox IDs, which mailbox signals which (and when), signaling message sizes, presence (if enabled) | Identity keys, device names, signaling contents (ICE candidates, cert fingerprints), anything about files |
 | TURN relay (AD-4) | Both peers' relayed IPs, timing, volume | Everything inside QUIC |
 | Paired peer | Your IP (on direct paths), device name, identity key, what you send it | Your other peers (unless in a shared group roster) |
+| Mesh VPN operator (Tailscale), if you use one | Which of your devices are online, which talk to each other and when; your devices' public IPs; when its relays carry the traffic, how much is sent | Device names, identity keys, file names, contents (inside both Tailscale's and QuantumShield's encryption) |
 | Group member | The group roster (device names, IDs), group transfers' manifests | Your pairwise transfers with others |
 
 ---

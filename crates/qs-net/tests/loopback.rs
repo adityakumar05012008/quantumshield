@@ -375,6 +375,48 @@ async fn each_copy_of_a_beacon_gets_its_own_envelope() {
     assert_eq!(got, vec![(vec![b'#', 1], true), (vec![b'#', 2], false)]);
 }
 
+/// Beacons sent straight to a device's address (over a mesh VPN such as Tailscale,
+/// QS-DOC-05 §5): each copy sealed on its own, IPv4 from a dual-stack socket in its mapped
+/// form, IPv6 skipped by an IPv4 socket, and nothing to send is no error.
+#[tokio::test]
+async fn beacons_go_straight_to_listed_addresses_too() {
+    let Some(port) = free_dual_port() else {
+        eprintln!("no dual-stack socket: skipped");
+        return;
+    };
+    let rx = PresenceSocket::bind_unicast(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)), Vec::new()).unwrap();
+    let to4 = SocketAddr::from(([127, 0, 0, 1], port));
+    let to6 = SocketAddr::from((Ipv6Addr::LOCALHOST, port));
+    let dual = PresenceSocket::bind_unicast(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)), Vec::new()).unwrap();
+    let mut sealed = 0u8;
+    let mut seal = || {
+        sealed += 1;
+        Ok(vec![b'@', sealed])
+    };
+    dual.send_to(&[to4, to6], &mut seal).await.unwrap();
+    dual.send_to(&[], &mut seal).await.unwrap();
+    assert_eq!(sealed, 2);
+    let mut got = Vec::new();
+    for _ in 0..2 {
+        let (beacon, src) = tokio::time::timeout(Duration::from_secs(3), rx.recv()).await.unwrap().unwrap();
+        got.push((beacon, src.is_ipv4()));
+    }
+    got.sort();
+    assert_eq!(got, vec![(vec![b'@', 1], true), (vec![b'@', 2], false)]);
+    // An IPv4 socket sends the IPv4 copy only.
+    let v4 = PresenceSocket::bind_unicast(loopback(), Vec::new()).unwrap();
+    let mut n = 0;
+    v4.send_to(&[to6, to4], || {
+        n += 1;
+        Ok(b"v4only".to_vec())
+    })
+    .await
+    .unwrap();
+    assert_eq!(n, 1);
+    let (beacon, src) = tokio::time::timeout(Duration::from_secs(3), rx.recv()).await.unwrap().unwrap();
+    assert_eq!((beacon.as_slice(), src.ip()), (b"v4only".as_slice(), std::net::IpAddr::from([127, 0, 0, 1])));
+}
+
 #[tokio::test]
 async fn presence_beacons_round_trip_over_ipv6_multicast() {
     // The loopback interface's index; the test joins the group there only, so nothing leaves

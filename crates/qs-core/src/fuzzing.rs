@@ -7,13 +7,19 @@ pub fn network_settings(bytes: &[u8]) -> Option<Vec<u8>> {
     crate::coord::decode(bytes).ok().map(|s| crate::coord::encode(&s))
 }
 
-/// A genuine `network.db` plaintext for seeds: a node, switched on, and strict mode.
+/// A genuine `network.db` plaintext for seeds: a node, switched on, strict mode, and two paired
+/// devices' known addresses (one of them a Tailscale address).
 #[must_use]
 pub fn network_settings_seed() -> Vec<u8> {
     let address = qs_net::node::NodeAddress::parse(&format!("qsnode://node.example:47810/{}", "cd".repeat(48)));
+    let a = |s: &str| s.parse::<std::net::SocketAddr>().ok();
     crate::coord::encode(&crate::coord::Stored {
         node: address.map(|address| crate::coord::NodeSettings { address, enabled: true }),
         policy: crate::PathPolicy::DirectOnly,
+        addrs: vec![
+            ([3; 32], [a("[2001:db8::5]:47801"), a("192.168.1.20:47801")].into_iter().flatten().collect()),
+            ([7; 32], [a("100.101.102.103:47801"), a("[fe80::1]:47801")].into_iter().flatten().collect()),
+        ],
     })
 }
 

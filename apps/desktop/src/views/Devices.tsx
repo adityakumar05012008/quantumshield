@@ -161,7 +161,8 @@ function SetAddress({ peer, onClose, notify }: { peer: PeerInfo; onClose: () => 
       <div className="stack">
         <p className="muted">
           Use this when the devices cannot find each other automatically (for example on networks that block discovery, or over
-          a VPN). The other device shows its address under <strong>This device</strong>.
+          a VPN such as Tailscale, whose addresses start with 100.). The other device shows its address under{" "}
+          <strong>This device</strong>. It is remembered after a restart.
         </p>
         <label>
           IP address (and port, if it is not 47801)

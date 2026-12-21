@@ -3,11 +3,11 @@
 | | |
 |---|---|
 | Document | QS-DOC-05 (required document #5) |
-| Status | **Draft v0.4, "Stage 4-lite" and private network stages N1, N2 and N3.** Implemented in `crates/qs-net`, `crates/qs-core` and `crates/qs-node`. Not externally reviewed. |
-| Date | 2026-12-18 (v0.1: 2026-12-10). v0.2 adds IPv6, parallel connection attempts, the path and round-trip time, and connection migration. v0.3 adds the coordination node (§9). v0.4 adds the NAT check, candidate pairs, the node's relay and strict mode (§11); ADR-0005 (Proposed) compares this relay with TURN and iroh. |
+| Status | **Draft v0.5, "Stage 4-lite", private network stages N1, N2 and N3, and Tailscale support.** Implemented in `crates/qs-net`, `crates/qs-core` and `crates/qs-node`. Not externally reviewed. |
+| Date | 2026-12-18 (v0.1: 2026-12-10). v0.2 adds IPv6, parallel connection attempts, the path and round-trip time, and connection migration. v0.3 adds the coordination node (§9). v0.4 adds the NAT check, candidate pairs, the node's relay and strict mode (§11); ADR-0005 (Proposed) compares this relay with TURN and iroh. v0.5 (2026-12-21) keeps known addresses across restarts (§3.6), lists a Tailscale address (§6) and sends beacons directly to paired devices' Tailscale addresses (§5). |
 | Depends on | QS-DOC-03 §3 (layers), §5 (pairing), §6 (signaling security), §7–§10 (QSH), QS-DOC-06 (transfers) |
 
-> This document fixes how two QuantumShield devices find each other and connect, over IPv6 or IPv4: directly on the same local network, at any address one of them can reach, or on different networks through a coordination node that passes sealed signals between them (§9). When no direct path works, the session's QUIC packets can go through the node's relay, which cannot read them (§11). It covers the transport (L0), the connection layout around QSH, the signaling envelope, LAN presence, the coordination node and its relay. **It does not cover** ICE as specified in RFC 8445, TURN, or networks that block UDP (§10). None of it has been tested on real networks yet (§8).
+> This document fixes how two QuantumShield devices find each other and connect, over IPv6 or IPv4: directly on the same local network, at any address one of them can reach (including over a mesh VPN such as Tailscale, §5), or on different networks through a coordination node that passes sealed signals between them (§9). When no direct path works, the session's QUIC packets can go through the node's relay, which cannot read them (§11). It covers the transport (L0), the connection layout around QSH, the signaling envelope, LAN presence, the coordination node and its relay. **It does not cover** ICE as specified in RFC 8445, TURN, or networks that block UDP (§10). None of it has been tested on real networks yet (§8).
 
 ---
 
@@ -143,6 +143,7 @@ A paired device may be known at several addresses: from the invitation or the pa
 * **Refusals.** With the certificate pinned, `UNKNOWN_PEER` from one attempt ends them all: the device itself says it does not know this one. Without a pin, that address may now belong to another device, so the other addresses are still tried.
 * **Pairing.** Joining by invitation tries the invitation's addresses in the same way, with QUIC only; pairing runs on the first connection that comes up.
 * **Learning.** The address each session runs over, on either side, is remembered first. If it changes during the session (migration, §2), the new address is remembered too.
+* **Kept across restarts.** Since 2026-12-21 the known addresses of each paired device are saved, newest first, in `network.db`, the file the node setting is in, sealed like every other table file of the install. They are written within 5 s of a change of what is known (a new order alone is no change, so that addresses taking turns in front do not mean a write every few seconds), and when the service stops (order included), and read back when it starts. Kept in one form: IPv6 without zone or flow label, IPv4-mapped addresses as IPv4, only addresses a device could listen at, never a relay path, at most 8 per device. Over a mesh VPN such as Tailscale (§5), or after **Set address**, no LAN beacon may ever say where a device is; before this, a restart forgot it.
 * **When.** A device connects to a paired device when it has something new for it (for example a transfer queued while the device was away), when that device signals that it is connecting (`connect`, §9.4), when a transfer to it was cut off (Resuming, below), or when the user asks. Offers still waiting for the other user's answer are sent again only on a session that starts for another reason, or 60 s after the last session ended. One round of attempts runs at a time per device.
 * **Backoff.** After a round fails, the device waits 5 s, then 10 s, 20 s, 40 s, and then 60 s between rounds until a session starts. These are the earliest times; background checks run every 5 s. The wait ends early when something suggests the device can be reached now: a new address, certificate or relay slot, a `connect` signal, a change the user makes, or the device heard from again (a beacon, §5, or an announcement through the node, §9.4) after at least 20 s without hearing from it. If a round is running when such a reason comes, one more round follows at once if it fails. Each reason ends one wait.
 * **Resuming.** If a session ends while this device is sending a file over it, and the session lasted at least 10 s, the device starts a new round 1 s later; after that the backoff applies. So a transfer cut off by an outage resumes within seconds of the path coming back if the path is back when the session ends, or once the other device is heard from again; otherwise it resumes at the next round. A session that ends sooner falls under the 60 s rule, so a path that carries QSH and then fails cannot make two devices reconnect in a loop. Only the sender reconnects. Two limits remain:
@@ -184,7 +185,8 @@ Every 3 seconds each device sends, for each paired device and each of the pair's
 
 * **239.255.81.49:47802**, organization-local IPv4 multicast, TTL 1;
 * **[ff12::5131]:47802**, a transient link-local IPv6 multicast group, hop limit 1, once on each LAN interface (up, not loopback, not a point-to-point tunnel). The device joins the group on the same interfaces and checks them every round;
-* any unicast addresses in `Config::presence_unicast` (used by tests).
+* any unicast addresses in `Config::presence_unicast` (used by tests);
+* **directly, to the paired device's Tailscale addresses**, while this device is in a tailnet and has no session with that device: its known addresses (§3.6) in the shared address space `100.64.0.0/10` (RFC 6598), at most 2, newest first, at port 47802. Tailscale numbers each device of a tailnet in that range and carries packets between them over any network, so these copies reach a paired device wherever it is, and multicast cannot cross it. "In a tailnet" means that this device has an address in `100.64.0.0/10` on Tailscale's interface: one that also has an address in Tailscale's IPv6 prefix `fd7a:115c:a1e0::/48`, or whose name contains "tailscale" (Linux, Windows). Otherwise none are sent: a phone on mobile data often has an address in the same range from its carrier's NAT, and there such a copy could reach a stranger. Sent from the IPv4 socket, so the receiver learns the sender's Tailscale address from where the copy came from.
 
 Each copy is sealed on its own, with its own counter from one block (§4). A receiver drops an envelope it has seen, so copies that shared one envelope would tell it only the first address they reached it at.
 
@@ -195,7 +197,7 @@ lan_tag(K, m) = HKDF-Expand-Label(HKDF-Extract("", K), "lan tag", uint64 m, 32),
 
 * **Receiving.** A device computes the tags it expects: each paired device, each of its keys, minutes m−1, m and m+1. It opens only envelopes with a matching tag. It then checks `sender`, the timestamp and the beacons' replay window (§4).
 * **Effect.** A valid beacon records the peer's address (the datagram's source IP and the announced port; a link-local IPv6 source keeps its zone, the interface it arrived on) and certificate fingerprint, and marks the peer online for 10 seconds. If the transfer engine has something for that peer, a session starts.
-* **What observers learn.** A device on the same network sees random-looking 32-byte tags that change every minute, from which IP addresses, at a fixed interval. It can count how many pairings a device has (beacons per interval) and see that QuantumShield is in use. It cannot tell which devices are paired with which, or link tags across minutes, without `K_sig`.
+* **What observers learn.** A device on the same network sees random-looking 32-byte tags that change every minute, from which IP addresses, at a fixed interval. It can count how many pairings a device has (beacons per interval) and see that QuantumShield is in use. It cannot tell which devices are paired with which, or link tags across minutes, without `K_sig`. Direct copies over Tailscale travel inside Tailscale's own encryption (WireGuard); Tailscale's relays (DERP), when they carry them, see only that encrypted traffic, and the other devices of the tailnet see only copies sent to them.
 * **Permissions.** On macOS 15 and later, sending multicast needs the user's "Local Network" permission. Without it, sends fail with `EHOSTUNREACH` and the app logs how to grant it. Without presence, a device can still connect to the address learned while pairing, or to an address entered by hand.
 
 ## 6. Invitations
@@ -210,7 +212,7 @@ address = <ipv4>:<port> | [<ipv6>]:<port>        (at most 4; the whole server_ur
 The invitation is secret and travels out of band, so the joiner pins the inviter's certificate from the first packet. The addresses take turns by family, IPv6 first:
 
 * **IPv6.** The global or unique local address the system would send from (source address selection, RFC 6724), on an interface that leads to the local network: not loopback, not a VPN tunnel. Where the system uses temporary addresses (RFC 8981), that is the current temporary one, so an invitation does not carry a long-lived address of the device; on the macOS test machine it was. Then one link-local address (`fe80::/64`) **without its zone**: an interface index means nothing on another device. The joiner tries it on each of its own LAN interfaces (§3.6).
-* **IPv4.** Private addresses (RFC 1918) first, then link-local ones (169.254/16) on interfaces that are up.
+* **IPv4.** The address the system would send from first; then the device's Tailscale address (in `100.64.0.0/10` on Tailscale's interface, §5), since 2026-12-21, so that a second local network cannot crowd it out; then private addresses (RFC 1918), then link-local ones (169.254/16) on interfaces that are up. A carrier's address in `100.64.0.0/10` is left out: nothing outside the carrier's network can reach it. The "Reachable at" list shows the same addresses.
 
 Addresses that do not fit in 255 bytes are left out, in order; four IPv6 addresses of the longest form do not all fit. A parser accepts only lists that fit, so what it reads re-encodes to the same text.
 
@@ -230,7 +232,9 @@ Addresses that do not fit in 255 bytes are left out, in order; four IPv6 address
   - A transfer cut off on a session that lasted at least 10 s adds one round, 1 s after the session ended.
 
   The responder's admission limits (§2.1) still apply to every connection.
-* **Addresses.** Invitations and beacons now include IPv6 addresses. A global IPv6 address can say more about a device than a private IPv4 address, which is why the temporary address is used where the system has one. Invitations stay secret; beacons stay on the local link.
+* **Addresses.** Invitations and beacons now include IPv6 addresses. A global IPv6 address can say more about a device than a private IPv4 address, which is why the temporary address is used where the system has one. Invitations stay secret; beacons stay on the local link, except the direct copies to a paired device's Tailscale addresses (§5), which go only from inside a tailnet.
+* **Addresses at rest.** Where paired devices were last seen is kept on disk (§3.6), sealed with the install's table key like the trust store, so it is as readable as the list of paired devices itself: not without the passphrase (or the key held by the OS keychain). A changed or damaged file, or one from a newer version, is refused when the service starts, which then starts without the node setting and the addresses, logs why, and leaves the file as it is until the user changes a network setting.
+* **Mesh VPNs.** Over Tailscale the devices' QUIC, TLS with X25519MLKEM768, the certificate pin, the envelopes and QSH run exactly as on a LAN, inside Tailscale's WireGuard tunnel. Tailscale's coordination server and relays are a third party the user chooses: they learn which of the user's devices talk and when, not what is sent. They cannot pair a device of their own (pairing needs the invitation or the comparison on both screens) or open a session as a paired device (that needs its keys). Addresses in `100.64.0.0/10` count as private, not internet, for admission (§9.5).
 * **Downgrade.** The transport offers no classical key exchange. QSH has its own downgrade protection (DOC-03 §7).
 * **Revocation.** A revoked device's keys are no longer tried (§3.2), so its connections end at `UNKNOWN_PEER` and it is told nothing more. Its node mailboxes are no longer claimed and it is sent no candidates (§9).
 * **The coordination node** sees addresses and timing, not identities or contents, and cannot make a device connect to the wrong device. While a node is in use, connections from internet addresses are accepted only after a signal (F9). See §9.5 and §9.6.
@@ -260,7 +264,7 @@ All of these ran on one machine, over loopback. Not yet tested: two real machine
 Stage N2 (2026-12-18) added tests for:
 - the node protocol: frames, envelope sizes and node addresses (`crates/qs-net`), and a real node on loopback (`crates/qs-node/tests/node.rs`): delivery, envelopes waiting for a claim, token binding and the latest holder, release when a connection closes, every limit, the queue time limit, protocol errors, the certificate pin and ALPN, and the observed address after the device moves to a new socket;
 - the node key file: encrypted, owner-only, never overwritten, refused with a wrong passphrase, a changed byte or weak parameters;
-- two devices that know no address of each other after a restart, with LAN discovery off, finding each other through a real node and sending files both ways (`crates/qs-core/tests/node.rs`);
+- two devices restarted on new ports, with LAN discovery off, so that no address either knows of the other works (since 2026-12-21 each keeps the other's old one, §3.6), finding each other through a real node and sending files both ways (`crates/qs-core/tests/node.rs`);
 - a dishonest node that drops posts, injects random and altered envelopes, reports another device's address as each device's own, and delivers everything again after a device stopped: no session forms with the wrong device (the device at the false address is one both trust), nothing forged is accepted, a replay does not show a stopped device as online, and once the node is honest again the transfer completes;
 - the node setting: sealed on disk (`network.db`), kept across restarts, set from the CLI (`qs node`).
 
@@ -292,6 +296,14 @@ Reconnect timing (2026-12-19) added tests for:
 - the strict-mode cut test above, which now waits at most 10 s for the transfer to resume.
 
 On one machine, over loopback.
+
+Tailscale support (2026-12-21) added tests for:
+- addresses: which IPv4 addresses are listed and in what order, with a Tailscale address kept within an invitation's four and a carrier's left out (unit tests in `crates/qs-core`);
+- `network.db` version 3: the known addresses round trip in one form, versions 1 and 2 still read, and every malformed form is refused (unit tests; the fuzz target's seed now has addresses);
+- which addresses get direct beacons, and only from inside a tailnet (unit test); a presence socket sending each direct copy with its own envelope, IPv4 from a dual-stack socket and IPv6 skipped by an IPv4 one (`crates/qs-net/tests/loopback.rs`);
+- a device that restarts and then reaches its paired device at the address it saved, with the address set by hand still listed first (`crates/qs-core/tests/two_devices.rs`).
+
+On one machine, over loopback. **Not yet tested over Tailscale itself**: two real devices in a tailnet, on different networks.
 
 ## 9. Coordination node (private network stage N2)
 

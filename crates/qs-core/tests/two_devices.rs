@@ -258,6 +258,55 @@ async fn pairing_survives_a_restart_and_a_wrong_passphrase_is_refused() {
     b.shutdown().await;
 }
 
+/// Where paired devices were last known to be is kept, sealed, across a restart (QS-DOC-05
+/// §3.6). Over a mesh VPN such as Tailscale no LAN beacon tells a restarted device where the
+/// other one is; without this, only Set address would.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn known_addresses_survive_a_restart() {
+    let d = Dir::new("addrs-restart");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "Bob").await;
+    pair(&a, &b).await;
+    // Set address as well: kept along with what pairing taught, newest first. (A is bound to
+    // loopback, so nothing is sent to this one.)
+    let vpn: std::net::SocketAddr = "100.101.102.103:47801".parse().unwrap();
+    a.set_peer_address(&b.me().device_id, vpn).unwrap();
+    a.shutdown().await;
+    drop(a);
+    let a = Core::unlock(cfg(&d.0, "a"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    assert_eq!(a.peers()[0].address, Some(vpn.to_string()));
+    // B kept running where it was, and A finds it there without being told.
+    let f = d.0.join("remembered.txt");
+    std::fs::write(&f, b"found again").unwrap();
+    transfer(&a, &b, vec![f]).await;
+    assert_eq!(std::fs::read(d.0.join("b/downloads/remembered.txt")).unwrap(), b"found again");
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// A `network.db` that cannot be read (damaged, or written by a newer version) is not written
+/// over just because addresses were learned: only a network setting the user changes replaces it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unreadable_network_file_is_left_alone() {
+    let d = Dir::new("network-unreadable");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "Bob").await;
+    pair(&a, &b).await;
+    a.shutdown().await;
+    drop(a);
+    let file = d.0.join("a/data/network.db");
+    let junk = b"not a sealed table file".to_vec();
+    std::fs::write(&file, &junk).unwrap();
+    let a = Core::unlock(cfg(&d.0, "a"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    assert!(a.log().iter().any(|l| l.message.contains("network settings could not be read")));
+    a.set_peer_address(&b.me().device_id, b.local_addr().unwrap()).unwrap();
+    // Background checks run every 5 s; a save would have happened by now.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    a.shutdown().await;
+    assert_eq!(std::fs::read(&file).unwrap(), junk);
+    b.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_send_to_two_devices_makes_independent_transfers() {
     let d = Dir::new("fanout");

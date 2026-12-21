@@ -133,7 +133,7 @@ Creating the keys takes a few seconds. After that, the app asks for the passphra
 
 ## 3. Pair two devices
 
-Both devices need QuantumShield and must be on the same network.
+Both devices need QuantumShield and must be on the same network, or both on Tailscale (section 6.2).
 
 1. On device A: **Devices → Add a device → Invite from this device.** A one-time invitation appears as a QR code, and as text (`QS1INV:…`) under **Show the invitation as text**. It is valid for 10 minutes.
 2. **If device B is a phone:** on the phone, choose **Devices → Add a device → Scan an invitation**, and point the camera at A's QR code. The first time, allow QuantumShield to use the camera. It connects as soon as it reads the code.
@@ -187,8 +187,8 @@ A's window closes after one device pairs, after 10 minutes, or after 3 attempts 
 2. On macOS, check System Settings → Privacy & Security → **Local Network**, and allow QuantumShield. On iOS, the same switch is in Settings → Privacy & Security → **Local Network**.
 3. Allow QuantumShield through any firewall: UDP 47801 (connections) and UDP 47802 (discovery).
 4. Some networks block discovery: guest Wi-Fi, "client isolation", some mesh systems. Use **Set address…** on the device card. Enter the other computer's address shown under its **This device → Reachable at**, for example `192.168.1.20:47801`.
-5. Over a VPN (for example WireGuard or Tailscale), use **Set address…** with the other device's VPN address.
-6. On different networks (home and work, or mobile data), use a coordination node: section 6.1.
+5. Over a VPN (for example WireGuard), use **Set address…** with the other device's VPN address. It is remembered, also after a restart.
+6. On different networks (home and work, or mobile data): Tailscale, with no server of your own (section 6.2), or a coordination node (section 6.1).
 
 **Activity** lists connection attempts, refusals and verification results, and **Security events only** filters them. What you did not do yourself, such as a refused connection or pairing request, a failed handshake, or a security log changed on disk, appears at once as a red alert. Security events are also kept on disk in the security log, so they are still listed after a restart. The **Security log** box at the top checks that the log on disk has not been changed; if it has, it says what was changed.
 
@@ -211,6 +211,27 @@ What to know:
 * **While a node is on**, this device accepts connections from the internet only from your devices on the same node. Devices on your own network, or on a VPN such as Tailscale, connect as before.
 * **Turn off** keeps the address; **Remove node** forgets it.
 
+### 6.2 Devices on other networks without a server: Tailscale
+
+[Tailscale](https://tailscale.com) is a separate service, free for personal use, that joins your own devices into one private network (a "tailnet") wherever each one is: home Wi-Fi, work, mobile data. QuantumShield works over it with no server of your own. Your files still travel end to end encrypted by QuantumShield, inside Tailscale's own encryption.
+
+1. Install Tailscale on each device (from tailscale.com/download, the App Store or Google Play) and sign in to **the same Tailscale account** on each. Leave it connected.
+2. Open QuantumShield. **This device → Reachable at** now also lists the device's Tailscale address, which starts with `100.`.
+3. Pair as usual (section 3). With Tailscale on both, the devices need not be on the same network: get the invitation text to the other device in a way you trust and paste it there, and it connects over Tailscale. Or pair by address (section 3.1) with the `100.` address.
+
+   Paired before you installed Tailscale? Once, on one of the devices, choose **Set address…** on the other device's card and enter that device's `100.` address.
+4. That is all. Paired devices on the same tailnet show as online wherever they are, and sending works as usual. Each device remembers where the others were, also after a restart.
+
+What to know:
+
+* **Tailscale is a third party.** Its coordination service learns which of your devices are online and which talk to each other, and when. When no direct path works, its relays carry the traffic, still encrypted. It cannot read your files, pair a device of its own with yours, or pass as one of your devices: that needs QuantumShield's keys and the fingerprint comparison.
+* **Speed** depends on the path Tailscale finds: directly between the devices, or through its relays, which can be slower. The Tailscale app shows which.
+* **Networks that block UDP:** Tailscale can still get through over its relays, where a coordination node cannot.
+* **Android** allows one VPN at a time, and Tailscale is one. On iOS and Android, keep Tailscale connected.
+* **Windows:** if other devices cannot reach this one over Tailscale, check that QuantumShield is allowed through Windows Firewall (Windows Security → Firewall & network protection → Allow an app through firewall).
+* **Strict mode** (section 6.1) is about the coordination node's relay only. Tailscale chooses its own paths.
+* **Not yet tested** between two real devices on different networks.
+
 ## 7. Where things are
 
 | | macOS | Windows | Linux | Android | iOS |
@@ -221,7 +242,7 @@ What to know:
 * The key files are encrypted under your passphrase. The trust store (paired devices) is encrypted and authenticated with a storage key, which is itself kept encrypted under your passphrase.
 * The transfer history (`history.db`) is encrypted the same way. It holds the last 500 finished transfers: device names, file names, sizes, notes, where received files were saved and their SHA-384 hashes. **Transfers → Clear history…** empties it.
 * Unfinished transfers (`pending.db`) are encrypted the same way, with their own key. They include the keys of those transfers, the paths of the files being sent, and which parts have arrived. Partly received files stay in a hidden `.qs-partial` folder inside the destination folder until they finish.
-* The coordination node setting (`network.db`), if you set one, is encrypted the same way.
+* The network settings (`network.db`) are encrypted the same way: the coordination node setting, if you set one, strict mode, and the addresses where your paired devices were last seen (at most 8 each), so that they can be found again after a restart.
 * The security log (`security.log`, `security.log.1` and `security.head`) is encrypted the same way, and each entry is chained to the one before it with a MAC. It holds pairings, refusals, revocations and failed checks, with device names and network addresses, never keys. It keeps about the last 2 MiB of entries.
 * Nothing else is stored. The rest of the activity log stays in memory only.
 * To remove QuantumShield completely, delete the app and the identity folder. Deleting the identity is permanent: you would pair again with a new one.
