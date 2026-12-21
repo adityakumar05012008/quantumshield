@@ -240,7 +240,14 @@ impl PresenceSocket {
                 (None, Some(m)) => m.sock.recv_from(&mut b).await.map(|(n, from)| (n, from, true)),
                 (None, None) => return Err(NetError::Io("no presence socket".into())),
             };
-            let (n, from, v6) = got.map_err(NetError::io)?;
+            let (n, from, v6) = match got {
+                Ok(x) => x,
+                // Windows reports an ICMP "port unreachable" for an earlier send, such as a beacon
+                // to a paired device whose app is closed, as an error on the next receive. It says
+                // nothing about this socket (quinn ignores it too).
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => continue,
+                Err(e) => return Err(NetError::io(e)),
+            };
             let datagram = if v6 { &b[..n] } else { &a[..n] };
             if let Some(env) = datagram.strip_prefix(MAGIC.as_slice()) {
                 return Ok((env.to_vec(), crate::canonical(from)));

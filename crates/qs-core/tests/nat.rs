@@ -155,7 +155,15 @@ impl NatSocket {
             (socket.clone(), sent_to.clone(), self.inbox_tx.clone(), self.kind.filtering, self.net.clone());
         self.runtime.spawn(async move {
             let mut buf = vec![0u8; 65_536];
-            while let Ok((n, from)) = s.recv_from(&mut buf).await {
+            loop {
+                let (n, from) = match s.recv_from(&mut buf).await {
+                    Ok(x) => x,
+                    // Windows reports an ICMP "port unreachable" for an earlier send (for example
+                    // to an address a device kept from before its restart) as an error on the next
+                    // receive. A NAT's mapping does not end for that, and quinn ignores it too.
+                    Err(e) if e.kind() == io::ErrorKind::ConnectionReset => continue,
+                    Err(_) => return,
+                };
                 if net.is_cut() || (filtering == Dependent && !seen.lock().unwrap().contains(&from)) {
                     continue;
                 }

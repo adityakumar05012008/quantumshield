@@ -277,6 +277,7 @@ All on one machine, over loopback, without Tailscale.
 | Review | Listing every 100.64.0.0/10 address would have listed a phone's carrier-NAT address. Sending beacons to every known 100.x address could then reach a stranger on the same carrier. | Only the shared address on Tailscale's interface is listed. Direct beacons go only while this device is in a tailnet, where Tailscale carries them. |
 | Review | Saving addresses would have written over a `network.db` that could not be read, for example one from a newer version after a downgrade. | It is left alone until the user changes a network setting (`an_unreadable_network_file_is_left_alone`). |
 | Review | A background save of addresses and a node setting changed by the user at the same moment could have written back the old node setting. | Writers of `network.db` take turns, and the new setting is in place before the next one reads it. |
+| CI on Windows: `a_port_restricted_cone_nat_and_a_symmetric_nat_need_the_relay` timed out | After a restart the device now also tries the address it kept from before, where nothing listens any more. Windows reports the ICMP "port unreachable" as an error on the socket's next receive (`WSAECONNRESET`), and the simulated NAT's receiver stopped at the first error, cutting the device off. quinn ignores that error, and so does a real NAT. | The simulated NAT carries on after it. The presence socket now skips it too: on Windows, a direct beacon to a paired device whose app is closed would otherwise pause discovery for 1 s each time. |
 
 ### 9.3 Not covered
 
