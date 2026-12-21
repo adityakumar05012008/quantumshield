@@ -17,6 +17,9 @@ use crate::service::{Inner, lock};
 /// How long the table of expected tags stays valid.
 const TAG_TABLE_TTL: Duration = Duration::from_secs(10);
 
+/// Most addresses one paired device's beacons go to directly ([`direct_targets`]).
+const MAX_DIRECT_BEACONS: usize = 2;
+
 /// What to check when beacons cannot be sent.
 #[cfg(target_os = "ios")]
 const LOCAL_NETWORK_HINT: &str = "Allow \"Local Network\" access for QuantumShield in Settings > Privacy & Security. \
@@ -43,7 +46,7 @@ pub(crate) async fn run(inner: Arc<Inner>, port: u16) {
         }
     };
     inner.discovery.store(true, Ordering::Relaxed);
-    tokio::spawn(send_loop(inner.clone(), sock.clone()));
+    tokio::spawn(send_loop(inner.clone(), sock.clone(), port));
     let mut stop = inner.shutdown.subscribe();
     let mut table: HashMap<[u8; TAG_LEN], (DeviceId, Arc<DirKey>)> = HashMap::new();
     let mut built = Instant::now().checked_sub(TAG_TABLE_TTL * 2).unwrap_or_else(Instant::now);
@@ -125,18 +128,51 @@ fn expected_tags(inner: &Inner) -> HashMap<[u8; TAG_LEN], (DeviceId, Arc<DirKey>
     map
 }
 
-async fn send_loop(inner: Arc<Inner>, sock: Arc<PresenceSocket>) {
+/// Where a paired device's beacons go besides the multicast groups (QS-DOC-05 §5): its known
+/// addresses in the shared address space, Tailscale's, newest first, at the presence `port`; at
+/// most [`MAX_DIRECT_BEACONS`]. None unless this device is in a tailnet (`in_tailnet`): then
+/// Tailscale carries them, where otherwise one could reach a stranger behind a carrier's NAT.
+pub(crate) fn direct_targets(known: &[SocketAddr], in_tailnet: bool, port: u16) -> Vec<SocketAddr> {
+    if !in_tailnet {
+        return Vec::new();
+    }
+    let mut v: Vec<SocketAddr> = Vec::new();
+    for a in known.iter().map(|a| qs_net::canonical(*a)) {
+        if let SocketAddr::V4(v4) = a
+            && crate::addr::is_shared(*v4.ip())
+        {
+            let to = SocketAddr::new(a.ip(), port);
+            if !v.contains(&to) {
+                v.push(to);
+            }
+        }
+    }
+    v.truncate(MAX_DIRECT_BEACONS);
+    v
+}
+
+async fn send_loop(inner: Arc<Inner>, sock: Arc<PresenceSocket>, port: u16) {
     let mut stop = inner.shutdown.subscribe();
     let mut tick = tokio::time::interval(BEACON_INTERVAL);
-    let mut warned = false;
+    let (mut warned, mut warned_direct) = (false, false);
     loop {
         tokio::select! {
             _ = tick.tick() => {}
             _ = stop.changed() => return,
         }
         let Ok(local) = inner.node.local_addr() else { continue };
-        // Interfaces come and go (Wi-Fi joins, a cable is plugged in): follow them.
+        // Interfaces come and go (Wi-Fi joins, a cable is plugged in, Tailscale connects): follow
+        // them.
         sock.set_ipv6_interfaces(&crate::addr::link_local_scopes());
+        let tailnet = crate::addr::in_tailnet();
+        // Not to a device with a session up: the session already shows it is there, and a phone's
+        // radio can rest.
+        let direct: HashMap<DeviceId, Vec<SocketAddr>> = lock(&inner.peers)
+            .iter()
+            .filter(|(_, s)| s.session.is_none())
+            .map(|(id, s)| (*id, direct_targets(&s.addrs, tailnet, port)))
+            .filter(|(_, v)| !v.is_empty())
+            .collect();
         let fp = *inner.node.cert_fingerprint();
         let keys: Vec<(DeviceId, zeroize::Zeroizing<[u8; 32]>)> = {
             let install = lock(&inner.install);
@@ -159,10 +195,11 @@ async fn send_loop(inner: Arc<Inner>, sock: Arc<PresenceSocket>) {
             let Ok(tag) = dk.lan_tag(m) else { continue };
             // A fresh envelope for each copy of the beacon, so each address it reaches the device
             // at counts; the copies' counters come from one block, so they can arrive in any order.
-            let copies = sock.copies() as u64;
+            let targets: &[SocketAddr] = direct.get(&peer).map_or(&[], Vec::as_slice);
+            let copies = (sock.copies() + targets.len()) as u64;
             let block = inner.counter.reserve(copies);
             let mut n = 0;
-            let seal = || {
+            let mut seal = || {
                 let counter = if n < copies { block + n } else { inner.counter.next() };
                 n += 1;
                 let pt = SignalPlaintext {
@@ -173,7 +210,7 @@ async fn send_loop(inner: Arc<Inner>, sock: Arc<PresenceSocket>) {
                 };
                 dk.seal(&tag, &pt)
             };
-            if let Err(e) = sock.send(seal).await
+            if let Err(e) = sock.send(&mut seal).await
                 && !warned
             {
                 {
@@ -184,6 +221,37 @@ async fn send_loop(inner: Arc<Inner>, sock: Arc<PresenceSocket>) {
                     );
                 }
             }
+            if let Err(e) = sock.send_to(targets, &mut seal).await
+                && !warned_direct
+            {
+                warned_direct = true;
+                inner.log("warning", format!("Cannot announce this device over Tailscale ({e})."));
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn beacons_go_to_tailscale_addresses_only_from_inside_a_tailnet() {
+        let a = |s: &str| -> SocketAddr { s.parse().unwrap() };
+        let known = [
+            a("192.168.1.20:47801"),
+            a("[::ffff:100.101.102.103]:47801"),
+            a("[2001:db8::7]:47801"),
+            a("100.101.102.103:47801"),
+            a("100.64.0.9:47801"),
+            a("100.70.0.1:47801"),
+        ];
+        assert_eq!(
+            direct_targets(&known, true, 47802),
+            [a("100.101.102.103:47802"), a("100.64.0.9:47802")],
+            "shared addresses only, at the presence port, newest first, each once, at most two"
+        );
+        assert!(direct_targets(&known, false, 47802).is_empty(), "not in a tailnet");
+        assert!(direct_targets(&[a("10.0.0.5:47801")], true, 47802).is_empty());
     }
 }

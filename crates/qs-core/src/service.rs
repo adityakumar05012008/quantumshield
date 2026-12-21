@@ -125,6 +125,14 @@ fn remember(addrs: &mut Vec<SocketAddr>, addr: SocketAddr) -> bool {
     !known
 }
 
+/// Whether `a` and `b` hold the same devices with the same addresses, in whatever order.
+fn same_places(a: &crate::coord::KnownAddrs, b: &crate::coord::KnownAddrs) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|((ia, la), (ib, lb))| ia == ib && la.len() == lb.len() && la.iter().all(|x| lb.contains(x)))
+}
+
 impl PeerSlot {
     fn new(cfg: &Config, me: DeviceId, peer: qs_proto::IdentityDocument) -> Self {
         let _ = cfg;
@@ -261,6 +269,12 @@ pub(crate) struct Inner {
     /// Unfinished transfers changed since `pending.db` was last written.
     pub pending_dirty: AtomicBool,
     pub pending_saved_ms: AtomicU64,
+    /// Paired devices' known addresses as `network.db` last kept them
+    /// ([`Inner::save_known_addrs`]); `None` if that file could not be read at startup (damaged,
+    /// or from a newer version), so that it is not written over until the user changes a network
+    /// setting. Held while `network.db` is written, so writers take turns and none saves an old
+    /// node setting.
+    pub addrs_saved: Mutex<Option<crate::coord::KnownAddrs>>,
 }
 
 impl Inner {
@@ -380,6 +394,45 @@ impl Inner {
             .and_then(|b| lock(&self.install).save_pending(&b).map_err(|e| e.to_string()));
         if let Err(e) = saved {
             self.log("warning", format!("Could not save unfinished transfers: {e}"));
+        }
+    }
+
+    /// Each paired device's known addresses, in the form `network.db` keeps them.
+    pub(crate) fn known_addrs(&self) -> crate::coord::KnownAddrs {
+        let peers = lock(&self.peers);
+        crate::coord::known_addrs(peers.iter().map(|(id, s)| (*id, s.addrs.clone())))
+    }
+
+    /// Whether a paired device gained or lost a known address since `network.db` was last
+    /// written. A new order alone does not count.
+    pub(crate) fn known_addrs_changed(&self) -> bool {
+        let saved = lock(&self.addrs_saved);
+        saved.as_ref().is_some_and(|before| !same_places(before, &self.known_addrs()))
+    }
+
+    /// Writes `network.db` again, with the node setting and path policy as they are, if a paired
+    /// device's known addresses changed (QS-DOC-05 §3.6); with `order_too`, also if only their
+    /// order did (once, when the service stops: addresses that take turns in front would otherwise
+    /// mean a write every few seconds). Blocking: it seals and writes the file.
+    pub(crate) fn save_known_addrs(&self, order_too: bool) {
+        let mut saved = lock(&self.addrs_saved);
+        let addrs = self.known_addrs();
+        let unchanged = |before: &crate::coord::KnownAddrs| {
+            if order_too { *before == addrs } else { same_places(before, &addrs) }
+        };
+        if saved.as_ref().is_none_or(unchanged) {
+            return;
+        }
+        let stored = {
+            let st = lock(&self.coord);
+            crate::coord::Stored { node: st.settings.clone(), policy: st.policy, addrs }
+        };
+        let result = lock(&self.install).save_network(&crate::coord::encode(&stored));
+        // Not tried again until the addresses change again: one warning per change at most.
+        *saved = Some(stored.addrs);
+        drop(saved);
+        if let Err(e) = result {
+            self.log("warning", format!("Could not save where paired devices can be reached: {e}"));
         }
     }
 
@@ -799,7 +852,7 @@ impl Core {
             Ok(p) => (p, None),
             Err(e) => (Vec::new(), Some(e)),
         };
-        let (peers, restored) = tokio::task::spawn_blocking(move || {
+        let (mut peers, restored) = tokio::task::spawn_blocking(move || {
             let now = qs_net::now_ms();
             let mut restored: Vec<(DeviceId, Result<RestoreReport, String>)> = Vec::new();
             for (peer, bytes) in pending {
@@ -839,6 +892,15 @@ impl Core {
                 Ok(s) => (s, None),
                 Err(e) => (crate::coord::Stored::default(), Some(e)),
             };
+        // Where paired devices were last known to be: over a mesh VPN, or after Set address, no
+        // beacon may ever say it (QS-DOC-05 §3.6).
+        for (id, addrs) in &network.addrs {
+            if let Some(slot) = peers.get_mut(id) {
+                for a in addrs.iter().rev() {
+                    slot.learn(*a);
+                }
+            }
+        }
         let (seclog, opened, seclog_error) = match install.open_security_log() {
             Ok((l, o)) => (Some(l), o, None),
             Err(e) => (None, OpenedLog::default(), Some(e.to_string())),
@@ -885,6 +947,7 @@ impl Core {
             discovery: AtomicBool::new(false),
             pending_dirty: AtomicBool::new(false),
             pending_saved_ms: AtomicU64::new(0),
+            addrs_saved: Mutex::new(node_problem.is_none().then_some(network.addrs)),
         });
         let listening = match inner.node.local_addr() {
             Ok(a) if a.ip() == IpAddr::V6(Ipv6Addr::UNSPECIFIED) => format!("UDP port {}, IPv6 and IPv4", a.port()),
@@ -913,7 +976,11 @@ impl Core {
         if let Some(e) = node_problem {
             inner.log(
                 "warning",
-                format!("The coordination node setting could not be read ({e}). Set the node again to use it."),
+                format!(
+                    "The network settings could not be read ({e}): the coordination node setting, strict mode and where \
+                     paired devices were last seen. The file is left as it is until a network setting is changed. Set \
+                     the node again to use it."
+                ),
             );
         }
         if let Some(e) = history_problem {
@@ -1568,20 +1635,32 @@ impl Core {
 
     fn save_node(&self, settings: Option<crate::coord::NodeSettings>) -> Result<NodeInfo, CoreError> {
         let policy = lock(&self.inner.coord).policy;
-        self.save_network(crate::coord::Stored { node: settings, policy })
+        self.save_network(settings, policy)
     }
 
-    fn save_network(&self, stored: crate::coord::Stored) -> Result<NodeInfo, CoreError> {
+    /// Saves the node setting and the path policy, with paired devices' known addresses as they
+    /// are now.
+    fn save_network(
+        &self,
+        node: Option<crate::coord::NodeSettings>,
+        policy: PathPolicy,
+    ) -> Result<NodeInfo, CoreError> {
+        // One writer at a time (`addrs_saved`), and the new setting in place before the next one
+        // reads it.
+        let mut saved = lock(&self.inner.addrs_saved);
+        let stored = crate::coord::Stored { node, policy, addrs: self.inner.known_addrs() };
         let bytes = crate::coord::encode(&stored);
         lock(&self.inner.install)
             .save_network(&bytes)
             .map_err(|e| CoreError::new(format!("Cannot save the setting: {e}")))?;
+        *saved = Some(stored.addrs);
         let info = {
             let mut st = lock(&self.inner.coord);
             st.settings = stored.node;
             st.policy = stored.policy;
             st.info()
         };
+        drop(saved);
         self.inner.coord_changed.send_modify(|n| *n = n.wrapping_add(1));
         self.inner.emit(CoreEvent::NodeChanged(info.clone()));
         Ok(info)
@@ -1601,7 +1680,7 @@ impl Core {
     /// The setting cannot be saved.
     pub fn set_path_policy(&self, policy: PathPolicy) -> Result<NodeInfo, CoreError> {
         let node = lock(&self.inner.coord).settings.clone();
-        let info = self.save_network(crate::coord::Stored { node, policy })?;
+        let info = self.save_network(node, policy)?;
         // Try again at once, with the paths now allowed.
         for p in lock(&self.inner.peers).values_mut() {
             p.try_now();
@@ -1661,7 +1740,11 @@ impl Core {
         // decision come again from the sender; anything else that cannot be saved is recorded as
         // stopped.
         let inner = self.inner.clone();
-        let _ = tokio::task::spawn_blocking(move || inner.save_pending()).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            inner.save_pending();
+            inner.save_known_addrs(true);
+        })
+        .await;
         let engines: HashMap<String, Arc<PeerShared>> =
             lock(&self.inner.peers).iter().map(|(id, s)| (hex(id), s.shared.clone())).collect();
         let open: Vec<([u8; 32], String)> = lock(&self.inner.transfers)
@@ -1867,6 +1950,10 @@ async fn housekeeping(inner: Arc<Inner>) {
         {
             let i = inner.clone();
             let _ = tokio::task::spawn_blocking(move || i.save_pending()).await;
+        }
+        if inner.known_addrs_changed() {
+            let i = inner.clone();
+            let _ = tokio::task::spawn_blocking(move || i.save_known_addrs(false)).await;
         }
         let i = inner.clone();
         let _ = tokio::task::spawn_blocking(move || i.flush_seclog(false)).await;

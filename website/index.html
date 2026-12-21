@@ -142,7 +142,7 @@
           <li class="card reveal">
             <span class="card-num" aria-hidden="true">03</span>
             <h3>Direct communication</h3>
-            <p>Devices connect to each other directly over QUIC: on the same local network, over a VPN, or across the internet after a coordination node, which anyone can run, has told them where to connect. When no direct path works, the node relays the encrypted connection without being able to read it. The node and its relay have been tested on one computer only, with simulated networks.</p>
+            <p>Devices connect to each other directly over QUIC: on the same local network, over a VPN such as Tailscale (no server of your own needed), or across the internet after a coordination node, which anyone can run, has told them where to connect. When no direct path works, the node relays the encrypted connection without being able to read it. The node and its relay have been tested on one computer only, with simulated networks.</p>
           </li>
         </ul>
       </div>
@@ -492,12 +492,12 @@
             </ol>
           </div>
         </div>
-        <p class="prose">On one network, no server is involved at all. Across the internet, devices use a coordination node that anyone can run, and QuantumShield treats it as untrusted: it passes sealed messages and, when no direct path works, relays encrypted packets. It never holds your keys or your files in readable form, though it does see addresses, timing and volume.</p>
+        <p class="prose">On one network, no server is involved at all. Across the internet, devices use Tailscale, a separate service that links your own devices, or a coordination node that anyone can run. QuantumShield treats both as untrusted: they carry packets that QuantumShield has already encrypted end to end. Neither holds your keys or your files in readable form, though both see addresses, timing and volume.</p>
 
         <h3 class="subhead">What it cannot protect you from</h3>
         <ul class="limits" role="list">
           <li><strong>A compromised device.</strong> Malware on your computer can read files before they are encrypted and after they are decrypted, and can capture your passphrase.</li>
-          <li><strong>Metadata.</strong> On the local network, presence beacons show that a QuantumShield device is at an IP address. A coordination node sees your devices' internet addresses and when they are online, and, when it relays, how much they send. File sizes are padded only to the chunk size, and timing is not hidden.</li>
+          <li><strong>Metadata.</strong> On the local network, presence beacons show that a QuantumShield device is at an IP address. A coordination node, or Tailscale if you use it, sees your devices' internet addresses, when they are online and which of them talk to each other, and, when it relays, how much they send. File sizes are padded only to the chunk size, and timing is not hidden.</li>
           <li><strong>Availability.</strong> Floods from many senders, or a saturated network link, can stop devices connecting until they end.</li>
           <li><strong>Mistakes in the code.</strong> There has been no independent audit or penetration test. Internal tests are not an audit.</li>
         </ul>
@@ -522,6 +522,7 @@
               <li><strong>A symbolic Tamarin model</strong> of the QSH handshake and both ways of pairing: 17 lemmas verified. It is not a computational proof, and it does not model rekeying, transfers or the network layer.</li>
               <li><strong>Load tests:</strong> floods of discovery beacons and connections over loopback, on one Mac and in CI. Paired devices kept working. Not tested over a real network or by outside testers.</li>
               <li><strong>The coordination node and its relay,</strong> over loopback with simulated NATs, including a dishonest node and strict mode (direct paths only). Not yet on a public server or between real networks.</li>
+              <li><strong>Tailscale support</strong> (addresses listed and kept across restarts, devices announcing themselves to each other's Tailscale addresses), over loopback on one computer. Not yet over Tailscale between real networks.</li>
               <li><strong>The apps, by hand,</strong> on macOS, Windows, Linux, Android and iOS, and the <code>qs</code> command-line client.</li>
             </ul>
           </div>
@@ -805,7 +806,7 @@
           </details>
           <details>
             <summary>Can files be transferred directly between computers?</summary>
-            <p>Yes, whenever the networks allow it. On the same local network, or over a VPN such as WireGuard or Tailscale, devices connect directly. On different networks, a coordination node that anyone can run tells them where to connect; when no direct path works, it relays their encrypted connection, and strict mode turns that off. The node and relay have been tested on one computer only, with simulated networks. Discovery uses multicast; where a network blocks it, you can enter the other device's address.</p>
+            <p>Yes, whenever the networks allow it. On the same local network, devices connect directly. On different networks there are two ways. Install Tailscale on each device: with no server of your own, paired devices find each other at their Tailscale addresses wherever they are. Or use a coordination node that anyone can run: it tells them where to connect, and when no direct path works it relays their encrypted connection (strict mode turns that off). Both have been tested on one computer only, not yet between real networks. Discovery uses multicast; where a network blocks it, you can enter the other device's address.</p>
           </details>
           <details>
             <summary>Can I connect multiple devices?</summary>

@@ -336,7 +336,7 @@ export function ThisDevice({ me, downloadDir, onLock }: { me: MeInfo; downloadDi
             )}
             <p className="hint">
               QUIC over UDP, TLS 1.3 with X25519MLKEM768. If another device cannot find this one, enter one of these under its
-              Devices → Set address.
+              Devices → Set address. With Tailscale on, its address (100.x.x.x) is listed too, for devices on other networks.
             </p>
           </div>
           <div>

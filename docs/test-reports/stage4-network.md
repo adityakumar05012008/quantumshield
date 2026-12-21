@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Date | 2026-12-10; stage N1 added 2026-12-18 (§6), stage N3 2026-12-19 (§7), reconnecting after a cut 2026-12-19 (§8) |
+| Date | 2026-12-10; stage N1 added 2026-12-18 (§6), stage N3 2026-12-19 (§7), reconnecting after a cut 2026-12-19 (§8), Tailscale support 2026-12-21 (§9) |
 | Stage | 4 (networking), the part that needs no server: QUIC transport, direct connections, LAN presence, the service shared by the CLI and the desktop app |
 | Spec | QS-DOC-05 Draft v0.1 (v0.2 for §6), QS-DOC-03 §3, §5, §6 |
 | Status | **Internal tests only.** Not a security audit and not externally reviewed. |
@@ -244,3 +244,45 @@ Checked against the old behaviour:
 * **The receiver does not reconnect**: only the sender does, as before.
 * **Real networks**, as in §7.3.
 
+## 9. Tailscale support (2026-12-21)
+
+**The problem.** Two devices on different networks could use a mesh VPN such as Tailscale only through **Set address…**, and three things got in the way:
+- the device's own Tailscale address (100.64.0.0/10) was not listed under "Reachable at" or in invitations: only private (RFC 1918) and link-local IPv4 addresses were;
+- beacons went to the LAN multicast groups only, which do not cross Tailscale, so a paired device never showed as online;
+- known addresses were kept in memory only, so a restart forgot them.
+
+**What changed** (QS-DOC-05 v0.5, §3.6, §5, §6):
+- **Tailscale's address is listed.** It is the shared-range address on Tailscale's own interface. That interface is recognized by an address in `fd7a:115c:a1e0::/48`, or by a name containing "tailscale". It comes right after the system's source address. A carrier's 100.x address is left out.
+- **Direct beacons.** While the device is in a tailnet, each paired device's beacons also go to its known 100.x addresses: at most 2, and none while a session with it is up.
+- **Known addresses are kept** in `network.db` version 3, sealed. They are written within 5 s of a change and when the service stops, and read back at startup. A file that cannot be read is left alone until a network setting changes.
+
+### 9.1 Results
+
+| Test | What it shows |
+|---|---|
+| `tailscale_addresses_come_after_the_preferred_one` (`addr.rs`) | The shared range is exactly 100.64.0.0/10, and Tailscale's IPv6 prefix is exactly `fd7a:115c:a1e0::/48`. Order: the system's source address, Tailscale's, private, then link-local on an interface that is up. Loopback, public, down link-local and a carrier's shared address are left out. With an exit node, Tailscale's address comes first. With two IPv6 addresses ahead of it, it still fits in an invitation's four. |
+| `settings_round_trip`, `known_addresses_round_trip_in_one_form` (`coord.rs`) | `network.db` version 3 round trips, and versions 1 and 2 still read. Addresses are kept in one form: by device ID, without zones, IPv4-mapped as IPv4, devices without addresses left out, at most 8. Unusable addresses, relay paths and repeats are dropped. Refused: devices out of order or repeated, zero or more than 8 addresses, an address twice, port 0, an unknown family, an IPv4-mapped address, a relay path, trailing bytes, a newer version. |
+| `seeds_round_trip` (`fuzzing.rs`), fuzz target `storage` | The `network.db` seed now has two devices' addresses, one of them a Tailscale address, and settles under re-encoding. |
+| `beacons_go_to_tailscale_addresses_only_from_inside_a_tailnet` (`presence.rs`) | Only shared-range IPv4 addresses (IPv4-mapped ones included) get direct beacons, at the presence port, newest first, each once, at most 2. None outside a tailnet. |
+| `beacons_go_straight_to_listed_addresses_too` (`qs-net/tests/loopback.rs`) | Each direct copy is sealed on its own and arrives. A dual-stack socket reaches IPv4 and IPv6 targets; an IPv4 socket skips IPv6 ones. An empty list sends nothing and is no error. |
+| `known_addresses_survive_a_restart` (`two_devices.rs`) | After pairing, A is given an address by hand (a 100.x address) and restarts. It lists that address first, and sends B a file at the address it saved, with no beacon and no Set address after the restart. |
+| `an_unreadable_network_file_is_left_alone` (`two_devices.rs`) | With `network.db` replaced by junk, A starts, says so in its log, and learns B's address. Six seconds later, past the 5 s background check, and after shutting down, the junk is still there byte for byte. |
+
+All on one machine, over loopback, without Tailscale.
+
+### 9.2 Problems found and fixed
+
+| Found by | Problem | Fix |
+|---|---|---|
+| Review | Listing every 100.64.0.0/10 address would have listed a phone's carrier-NAT address. Sending beacons to every known 100.x address could then reach a stranger on the same carrier. | Only the shared address on Tailscale's interface is listed. Direct beacons go only while this device is in a tailnet, where Tailscale carries them. |
+| Review | Saving addresses would have written over a `network.db` that could not be read, for example one from a newer version after a downgrade. | It is left alone until the user changes a network setting (`an_unreadable_network_file_is_left_alone`). |
+| Review | A background save of addresses and a node setting changed by the user at the same moment could have written back the old node setting. | Writers of `network.db` take turns, and the new setting is in place before the next one reads it. |
+| CI on Windows: `a_port_restricted_cone_nat_and_a_symmetric_nat_need_the_relay` timed out | After a restart the device now also tries the address it kept from before, where nothing listens any more. Windows reports the ICMP "port unreachable" as an error on the socket's next receive (`WSAECONNRESET`), and the simulated NAT's receiver stopped at the first error, cutting the device off. quinn ignores that error, and so does a real NAT. | The simulated NAT carries on after it. The presence socket now skips it too: on Windows, a direct beacon to a paired device whose app is closed would otherwise pause discovery for 1 s each time. |
+
+### 9.3 Not covered
+
+* **Tailscale itself.** No test runs over a real tailnet. Whether Tailscale's interface is recognized has not been checked on real devices: `utun` on macOS and iOS, `tun0` on Android, `tailscale0` on Linux, "Tailscale" on Windows.
+* **A tailnet with IPv6 turned off.** On macOS, iOS and Android its interface is then not recognized, so its address is not listed and no direct beacons go; **Set address…** still works. Not tested.
+* **Other mesh VPNs** (ZeroTier, NetBird, Headscale with other prefixes) are not recognized; **Set address…** works as before.
+* **Battery.** Phones send direct beacons every 3 s to each paired device they have no session with. The effect on battery is unmeasured.
+* **Windows Firewall** on the network Tailscale uses: not tested.

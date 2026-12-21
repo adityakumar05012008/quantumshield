@@ -152,24 +152,62 @@ impl NodeState {
     }
 }
 
-/// The network settings: the node, and the path policy.
+/// The network settings: the node, and the path policy; and where paired devices were last
+/// known to be.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Stored {
     pub node: Option<NodeSettings>,
     pub policy: PathPolicy,
+    /// Each paired device's known addresses, newest first, by device ID ([`known_addrs`]): kept
+    /// across restarts, so that devices that can reach each other only by address (over a mesh
+    /// VPN such as Tailscale, or after **Set address…**) still can (QS-DOC-05 §3.6).
+    pub addrs: KnownAddrs,
+}
+
+/// Paired devices' known addresses, newest first, each device once, by device ID.
+pub(crate) type KnownAddrs = Vec<(DeviceId, Vec<SocketAddr>)>;
+
+/// Most addresses kept for one device: as many as the running service knows.
+pub(crate) const MAX_STORED_ADDRS: usize = 8;
+
+/// The addresses to keep for each paired device, from what the service knows (`known`, each
+/// device's addresses newest first): IPv6 without zone or flow label, IPv4-mapped ones as IPv4,
+/// and only addresses a device could listen at; at most [`MAX_STORED_ADDRS`] each, by device
+/// ID, devices with none left out.
+pub(crate) fn known_addrs(known: impl IntoIterator<Item = (DeviceId, Vec<SocketAddr>)>) -> KnownAddrs {
+    let mut v: KnownAddrs = known
+        .into_iter()
+        .filter_map(|(id, addrs)| {
+            let mut kept: Vec<SocketAddr> = Vec::new();
+            for a in addrs.into_iter().map(qs_net::invite::portable) {
+                if qs_net::invite::is_listen_address(&a) && !qs_net::relay::is_relayed(a) && !kept.contains(&a) {
+                    kept.push(a);
+                }
+            }
+            kept.truncate(MAX_STORED_ADDRS);
+            (!kept.is_empty()).then_some((id, kept))
+        })
+        .collect();
+    v.sort_by_key(|(id, _)| *id);
+    v.dedup_by_key(|(id, _)| *id);
+    v
 }
 
 /// Settings file (`network.db`, encrypted by the install):
 ///
 /// ```text
-/// uint8 version = 2 ‖ uint8 has_node ‖ [opaque address<1..1024> ‖ uint8 enabled] ‖ uint8 policy
+/// uint8 version = 3 ‖ uint8 has_node ‖ [opaque address<1..1024> ‖ uint8 enabled] ‖ uint8 policy ‖
+/// uint16 devices ‖ devices × { opaque device_id[32] ‖ uint8 n ‖ n × Address }
 /// policy: 0 relay allowed, 1 direct only
+/// Address: uint8 family (4 | 6) ‖ opaque ip[4 | 16] ‖ uint16 port
 /// ```
 ///
-/// Version 1 (stage N2) has no policy byte: the relay is allowed.
+/// Devices are in ascending order of ID, each with 1 to [`MAX_STORED_ADDRS`] addresses, newest
+/// first. Version 1 (stage N2) has no policy byte, and the relay is allowed; versions 1 and 2 keep
+/// no addresses.
 pub(crate) fn encode(s: &Stored) -> Vec<u8> {
     let mut w = Writer::new();
-    w.u8(2);
+    w.u8(3);
     match &s.node {
         None => {
             w.u8(0);
@@ -185,7 +223,37 @@ pub(crate) fn encode(s: &Stored) -> Vec<u8> {
         PathPolicy::RelayAllowed => 0,
         PathPolicy::DirectOnly => 1,
     });
+    // `known_addrs` gives each device at most eight, and the devices in order, once each.
+    let addrs = known_addrs(s.addrs.iter().cloned());
+    w.u16(u16::try_from(addrs.len()).unwrap_or(u16::MAX));
+    for (id, list) in addrs.iter().take(usize::from(u16::MAX)) {
+        w.fixed(id);
+        w.u8(u8::try_from(list.len()).unwrap_or(0));
+        for a in list {
+            match a {
+                SocketAddr::V4(v4) => w.u8(4).fixed(&v4.ip().octets()),
+                SocketAddr::V6(v6) => w.u8(6).fixed(&v6.ip().octets()),
+            };
+            w.u16(a.port());
+        }
+    }
     w.into_bytes()
+}
+
+/// One stored address (see [`encode`]): only one a device could listen at, in the form
+/// [`known_addrs`] keeps.
+fn read_stored_addr(r: &mut Reader<'_>) -> Result<SocketAddr, String> {
+    let bad = |_| "malformed network settings".to_owned();
+    let ip = match r.u8().map_err(bad)? {
+        4 => IpAddr::from(r.fixed::<4>().map_err(bad)?),
+        6 => IpAddr::from(r.fixed::<16>().map_err(bad)?),
+        _ => return Err("malformed network settings".into()),
+    };
+    let a = SocketAddr::new(ip, r.u16().map_err(bad)?);
+    if qs_net::invite::portable(a) != a || !qs_net::invite::is_listen_address(&a) || qs_net::relay::is_relayed(a) {
+        return Err("malformed network settings".into());
+    }
+    Ok(a)
 }
 
 pub(crate) fn decode(b: &[u8]) -> Result<Stored, String> {
@@ -195,7 +263,7 @@ pub(crate) fn decode(b: &[u8]) -> Result<Stored, String> {
     let bad = |_| "malformed network settings".to_owned();
     let mut r = Reader::new(b);
     let version = r.u8().map_err(bad)?;
-    if !(1..=2).contains(&version) {
+    if !(1..=3).contains(&version) {
         return Err("network settings from a newer version".into());
     }
     let node = match r.u8().map_err(bad)? {
@@ -221,8 +289,31 @@ pub(crate) fn decode(b: &[u8]) -> Result<Stored, String> {
             _ => return Err("malformed network settings".into()),
         },
     };
+    let mut addrs: KnownAddrs = Vec::new();
+    if version >= 3 {
+        for _ in 0..r.u16().map_err(bad)? {
+            let id: DeviceId = r.fixed().map_err(bad)?;
+            // In ascending order, each device once.
+            if addrs.last().is_some_and(|(last, _)| *last >= id) {
+                return Err("malformed network settings".into());
+            }
+            let n = usize::from(r.u8().map_err(bad)?);
+            if !(1..=MAX_STORED_ADDRS).contains(&n) {
+                return Err("malformed network settings".into());
+            }
+            let mut list = Vec::with_capacity(n);
+            for _ in 0..n {
+                let a = read_stored_addr(&mut r)?;
+                if list.contains(&a) {
+                    return Err("malformed network settings".into());
+                }
+                list.push(a);
+            }
+            addrs.push((id, list));
+        }
+    }
     r.finish().map_err(bad)?;
-    Ok(Stored { node, policy })
+    Ok(Stored { node, policy, addrs })
 }
 
 fn load(install: &mut qs_identity::Install) -> Result<Stored, crate::CoreError> {
@@ -292,14 +383,12 @@ pub(crate) const BAD_ADDRESS: &str = "This is not a node address. One looks like
 pub(crate) fn is_internet(ip: IpAddr) -> bool {
     match qs_net::canonical(SocketAddr::new(ip, 0)).ip() {
         IpAddr::V4(v) => {
-            let [a, b, ..] = v.octets();
-            let shared = a == 100 && (64..128).contains(&b);
             !(v.is_private()
                 || v.is_loopback()
                 || v.is_link_local()
                 || v.is_unspecified()
                 || v.is_broadcast()
-                || shared)
+                || crate::addr::is_shared(v))
         }
         IpAddr::V6(v) => !(v.is_loopback() || v.is_unspecified() || v.is_unique_local() || v.is_unicast_link_local()),
     }
@@ -1057,16 +1146,24 @@ mod tests {
             address: NodeAddress::parse(&format!("qsnode://node.example:47810/{fp}")).unwrap(),
             enabled: true,
         };
-        let s = Stored { node: Some(n.clone()), policy: PathPolicy::RelayAllowed };
+        let s = Stored { node: Some(n.clone()), policy: PathPolicy::RelayAllowed, addrs: Vec::new() };
         assert_eq!(decode(&encode(&s)).unwrap(), s);
-        let off = Stored { node: Some(NodeSettings { enabled: false, ..n.clone() }), policy: PathPolicy::DirectOnly };
+        let off = Stored {
+            node: Some(NodeSettings { enabled: false, ..n.clone() }),
+            policy: PathPolicy::DirectOnly,
+            addrs: Vec::new(),
+        };
         assert_eq!(decode(&encode(&off)).unwrap(), off);
-        let none = Stored { node: None, policy: PathPolicy::DirectOnly };
+        let none = Stored { node: None, policy: PathPolicy::DirectOnly, addrs: Vec::new() };
         assert_eq!(decode(&encode(&none)).unwrap(), none);
         assert_eq!(decode(&[]).unwrap(), Stored::default(), "no file yet");
-        assert!(decode(&[3, 0, 0]).is_err(), "a newer version");
-        assert!(decode(&[2, 0, 0, 0]).is_err(), "trailing bytes");
-        assert!(decode(&[2, 0, 2]).is_err(), "an unknown policy");
+        assert!(decode(&[4, 0, 0, 0, 0]).is_err(), "a newer version");
+        assert!(decode(&[3, 0, 0, 0, 0, 0]).is_err(), "trailing bytes");
+        assert!(decode(&[3, 0, 2, 0, 0]).is_err(), "an unknown policy");
+        assert!(decode(&[3, 0, 0, 0]).is_err(), "no device count");
+        // Version 2 (stage N3): no addresses.
+        assert_eq!(decode(&[2, 0, 1]).unwrap(), Stored { policy: PathPolicy::DirectOnly, ..Stored::default() });
+        assert!(decode(&[2, 0, 0, 0]).is_err(), "trailing bytes in version 2");
         assert!(decode(&[2, 0]).is_err(), "no policy");
         // Version 1 (stage N2): no policy byte, the relay is allowed.
         assert_eq!(decode(&[1, 0]).unwrap(), Stored::default());
@@ -1075,8 +1172,72 @@ mod tests {
         v1.extend((text.len() as u16).to_be_bytes());
         v1.extend(text.as_bytes());
         v1.push(1);
-        assert_eq!(decode(&v1).unwrap(), Stored { node: Some(n), policy: PathPolicy::RelayAllowed });
+        assert_eq!(decode(&v1).unwrap(), Stored { node: Some(n), policy: PathPolicy::RelayAllowed, addrs: Vec::new() });
         assert!(decode(&[1, 0, 0]).is_err(), "trailing bytes in version 1");
+    }
+
+    #[test]
+    fn known_addresses_round_trip_in_one_form() {
+        let a = |s: &str| -> SocketAddr { s.parse().unwrap() };
+        let (x, y) = ([7u8; 32], [3u8; 32]);
+        let s = Stored {
+            node: None,
+            policy: PathPolicy::RelayAllowed,
+            addrs: vec![
+                (x, vec![a("100.101.102.103:47801"), a("[fe80::1%4]:47801"), a("[::ffff:192.168.1.20]:47801")]),
+                (y, vec![a("[2001:db8::5]:47801")]),
+                ([9; 32], Vec::new()),
+            ],
+        };
+        let back = decode(&encode(&s)).unwrap();
+        // By device ID; no zones, IPv4-mapped as IPv4; a device without addresses left out.
+        assert_eq!(
+            back.addrs,
+            [
+                (y, vec![a("[2001:db8::5]:47801")]),
+                (x, vec![a("100.101.102.103:47801"), a("[fe80::1]:47801"), a("192.168.1.20:47801")]),
+            ]
+        );
+        assert_eq!(encode(&back), encode(&s), "one form");
+        // What could not be listened at, a relay path, and repeats are not kept; at most eight.
+        let many: Vec<SocketAddr> = (1..=12).map(|i| a(&format!("10.0.0.{i}:47801"))).collect();
+        let s = Stored {
+            addrs: vec![(
+                x,
+                [
+                    vec![a("0.0.0.0:47801"), a("10.0.0.1:0"), qs_net::relay::virtual_addr(1, 2), a("10.0.0.1:47801")],
+                    many,
+                ]
+                .concat(),
+            )],
+            ..Stored::default()
+        };
+        let kept = &decode(&encode(&s)).unwrap().addrs[0].1;
+        assert_eq!(kept.len(), MAX_STORED_ADDRS);
+        assert_eq!(kept[..2], [a("10.0.0.1:47801"), a("10.0.0.2:47801")]);
+        // Strict decoding: one form only.
+        let one = |id: u8, addr: &[u8]| [&[id; 32][..], &[1u8], addr].concat();
+        let v4 = [4u8, 10, 0, 0, 1, 0xBA, 0xB9]; // 10.0.0.1:47801
+        let file = |devices: &[Vec<u8>]| {
+            let mut b = vec![3u8, 0, 0];
+            b.extend(u16::try_from(devices.len()).unwrap().to_be_bytes());
+            for d in devices {
+                b.extend(d);
+            }
+            b
+        };
+        assert_eq!(decode(&file(&[one(1, &v4)])).unwrap().addrs, [([1; 32], vec![a("10.0.0.1:47801")])]);
+        assert!(decode(&file(&[one(2, &v4), one(1, &v4)])).is_err(), "out of order");
+        assert!(decode(&file(&[one(1, &v4), one(1, &v4)])).is_err(), "a device twice");
+        assert!(decode(&file(&[[&[1u8; 32][..], &[0u8]].concat()])).is_err(), "no address");
+        assert!(decode(&file(&[[&[1u8; 32][..], &[2u8], &v4, &v4].concat()])).is_err(), "an address twice");
+        assert!(decode(&file(&[[&[1u8; 32][..], &[9u8]].concat()])).is_err(), "more than eight");
+        assert!(decode(&file(&[one(1, &[4, 10, 0, 0, 1, 0, 0])])).is_err(), "port 0");
+        assert!(decode(&file(&[one(1, &[5, 10, 0, 0, 1, 0, 1])])).is_err(), "unknown family");
+        let mapped = [&[6u8][..], &[0; 10], &[0xFF, 0xFF, 10, 0, 0, 1], &[0xBA, 0xB9]].concat();
+        assert!(decode(&file(&[one(1, &mapped)])).is_err(), "IPv4-mapped");
+        let relayed = [&[6u8][..], &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2], &[0, 1]].concat();
+        assert!(decode(&file(&[one(1, &relayed)])).is_err(), "a relay path");
     }
 
     #[test]

@@ -646,7 +646,7 @@ pub const TABLE_CONTENTS: [(usize, u64, &[u8]); 4] =
 
 /// `data[0] % STORAGE_SELECTOR_COUNT` picks what the rest is: a security log file, a sealed
 /// table file, `pending.db`'s plaintext, `history.db`'s plaintext, one device's saved transfer
-/// state, or `network.db`'s plaintext (the node and the path policy). Files on disk can be changed by anything running as the user; these checks
+/// state, or `network.db`'s plaintext (the node, the path policy and paired devices' known addresses). Files on disk can be changed by anything running as the user; these checks
 /// say such changes are detected or refused, never misread.
 pub fn storage(data: &[u8]) {
     let Some((&sel, input)) = data.split_first() else { return };
@@ -693,8 +693,9 @@ pub fn storage(data: &[u8]) {
             let _ = qs_transfer::fuzzing::saved_engine_state(input);
         }
         _ => {
-            // Oracle: what decodes re-encodes to a fixed point (version 1 files become version 2,
-            // and a node address is written the one way it is printed).
+            // Oracle: what decodes re-encodes to a fixed point (version 1 and 2 files become
+            // version 3, a node address is written the one way it is printed, and addresses the
+            // one way they are kept).
             if let Some(again) = qs_core::fuzzing::network_settings(input) {
                 assert_eq!(
                     qs_core::fuzzing::network_settings(&again).as_ref(),
