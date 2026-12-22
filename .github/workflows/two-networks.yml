@@ -1,0 +1,86 @@
+# Two devices on different networks, with nothing set up (QS-DOC-05 §12): two of GitHub's machines
+# pair with one invitation and send each other a file, by way of the public relay servers the app
+# uses (scripts/two-networks.sh). Not part of ci.yml, because it depends on servers that are not
+# ours: it runs when started by hand, and when this test itself is changed.
+#
+# The invitation goes from one machine to the other as an artifact, which anyone signed in to
+# GitHub can read. That gives nothing away: it works once, for identities that exist for a few
+# minutes and exchange a test file.
+name: two networks
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/two-networks.yml
+      - scripts/two-networks.sh
+
+permissions:
+  contents: read
+  actions: read # to fetch what the other machine has written while both are running
+
+concurrency:
+  group: two-networks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  machine:
+    name: Linux and ${{ matrix.other }}, ${{ matrix.role }}
+    strategy:
+      fail-fast: false
+      matrix:
+        other: [macos, windows]
+        role: [invite, join]
+    runs-on: ${{ matrix.role == 'invite' && 'ubuntu-latest' || format('{0}-latest', matrix.other) }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install
+      - name: NASM for aws-lc on Windows
+        if: runner.os == 'Windows'
+        uses: ilammy/setup-nasm@72793074d3c8cdda771dba85f6deafe00623038b # v1.5.2
+      - run: cargo build --release -p qs-cli
+
+      # An invitation is valid for 10 minutes, so it is made once the other machine is ready.
+      - if: matrix.role == 'join'
+        run: mkdir work && date > work/ready
+      - if: matrix.role == 'join'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ready-${{ matrix.other }}
+          path: work/ready
+          retention-days: 1
+      - name: Wait for the other machine
+        if: matrix.role == 'invite'
+        run: until gh run download "$GITHUB_RUN_ID" -n "ready-${{ matrix.other }}" -D work; do sleep 5; done
+
+      - name: Make the invitation
+        if: matrix.role == 'invite'
+        run: |
+          (bash scripts/two-networks.sh invite work > work/log 2>&1; echo $? > work/exit) &
+          until [ -s work/invitation ] || [ -f work/exit ]; do sleep 0.2; done
+      - if: matrix.role == 'invite'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: invitation-${{ matrix.other }}
+          path: work/invitation
+          retention-days: 1
+      - name: Pair, receive a file, send a file
+        if: matrix.role == 'invite'
+        run: |
+          until [ -f work/exit ]; do sleep 1; done
+          cat work/log
+          exit "$(cat work/exit)"
+
+      - name: Pair, send a file, receive a file
+        if: matrix.role == 'join'
+        run: |
+          until gh run download "$GITHUB_RUN_ID" -n "invitation-${{ matrix.other }}" -D work; do sleep 3; done
+          bash scripts/two-networks.sh join work

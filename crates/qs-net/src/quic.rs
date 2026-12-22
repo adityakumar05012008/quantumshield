@@ -134,7 +134,7 @@ fn transport() -> Arc<TransportConfig> {
 }
 
 /// A QUIC endpoint with this process's ephemeral certificate, and a second endpoint with the
-/// same certificate for paths through a coordination node's relay ([`crate::relay`]).
+/// same certificate for paths through a coordination node's relay or a line ([`crate::relay`]).
 pub struct Node {
     endpoint: Endpoint,
     relay_endpoint: Endpoint,
@@ -253,7 +253,7 @@ impl Node {
     }
 
     /// Connects to `addr`, pinning the certificate fingerprint when known. A virtual address
-    /// ([`crate::relay::virtual_addr`]) is reached through the relay endpoint.
+    /// ([`crate::relay::is_virtual`]) is reached through the relay endpoint.
     ///
     /// # Errors
     /// [`NetError`] if the connection fails (including a pin mismatch).
@@ -263,19 +263,20 @@ impl Node {
             quinn::crypto::rustls::QuicClientConfig::try_from(tls).map_err(|e| NetError::Tls(e.to_string()))?;
         let mut cfg = quinn::ClientConfig::new(Arc::new(crypto));
         cfg.transport_config(transport());
-        let endpoint = if crate::relay::is_relayed(addr) { &self.relay_endpoint } else { &self.endpoint };
+        let endpoint = if crate::relay::is_virtual(addr) { &self.relay_endpoint } else { &self.endpoint };
         let connecting = endpoint.connect_with(cfg, addr, tls::SERVER_NAME).map_err(NetError::io)?;
         connecting.await.map_err(NetError::io)
     }
 
-    /// The socket under the relay endpoint, which the connection to the coordination node
-    /// feeds ([`crate::relay`]).
+    /// The socket under the relay endpoint, which the connection to the coordination node and
+    /// the lines feed ([`crate::relay`]).
     #[must_use]
     pub fn relay(&self) -> &Arc<RelaySocket> {
         &self.relay
     }
 
-    /// The next connection that came through the relay, or `None` once the endpoint is closed.
+    /// The next connection that came through the relay or a line, or `None` once the endpoint is
+    /// closed.
     pub async fn accept_relayed(&self) -> Option<quinn::Incoming> {
         self.relay_endpoint.accept().await
     }

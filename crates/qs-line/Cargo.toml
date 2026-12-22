@@ -1,0 +1,27 @@
+[package]
+name = "qs-line"
+description = "Lines between paired devices on different networks: iroh connections (NAT traversal, public relays) that carry QuantumShield's own QUIC packets and are not trusted with anything (QS-DOC-05 §12, ADR-0006)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+iroh.workspace = true
+# The error type iroh's resolver interface wants.
+n0-error = "1"
+rustls.workspace = true
+# The list of signature algorithms the relays' certificates are checked with.
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
+bytes = "1"
+tokio.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+# iroh's own relay server, in the test process. Tests only: the apps do not link it.
+iroh-relay.workspace = true
+rcgen.workspace = true
+
+[lints]
+workspace = true

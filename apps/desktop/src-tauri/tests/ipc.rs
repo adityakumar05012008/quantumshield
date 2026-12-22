@@ -35,12 +35,22 @@ fn call(w: &WebviewWindow<MockRuntime>, cmd: &str, args: Value) -> Result<Value,
 
 const WRONG: &str = "not the passphrase at all";
 
+/// Folders under `base`, and a relay where nothing answers and nothing leaves: port 9 on loopback.
+fn dirs(base: &std::path::Path) -> Dirs {
+    let nowhere = qs_core::Relay { url: "https://127.0.0.1:9".into(), address_port: None };
+    Dirs {
+        data_dir: base.join("data"),
+        download_dir: base.join("dl"),
+        low_memory_kdf: true,
+        internet: qs_core::Relays::custom(vec![nowhere], Vec::new()),
+    }
+}
+
 #[test]
 fn commands_work_through_the_capability_and_refuse_other_windows() {
     let base = std::env::temp_dir().join(format!("qs-desktop-ipc-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let dirs = Dirs { data_dir: base.join("data"), download_dir: base.join("dl"), low_memory_kdf: true };
-    let app = app_builder(mock_builder(), Some(dirs)).build(context()).unwrap();
+    let app = app_builder(mock_builder(), Some(dirs(&base))).build(context()).unwrap();
     let main = WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
 
     let s = call(&main, "status", json!({})).unwrap();
@@ -86,6 +96,11 @@ fn commands_work_through_the_capability_and_refuse_other_windows() {
     assert_eq!(call(&main, "set_relay_allowed", json!({ "allowed": false })).unwrap()["relay_allowed"], false);
     assert_eq!(call(&main, "set_relay_allowed", json!({ "allowed": true })).unwrap()["relay_allowed"], true);
     assert!(call(&main, "set_node", json!({ "address": null })).unwrap()["address"].is_null());
+    // Devices on other networks with nothing to set up: on from the start, idle without a device.
+    let internet = |v: Value| (v["internet"]["enabled"].clone(), v["internet"]["state"].clone());
+    assert_eq!(internet(call(&main, "node_info", json!({})).unwrap()), (json!(true), json!("idle")));
+    assert_eq!(internet(call(&main, "set_internet", json!({ "on": false })).unwrap()), (json!(false), json!("off")));
+    assert_eq!(internet(call(&main, "set_internet", json!({ "on": true })).unwrap()), (json!(true), json!("idle")));
     // camelCase arguments reach the handlers; unknown IDs are errors, not panics.
     assert!(call(&main, "decide_pairing", json!({ "pairingId": 12345, "approve": true })).is_err());
     assert!(call(&main, "set_peer_address", json!({ "peer": "abcd", "address": "nonsense" })).is_err());
@@ -190,8 +205,7 @@ fn a_file_that_waits_for_its_device_holds_off_the_lock_only_if_chosen() {
     use tauri::async_runtime::block_on;
     let base = std::env::temp_dir().join(format!("qs-desktop-wait-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let dirs = Dirs { data_dir: base.join("data"), download_dir: base.join("dl"), low_memory_kdf: true };
-    let app = app_builder(mock_builder(), Some(dirs)).build(context()).unwrap();
+    let app = app_builder(mock_builder(), Some(dirs(&base))).build(context()).unwrap();
     let main = WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
     call(&main, "create", json!({ "name": "Test Mac", "passphrase": PASS, "high": false })).unwrap();
 

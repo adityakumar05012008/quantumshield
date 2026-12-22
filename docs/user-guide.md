@@ -6,7 +6,7 @@
 | Date | 2026-12-22 |
 | Applies to | Version 0.1 (development): the desktop app, the Android and iOS apps (in development) and the `qs` command-line client |
 
-> **Before you rely on it.** QuantumShield 0.1 has not been audited, and its builds are not code-signed. Read [Known limitations](known-limitations.md) first. Most importantly, devices on different networks need a coordination node (section 6.1) or a VPN. The node's relay has been tested only in simulation, and networks that block UDP still stop devices connecting.
+> **Before you rely on it.** QuantumShield 0.1 has not been audited, and its builds are not code-signed. Read [Known limitations](known-limitations.md) first. Devices on different networks find each other through free public relay servers, which the project does not run and nobody promises to keep running (section 6.1). Those servers see your devices' internet addresses, never your files.
 
 ## 1. Install
 
@@ -135,7 +135,7 @@ Creating the keys takes a few seconds. After that, the app asks for the passphra
 
 ## 3. Pair two devices
 
-Both devices need QuantumShield and must be on the same network, or both on Tailscale (section 6.2).
+Both devices need QuantumShield, open and unlocked. They can be on the same network or on different ones: if both are connected to the internet, an invitation works anywhere (section 6.1).
 
 1. On device A: **Devices → Add a device → Invite from this device.** A one-time invitation appears as a QR code, and as text (`QS1INV:…`) under **Show the invitation as text**. It is valid for 10 minutes.
 2. **If device B is a phone:** on the phone, choose **Devices → Add a device → Scan an invitation**, and point the camera at A's QR code. The first time, allow QuantumShield to use the camera. It connects as soon as it reads the code.
@@ -149,7 +149,7 @@ The CLI equivalent: `qs invite` on A, `qs join --invite 'QS1INV:…'` on B. It s
 
 ### 3.1 Without an invitation (pair by address)
 
-Use this only when you cannot get the invitation text from one device to the other. Nothing secret is exchanged, so **comparing the fingerprints is the only protection**: another device on the same network could answer in place of yours, and only the fingerprints would show it.
+Use this only when you cannot get the invitation text from one device to the other. Both devices must be on the same network (or both on a VPN). Nothing secret is exchanged, so **comparing the fingerprints is the only protection**: another device on the same network could answer in place of yours, and only the fingerprints would show it.
 
 1. On device A: **Devices → Add a device → No way to pass an invitation? → Let a device find this one.** A shows its address (for example `192.168.1.20`) for 10 minutes.
 2. On device B: **Devices → Add a device → No way to pass an invitation? → Enter the other device's address**, type A's address, and choose **Connect**.
@@ -174,7 +174,7 @@ A's window closes after one device pairs, after 10 minutes, or after 3 attempts 
 
 ### 4.1 Sending to a device that is off
 
-You can send at any time. No server keeps your files: they wait on the device that sends them, and arrive once both devices are on, unlocked and able to reach each other (on the same network, or as in section 6). Waiting survives quitting and restarting the app, and ends after 7 days. On a computer, leave the files where they are until then.
+You can send at any time. No server keeps your files: they wait on the device that sends them, and arrive once both devices are on, unlocked and on the same network or connected to the internet. Waiting survives quitting and restarting the app, and ends after 7 days. On a computer, leave the files where they are until then.
 
 Three settings let that happen while nobody is at either device. All are off until you turn them on.
 
@@ -186,14 +186,14 @@ Three settings let that happen while nobody is at either device. All are off unt
 3. **On an Android phone: This device → When you leave the app → Stay reachable.** The app then keeps running, unlocked, when you use other apps, swipe it away or turn off the screen.
    - A small notification shows as long as your devices can reach the phone. **Lock** on it stops that. Other notifications say when files arrive or something needs your answer; they name the device, never the files.
    - Below the switch, the app lists what would still get in the way: that it locks itself after 30 minutes without use (choose **Never lock automatically** to rely on it), notifications that are off, and Android's battery saving (set the app's battery use to **Unrestricted**).
-   - It costs some battery, and the keys stay in memory the whole time. Use it on a phone with a screen lock.
+   - It costs battery: the phone keeps a connection to each of your paired devices that is on. How much has not been measured. The keys stay in memory the whole time. Use it on a phone with a screen lock.
    - After the phone restarts, or if Android stopped the app, open and unlock it once. If Android stopped it, a notification says so.
 
 | The other device | When the files arrive |
 |---|---|
 | On and unlocked, within reach | At once |
 | A computer that was off, asleep or locked | Within about a minute after the app is unlocked there |
-| An Android phone with **Stay reachable** on, app closed or screen off | Within about a minute. If the phone moved to another network while its screen was off, it can take up to about half an hour, or until you open the app; with Tailscale (section 6.2) the address stays the same |
+| An Android phone with **Stay reachable** on, app closed or screen off | On the same network, within about a minute. On another network, at once while the phone keeps its connection. If Android has put it to sleep, when it next wakes by itself: after up to about half an hour, or when it joins a network or you open the app |
 | An Android phone without it, or any iPhone or iPad | Within about a minute after the app is opened and unlocked there. iOS does not let apps like this one run in the background |
 
 These times come from how often the app tries (once a minute at most) and from tests on the Android emulator; a real phone that sleeps for hours has not been tested yet.
@@ -211,37 +211,65 @@ These times come from how often the app tries (once a minute at most) and from t
 
 ## 6. When devices cannot find each other
 
-1. Check that both are on the same network, and that the app is open and unlocked on both.
+1. Check that the app is open and unlocked on both, and that both are on the same network or connected to the internet.
 2. On macOS, check System Settings → Privacy & Security → **Local Network**, and allow QuantumShield. On iOS, the same switch is in Settings → Privacy & Security → **Local Network**.
 3. Allow QuantumShield through any firewall: UDP 47801 (connections) and UDP 47802 (discovery).
 4. Some networks block discovery: guest Wi-Fi, "client isolation", some mesh systems. Use **Set address…** on the device card. Enter the other computer's address shown under its **This device → Reachable at**, for example `192.168.1.20:47801`.
 5. Over a VPN (for example WireGuard), use **Set address…** with the other device's VPN address. It is remembered, also after a restart.
-6. On different networks (home and work, or mobile data): Tailscale, with no server of your own (section 6.2), or a coordination node (section 6.1).
+6. On different networks (home and work, or mobile data): see section 6.1. Points 2 to 5 are about devices on one network.
 
 **Activity** lists connection attempts, refusals and verification results, and **Security events only** filters them. What you did not do yourself, such as a refused connection or pairing request, a failed handshake, or a security log changed on disk, appears at once as a red alert. Security events are also kept on disk in the security log, so they are still listed after a restart. The **Security log** box at the top checks that the log on disk has not been changed; if it has, it says what was changed.
 
-### 6.1 Devices on other networks: a coordination node
+### 6.1 Devices on other networks
 
-A coordination node is a small server that passes sealed messages between your paired devices, so that they learn where to connect when they are on different networks. Files still go straight from one device to the other. Someone you trust runs it: you, on a computer or server with a public address ([Running a coordination node](node-guide.md)), or a friend.
+**There is nothing to set up.** Paired devices find each other wherever they are: at home, at work, on mobile data. Pairing works from anywhere, too (section 3). Both devices need a connection to the internet, QuantumShield from 2026-12-22 or later (install it over the old version: your identity and your paired devices stay), and the app open and unlocked.
 
-1. Pair the devices first, on one network (section 3). Pairing through a node is not possible yet.
+**This device → Devices on other networks** shows how it stands:
+
+| It says | Meaning |
+|---|---|
+| "On. Your paired devices can find this one from any network." | All is well |
+| "Connecting…" | Give it a few seconds |
+| "No relay server answers." | Check this device's internet connection. Some company and school networks block it; try mobile data |
+
+The card of a connected device says how its connection runs:
+
+| It says | Meaning |
+|---|---|
+| "Direct" | Straight from one device to the other, as fast as the two networks allow |
+| "Through a public relay, which is slow" | The two networks allow no direct path, as is common between two mobile networks or behind strict company firewalls. A relay server passes the encrypted packets on, at about 1 Mbit/s: a photo takes about half a minute, 100 MB about a quarter of an hour, 1 GB more than two hours. For large files, put one of the devices on another network, for example on Wi-Fi |
+
+What to know:
+
+* **Who runs the relay servers.** They are public and free, and run by n0, who make the iroh network library that QuantumShield uses for this. They introduce your devices to each other, and carry their connection where no direct path works. They are meant for development and hobby use, and nobody promises that they work. If they are down, devices on one network still find each other, and sections 6.2 and 6.3 still work.
+* **What they see:** your devices' internet addresses, when they are online, which connections belong together, and how much is sent. **They cannot read your files or messages,** change them unnoticed, or pass as one of your devices.
+* **When they are used:** from the moment a device is paired or an invitation is open. To do without them, turn off **Connect to my paired devices on any network, over the internet** (CLI: `qs internet --off`), or use strict mode (section 6.2).
+* **How many devices:** connections are kept to 8 paired devices at a time, those you used last.
+* **What was tested:** pairing and files in both directions between machines on different networks ([test record](test-reports/lines.md)). Not every network behaves like those.
+
+### 6.2 With a coordination node of your own
+
+You do not need this. It is for those who would rather not rely on public relay servers, or want a faster relay. A coordination node is a small server that passes sealed messages between your paired devices, so that they learn where to connect when they are on different networks. Files still go straight from one device to the other. Someone you trust runs it: you, on a computer or server with a public address ([Running a coordination node](node-guide.md)), or a friend.
+
+1. Pair the devices first (section 3). The node takes no part in pairing.
 2. Get the node's address from whoever runs it. It looks like `qsnode://node.example.org:47810/` followed by 96 letters and digits.
-3. On **each** device: **This device → Devices on other networks**, paste the address and choose **Join**. It shows **Connected to the node** when it reaches it, and the address the node sees the device at. CLI: `qs node 'qsnode://…'` (then `qs node` shows it, `qs node --off` and `--on` switch it, `qs node --remove` removes it).
+3. On **each** device: **This device → Devices on other networks → Use a coordination node of your own**, paste the address and choose **Join**. It shows **Connected to the node** when it reaches it, and the address the node sees the device at. CLI: `qs node 'qsnode://…'` (then `qs node` shows it, `qs node --off` and `--on` switch it, `qs node --remove` removes it).
 4. That is all: your paired devices on that node now show as online wherever they are, and sending works as usual.
 
 What to know:
 
 * **The node cannot read your files or messages, or pass as one of your devices.** It does see your devices' internet addresses, when they are online, and roughly how often they talk. Use a node run by someone you trust with that.
-* **When no direct path works**, for example when both networks give each connection a different port (common on mobile networks), the devices connect **through the node's relay**. The device list then says "Through the node's relay (still end-to-end encrypted)". The node copies the encrypted packets and cannot read them; it does see how much is sent and when. A relayed connection may be slower.
-* **Strict mode** (This device → Devices on other networks → "Strict mode: direct connections only"; CLI: `qs node --relay off`) keeps every session off the relay. Devices that cannot reach each other directly then do not connect: transfers wait, and the device list says why.
-* **Networks that block UDP** stop devices connecting even through a node: the node uses UDP only.
+* **When no direct path works**, for example when both networks give each connection a different port (common on mobile networks), the devices connect **through the node's relay**. The device list then says "Through the node's relay (still end-to-end encrypted)". This relay goes before the public ones. The node copies the encrypted packets and cannot read them; it does see how much is sent and when. A relayed connection may be slower.
+* **Strict mode** (This device → Devices on other networks → "Strict mode: direct connections only"; CLI: `qs node --relay off`) keeps every session off every relay, and contacts no public relay server (section 6.1) either. Devices that cannot reach each other directly then do not connect: transfers wait, and the device list says why.
+* **To use only your node,** and no public relay server, turn off **Connect to my paired devices on any network, over the internet**.
+* **Networks that block UDP** cannot reach a node, which uses UDP only. The public relays are also reached the way web pages are.
 * **The node and the devices must be up to date together:** devices of this version need a node of this version.
-* **While a node is on**, this device accepts connections from the internet only from your devices on the same node. Devices on your own network, or on a VPN such as Tailscale, connect as before.
+* **While a node is on**, this device accepts connections to its own port from the internet only from your devices on the same node. Devices on your own network, on a VPN such as Tailscale, or as in section 6.1 connect as before.
 * **Turn off** keeps the address; **Remove node** forgets it.
 
-### 6.2 Devices on other networks without a server: Tailscale
+### 6.3 With Tailscale
 
-[Tailscale](https://tailscale.com) is a separate service, free for personal use, that joins your own devices into one private network (a "tailnet") wherever each one is: home Wi-Fi, work, mobile data. QuantumShield works over it with no server of your own. Your files still travel end to end encrypted by QuantumShield, inside Tailscale's own encryption.
+You do not need this either. If you use Tailscale anyway, or section 6.1 does not work between your networks, QuantumShield works over it. [Tailscale](https://tailscale.com) is a separate service, free for personal use, that joins your own devices into one private network (a "tailnet") wherever each one is: home Wi-Fi, work, mobile data. Your files still travel end to end encrypted by QuantumShield, inside Tailscale's own encryption.
 
 1. Install Tailscale on each device (from tailscale.com/download, the App Store or Google Play) and sign in to **the same Tailscale account** on each. Leave it connected.
 2. Open QuantumShield. **This device → Reachable at** now also lists the device's Tailscale address, which starts with `100.`.
@@ -257,7 +285,7 @@ What to know:
 * **Networks that block UDP:** Tailscale can still get through over its relays, where a coordination node cannot.
 * **Android** allows one VPN at a time, and Tailscale is one. On iOS and Android, keep Tailscale connected.
 * **Windows:** if other devices cannot reach this one over Tailscale, check that QuantumShield is allowed through Windows Firewall (Windows Security → Firewall & network protection → Allow an app through firewall).
-* **Strict mode** (section 6.1) is about the coordination node's relay only. Tailscale chooses its own paths.
+* **Strict mode** (section 6.2) is about the relays that QuantumShield uses itself. Tailscale chooses its own paths.
 * **Not yet tested** between two real devices on different networks.
 
 ## 7. Where things are
@@ -270,7 +298,7 @@ What to know:
 * The key files are encrypted under your passphrase. The trust store (paired devices) is encrypted and authenticated with a storage key, which is itself kept encrypted under your passphrase.
 * The transfer history (`history.db`) is encrypted the same way. It holds the last 500 finished transfers: device names, file names, sizes, notes, where received files were saved and their SHA-384 hashes. **Transfers → Clear history…** empties it.
 * Unfinished transfers (`pending.db`) are encrypted the same way, with their own key. They include the keys of those transfers, the paths of the files being sent, and which parts have arrived. Partly received files stay in a hidden `.qs-partial` folder inside the destination folder until they finish.
-* The network settings (`network.db`) are encrypted the same way: the coordination node setting, if you set one, strict mode, and the addresses where your paired devices were last seen (at most 8 each), so that they can be found again after a restart.
+* The network settings (`network.db`) are encrypted the same way: whether devices on other networks are looked for over the internet, the coordination node, if you set one, strict mode, and the addresses where your paired devices were last seen (at most 8 each), so that they can be found again after a restart.
 * The security log (`security.log`, `security.log.1` and `security.head`) is encrypted the same way, and each entry is chained to the one before it with a MAC. It holds pairings, refusals, revocations and failed checks, with device names and network addresses, never keys. It keeps about the last 2 MiB of entries.
 * Nothing else is stored. The rest of the activity log stays in memory only.
 * To remove QuantumShield completely, delete the app and the identity folder. Deleting the identity is permanent: you would pair again with a new one.

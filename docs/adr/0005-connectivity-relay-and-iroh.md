@@ -1,6 +1,6 @@
 # ADR-0005: NAT traversal and relay: ICE with coturn, the node's own relay, or iroh
 
-- **Status:** **Proposed.** The owner decides. Stage N3 built option B below, behind an interface, so that the decision can still go another way. The owner has not accepted any of it.
+- **Status:** **Proposed.** The owner decides. Stage N3 built option B below, behind an interface, so that the decision can still go another way. The owner has not accepted any of it. **R2 (postpone iroh) is overtaken:** on 2026-12-22 the owner asked for devices on different networks to connect with nothing to set up, and iroh was built in for that ([ADR-0006](0006-lines-over-iroh.md)). R1, R3 and R4 stay open and are about the coordination node only.
 - **Date:** 2026-12-18 (built as option B: 2026-12-19)
 - **Context documents:** [ADR-0004](0004-private-network-approach.md) (N3, N4, N8), [private network plan](../private-network-plan.md) §4.1, §5.2, §8, QS-DOC-01 §5.1, QS-DOC-04 Gate 0 (D1, D8) and Stage 4, QS-DOC-05 §9 and §11, QS-VR-025, QS-VR-026
 
@@ -118,7 +118,7 @@ Facts checked on 2026-12-18:
 | # | Question | Recommendation |
 |---|---|---|
 | R1 | Relay through the node's own protocol (B) instead of TURN with coturn (A)? | Yes, for now (above) |
-| R2 | Postpone iroh until after its 2.0 identity change, and decide then on measurements? | Yes |
+| R2 | Postpone iroh until after its 2.0 identity change, and decide then on measurements? | Yes. *Overtaken on 2026-12-22 by [ADR-0006](0006-lines-over-iroh.md)* |
 | R3 | Allow a TCP fallback for the node connection later, if real tests show networks that block UDP? | Yes, as a separate stage with its own review |
 | R4 | Relay on by default on the node, with the limits in QS-DOC-05 §11.4? Anyone who knows the node address can relay through it, within those limits. | Yes for a node whose address you share only with your own devices; otherwise run it with `--no-relay`. An access key for the relay would be a later addition. |
 

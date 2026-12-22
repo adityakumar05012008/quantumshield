@@ -50,6 +50,9 @@ fn network_seeds_reach_the_deep_paths() {
     assert!(qs_fuzz::network_key().open(&s[2][1..]).is_ok(), "sealed seed opens");
     assert!(InviteAddress::parse(std::str::from_utf8(&s[4][1..]).unwrap()).is_some());
     assert!(InviteAddress::parse(std::str::from_utf8(&s[5][1..]).unwrap()).is_some());
+    let [.., line, bare] = &s[..] else { panic!("no seeds for lines") };
+    assert!(qs_fuzz::network_key().open(&line[1..]).is_ok(), "the first message on a line opens");
+    assert!(InviteAddress::parse(std::str::from_utf8(&bare[1..]).unwrap()).unwrap().addrs.is_empty());
 }
 
 #[test]

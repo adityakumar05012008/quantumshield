@@ -41,5 +41,6 @@ permissions = [
   "allow-set-node",
   "allow-set-node-enabled",
   "allow-set-relay-allowed",
+  "allow-set-internet",
   "allow-pick-files",
 ]

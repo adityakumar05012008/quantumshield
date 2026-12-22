@@ -112,7 +112,7 @@ export function Spinner({ label }: { label?: string }) {
 
 export function StatusDot({ connected, online }: { connected: boolean; online: boolean }) {
   const cls = connected ? "dot connected" : online ? "dot online" : "dot offline";
-  const label = connected ? "Connected" : online ? "On this network" : "Not seen";
+  const label = connected ? "Connected" : online ? "Online" : "Not seen";
   return (
     <span className="status">
       <span className={cls} aria-hidden="true" />

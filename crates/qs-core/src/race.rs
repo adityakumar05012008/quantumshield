@@ -20,9 +20,10 @@ pub(crate) const ATTEMPT_DELAY: Duration = Duration::from_millis(250);
 /// the next one after `delay` or as soon as one fails, until one succeeds. Returns its result
 /// once `on_win` has seen it and the other attempts are stopped, or every path's error. An
 /// error for which `stop` is true ends the race at once: the other paths would fail the same
-/// way.
+/// way. `late` may name one more path while the race runs, which starts at once.
 pub(crate) async fn first<A, T, E, F, Fut>(
     paths: Vec<A>,
+    late: impl Future<Output = Option<A>>,
     delay: Duration,
     mut attempt: F,
     stop: impl Fn(&E) -> bool,
@@ -45,6 +46,8 @@ where
     if let Some(a) = queue.next() {
         start(&mut running, a);
     }
+    tokio::pin!(late);
+    let mut expected = true;
     loop {
         tokio::select! {
             done = running.join_next() => match done {
@@ -73,6 +76,12 @@ where
                 // Each failure started the next attempt, so nothing is left to try.
                 None => return Err(errors),
             },
+            a = &mut late, if expected => {
+                expected = false;
+                if let Some(a) = a {
+                    start(&mut running, a);
+                }
+            }
             () = tokio::time::sleep(delay), if queue.peek().is_some() => {
                 if let Some(next) = queue.next() {
                     start(&mut running, next);
@@ -120,6 +129,7 @@ impl Race {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::pending;
     use std::net::SocketAddr;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -153,7 +163,7 @@ mod tests {
         // Address 1 never answers in time; address 2 answers 10 ms after it starts.
         let attempt = timed(&started, |i| if i == 1 { (5_000, false) } else { (10, true) });
         let mut seen = None;
-        let won = first(addrs(3), ATTEMPT_DELAY, attempt, |_| false, |w| seen = Some(*w)).await;
+        let won = first(addrs(3), pending(), ATTEMPT_DELAY, attempt, |_| false, |w| seen = Some(*w)).await;
         assert_eq!(won, Ok(2));
         assert_eq!(seen, Some(2), "on_win sees the winner");
         assert_eq!(t0.elapsed(), ATTEMPT_DELAY + Duration::from_millis(10));
@@ -165,7 +175,7 @@ mod tests {
         let started = Arc::new(AtomicUsize::new(0));
         let t0 = tokio::time::Instant::now();
         let attempt = timed(&started, |i| if i < 3 { (5, false) } else { (5, true) });
-        let won = first(addrs(3), ATTEMPT_DELAY, attempt, |_| false, |_| {}).await;
+        let won = first(addrs(3), pending(), ATTEMPT_DELAY, attempt, |_| false, |_| {}).await;
         assert_eq!(won, Ok(3));
         assert_eq!(t0.elapsed(), Duration::from_millis(15), "no waiting for the delay after a failure");
     }
@@ -174,11 +184,30 @@ mod tests {
     async fn every_error_is_returned_when_nothing_works() {
         let started = Arc::new(AtomicUsize::new(0));
         let attempt = timed(&started, |i| (u64::from(i) * 100, false));
-        let Err(errors) = first(addrs(3), ATTEMPT_DELAY, attempt, |_| false, |_| {}).await else {
+        let Err(errors) = first(addrs(3), pending(), ATTEMPT_DELAY, attempt, |_| false, |_| {}).await else {
             panic!("nothing should succeed")
         };
         assert_eq!(errors.iter().map(|(a, _)| *a).collect::<Vec<_>>(), addrs(3));
-        assert!(first(Vec::new(), ATTEMPT_DELAY, timed(&started, |_| (0, true)), |_| false, |_| {}).await.is_err());
+        let none = first(Vec::new(), pending(), ATTEMPT_DELAY, timed(&started, |_| (0, true)), |_| false, |_| {});
+        assert!(none.await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_path_that_turns_up_later_joins_at_once() {
+        let started = Arc::new(AtomicUsize::new(0));
+        let plan = |i| if i == 9 { (10, true) } else { (5_000, false) };
+        let late = |a: Option<SocketAddr>| async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            a
+        };
+        let t0 = tokio::time::Instant::now();
+        let new = SocketAddr::from(([10, 0, 0, 9], 47801));
+        let won = first(addrs(3), late(Some(new)), ATTEMPT_DELAY, timed(&started, plan), |_| false, |_| {}).await;
+        assert_eq!((won, t0.elapsed()), (Ok(9), Duration::from_millis(2_010)));
+        // None turns up: the race ends with the last of its own paths.
+        let t0 = tokio::time::Instant::now();
+        let won = first(addrs(3), late(None), ATTEMPT_DELAY, timed(&started, plan), |_| false, |_| {}).await;
+        assert_eq!((won.is_err(), t0.elapsed()), (true, 2 * ATTEMPT_DELAY + Duration::from_secs(5)));
     }
 
     /// The winner closes the other connections with code 0x56, which the other device can tell
@@ -215,7 +244,7 @@ mod tests {
     async fn a_final_error_stops_the_race() {
         let started = Arc::new(AtomicUsize::new(0));
         let attempt = timed(&started, |i| if i == 1 { (5, false) } else { (5, true) });
-        let Err(errors) = first(addrs(3), ATTEMPT_DELAY, attempt, |_| true, |_| {}).await else {
+        let Err(errors) = first(addrs(3), pending(), ATTEMPT_DELAY, attempt, |_| true, |_| {}).await else {
             panic!("the first error is final")
         };
         assert_eq!(errors.len(), 1);

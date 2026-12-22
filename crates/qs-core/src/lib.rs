@@ -10,6 +10,7 @@ mod coord;
 #[doc(hidden)]
 pub mod fuzzing;
 mod history;
+mod line;
 mod pairing;
 mod paths;
 mod pending;
@@ -20,8 +21,9 @@ mod service;
 mod session;
 
 pub use addr::{local_addrs, parse_address};
-pub use coord::{store_node, store_path_policy, stored_node, stored_path_policy};
+pub use coord::{store_internet, store_node, store_path_policy, stored_internet, stored_node, stored_path_policy};
 pub use process::disable_core_dumps;
+pub use qs_line::{Relay, Relays};
 pub use qs_net::invite::InviteAddress;
 pub use service::Core;
 
@@ -61,6 +63,11 @@ pub struct Config {
     /// Free space to leave when a transfer is saved without asking ([`Core::set_auto_accept`]),
     /// counting what the transfers still arriving need. With less, the user is asked.
     pub keep_free_unasked_bytes: u64,
+    /// The relay servers through which this device finds paired devices on other networks
+    /// (QS-DOC-05 §12); `None`: it does not have that ability. The apps set
+    /// [`Relays::public`]. Not the default, so that nothing that uses this crate contacts servers
+    /// on the internet without having asked for it.
+    pub internet: Option<Relays>,
     /// Makes the socket for QUIC instead of binding `bind_ip` and `port`: for tests that put a
     /// simulated NAT in front of a device.
     #[doc(hidden)]
@@ -96,6 +103,7 @@ impl Config {
             admission: qs_net::admission::Limits::default(),
             keep_free_bytes: 256 << 20,
             keep_free_unasked_bytes: 2_000_000_000,
+            internet: None,
             socket: None,
         }
     }
@@ -162,11 +170,13 @@ pub struct PeerInfo {
     pub paired_at: u64,
     /// Whether what it sends is saved without asking ([`Core::set_auto_accept`]).
     pub auto_accept: bool,
-    /// A session is up, or it announced itself on the LAN in the last 10 seconds.
+    /// A session or a line to it is up, or it announced itself in the last 10 seconds (on the
+    /// local network, or through the coordination node).
     pub online: bool,
     /// A session is up.
     pub connected: bool,
-    /// Where the session runs while one is up, otherwise the newest address known.
+    /// Where the session runs while one is up (`None`: through a relay), otherwise the newest
+    /// address known.
     pub address: Option<String>,
     /// How the session reaches the device, while one is up.
     pub path: Option<PathKind>,
@@ -188,6 +198,10 @@ pub enum PathKind {
     /// Through the coordination node's relay, which carries the session's QUIC packets and
     /// cannot read them.
     Relayed,
+    /// Over a line that runs through a public relay server, which cannot read it either
+    /// (QS-DOC-05 §12). Slow: the servers limit each connection to about 1 Mbit/s. A line that
+    /// has a direct path counts as direct.
+    PublicRelay,
 }
 
 /// Which paths sessions may take (QS-DOC-05 §11.5). File data travels only inside a QSH
@@ -195,12 +209,12 @@ pub enum PathKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PathPolicy {
-    /// Direct paths first; the coordination node's relay when none works, shown as such. The
-    /// default (ADR-0004, N4).
+    /// Direct paths first; a relay when none works, shown as such. The default (ADR-0004, N4).
     #[default]
     RelayAllowed,
     /// Direct paths only ("strict mode"). When none works, sessions are not made: transfers
-    /// wait, and the device shows why. Nothing is sent through the relay.
+    /// wait, and the device shows why. Nothing is sent through a relay, and no public relay server
+    /// is contacted, so devices on other networks are not found by themselves (QS-DOC-05 §12.5).
     DirectOnly,
 }
 
@@ -365,8 +379,27 @@ pub enum CoreEvent {
     Transfer(TransferInfo),
     /// A log line.
     Log(LogEntry),
-    /// The coordination node setting or connection changed.
+    /// How this device reaches others on other networks changed: a setting, the connection to
+    /// the coordination node, or the one to the relay servers.
     NodeChanged(NodeInfo),
+}
+
+/// How this device finds paired devices on other networks without a coordination node
+/// (QS-DOC-05 §12), as the UI shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+pub struct InternetInfo {
+    /// Whether this service has the ability ([`Config::internet`]).
+    pub available: bool,
+    /// Whether the user has it switched on. It is, until they switch it off.
+    pub enabled: bool,
+    /// `"off"` (also in strict mode), `"idle"` (no device is paired), `"connecting"`, `"ready"`
+    /// (a relay server is connected, so paired devices can find this one) or `"unreachable"`.
+    pub state: &'static str,
+    /// The relay servers' host names. They see this device's internet address, and when it is on
+    /// and how much it sends to which other address; never what.
+    pub relays: Vec<String>,
+    /// Why no relay server can be reached, if none can.
+    pub problem: Option<String>,
 }
 
 /// The coordination node (QS-DOC-05 §9), as the UI shows it.
@@ -394,4 +427,6 @@ pub struct NodeInfo {
     /// Set when a paired device saw this one at another public address than the node reports
     /// (QS-VR-025).
     pub check: Option<String>,
+    /// Paired devices on other networks without a coordination node.
+    pub internet: InternetInfo,
 }

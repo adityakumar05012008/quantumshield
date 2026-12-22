@@ -6,13 +6,15 @@
 | Date | 2026-12-18 |
 | Applies to | Version 0.1 (development). Protocol: QS-DOC-05 §9 and §11 (node protocol version 2) |
 
+**You do not need a node** for devices on different networks to find each other: since 2026-12-22 they do so through public relay servers, with nothing to set up ([user guide](user-guide.md) §6.1). A node of your own is for doing without those servers, or for a faster relay.
+
 A coordination node lets paired QuantumShield devices on different networks find each other. It passes sealed messages between them and tells each device the address it sees it at. Files never go through it, and it holds no device keys: it cannot read the messages, change them, or pass as one of the devices.
 
 It does see the addresses of the devices that use it, when they are online, and how often they exchange messages. Run it, or let it be run, only by someone the users trust with that.
 
 When two devices cannot reach each other directly, the node can also **relay** their connection: it copies their encrypted QUIC packets, which it cannot read (QS-DOC-05 §11.3). It then also sees how much they send and when. Anyone who knows the node's address can use its relay, within limits; run it with `--no-relay` if you share the address beyond your own devices (ADR-0005, R4, not yet decided by the owner).
 
-> **Status.** Tested on one computer over loopback, including against a dishonest node and devices behind simulated NATs. It has not yet been run on a public server or between real networks. Networks that block UDP still stop devices connecting (QS-DOC-05 §10). Not audited. Devices of this version need a node of this version; the node still serves older devices (without the relay).
+> **Status.** Tested on one computer over loopback, including against a dishonest node and devices behind simulated NATs. It has not yet been run on a public server or between real networks. Networks that block UDP block the node (QS-DOC-05 §10). Not audited. Devices of this version need a node of this version; the node still serves older devices (without the relay).
 
 ## 1. What you need
 
@@ -54,7 +56,7 @@ QS_NODE_PASSPHRASE='…' qs-node show --key /var/lib/qs-node/node.key --host nod
 node address: qsnode://node.example.org:47810/<96 letters and digits>
 ```
 
-Give this address to the people who will use the node. On each of their devices: **This device → Devices on other networks → Join**, or `qs node '<address>'` with the CLI. The address is not secret, but it is how devices know they reached the right node: send it in a way that cannot be changed on the way.
+Give this address to the people who will use the node. On each of their devices: **This device → Devices on other networks → Use a coordination node of your own → Join**, or `qs node '<address>'` with the CLI. The address is not secret, but it is how devices know they reached the right node: send it in a way that cannot be changed on the way.
 
 ## 5. Run it
 

@@ -6,6 +6,7 @@
 | Stage | 4 (networking), the part that needs no server: QUIC transport, direct connections, LAN presence, the service shared by the CLI and the desktop app |
 | Spec | QS-DOC-05 Draft v0.1 (v0.2 for §6), QS-DOC-03 §3, §5, §6 |
 | Status | **Internal tests only.** Not a security audit and not externally reviewed. |
+| See also | Devices on different networks with nothing to set up, and the first tests between real networks: [lines](lines.md) (2026-12-22) |
 
 ## 1. Scope
 

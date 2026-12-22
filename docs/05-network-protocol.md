@@ -3,11 +3,11 @@
 | | |
 |---|---|
 | Document | QS-DOC-05 (required document #5) |
-| Status | **Draft v0.5, "Stage 4-lite", private network stages N1, N2 and N3, and Tailscale support.** Implemented in `crates/qs-net`, `crates/qs-core` and `crates/qs-node`. Not externally reviewed. |
-| Date | 2026-12-18 (v0.1: 2026-12-10). v0.2 adds IPv6, parallel connection attempts, the path and round-trip time, and connection migration. v0.3 adds the coordination node (§9). v0.4 adds the NAT check, candidate pairs, the node's relay and strict mode (§11); ADR-0005 (Proposed) compares this relay with TURN and iroh. v0.5 (2026-12-21) keeps known addresses across restarts (§3.6), lists a Tailscale address (§6) and sends beacons directly to paired devices' Tailscale addresses (§5). |
+| Status | **Draft v0.6, "Stage 4-lite", private network stages N1, N2 and N3, Tailscale support, and lines over the internet.** Implemented in `crates/qs-net`, `crates/qs-core`, `crates/qs-line` and `crates/qs-node`. Not externally reviewed. |
+| Date | 2026-12-22 (v0.1: 2026-12-10). v0.2 adds IPv6, parallel connection attempts, the path and round-trip time, and connection migration. v0.3 adds the coordination node (§9). v0.4 adds the NAT check, candidate pairs, the node's relay and strict mode (§11); ADR-0005 (Proposed) compares this relay with TURN and iroh. v0.5 (2026-12-21) keeps known addresses across restarts (§3.6), lists a Tailscale address (§6) and sends beacons directly to paired devices' Tailscale addresses (§5). v0.6 (2026-12-22) adds lines: paired devices on different networks find each other through public relay servers, with nothing to set up (§12, ADR-0006). |
 | Depends on | QS-DOC-03 §3 (layers), §5 (pairing), §6 (signaling security), §7–§10 (QSH), QS-DOC-06 (transfers) |
 
-> This document fixes how two QuantumShield devices find each other and connect, over IPv6 or IPv4: directly on the same local network, at any address one of them can reach (including over a mesh VPN such as Tailscale, §5), or on different networks through a coordination node that passes sealed signals between them (§9). When no direct path works, the session's QUIC packets can go through the node's relay, which cannot read them (§11). It covers the transport (L0), the connection layout around QSH, the signaling envelope, LAN presence, the coordination node and its relay. **It does not cover** ICE as specified in RFC 8445, TURN, or networks that block UDP (§10). None of it has been tested on real networks yet (§8).
+> This document fixes how two QuantumShield devices find each other and connect, over IPv6 or IPv4: directly on the same local network; at any address one of them can reach (including over a mesh VPN such as Tailscale, §5); or on different networks, by themselves over a **line** (§12), or through a coordination node of the user's own that passes sealed signals between them (§9). When no direct path works, the session's QUIC packets go through a relay, which cannot read them (§11, §12). It covers the transport (L0), the connection layout around QSH, the signaling envelope, LAN presence, the coordination node and its relay, and lines. **It does not cover** ICE as specified in RFC 8445, or TURN (§10). What has been tried on real networks, and what has not, is in §8.
 
 ---
 
@@ -111,7 +111,7 @@ QSH's responder must know which paired device is connecting before the handshake
 
 If two connections between the same pair complete QSH at the same time, both sides keep the same one and close the other with `DUPLICATE`:
 * a new connection from the same initiator replaces the old one (the old one is presumed dead, for example after the peer restarted);
-* otherwise a **direct** connection is kept over one through the relay (§11.3);
+* otherwise the one on the better path is kept: a **direct** connection first, then one over a line (§12), then one through a node's relay (§11.3);
 * otherwise the one whose **initiator has the lower device ID** is kept.
 
 The transfer engine moves to the surviving session. QS-DOC-06's resume rules re-send whatever was in flight.
@@ -136,12 +136,13 @@ The transfer engine moves to the surviving session. QS-DOC-06's resume rules re-
 
 A paired device may be known at several addresses: from the invitation or the pairing connection, from its beacons (each address they arrive from), from where its sessions came from, and from the user. Each newly learned address goes first; at most 8 are kept.
 
-* **Order.** The addresses are tried in turn, IPv6 first, the families taking turns (RFC 8305 §4), the most recently learned first within each family. A link-local IPv6 address without a zone (from an invitation, §6) is tried once on each of this device's LAN interfaces. An IPv4-only socket skips IPv6 addresses. At most 8 attempts. Through a coordination node, the address where a session last worked goes first, an address the node sees for a device behind a NAT that maps each destination separately goes last, and the relay may be added as one more attempt (§11.2).
+* **Order.** The addresses are tried in turn, IPv6 first, the families taking turns (RFC 8305 §4), the most recently learned first within each family. A link-local IPv6 address without a zone (from an invitation, §6) is tried once on each of this device's LAN interfaces. An IPv4-only socket skips IPv6 addresses. At most 8 attempts. Through a coordination node, the address where a session last worked goes first, an address the node sees for a device behind a NAT that maps each destination separately goes last, and the relay may be added as one more attempt (§11.2). A line to the device (§12), if there is one, is always one more attempt.
 * **Pace.** Each attempt starts 250 ms after the previous one, or as soon as the previous one fails (RFC 8305 §5). Earlier attempts keep running.
 * **First to finish wins.** An attempt is ready when QUIC is up and QSH has reached the initiator's last flight. The initiator holds that flight back. The responder completes QSH only when the flight arrives, so only the winning attempt sends it, and the responder never completes a session the initiator then drops. The others are closed with `SUPERSEDED` (0x56): at once if they are connected, or as soon as they connect. A responder whose QSH ends with `SUPERSEDED` closes quietly.
-* **Envelopes.** The attempts' envelopes can arrive in any order: a slow route can deliver an earlier envelope after a later one. Their counters come from one block (8 addresses × at most 2 keys, §3.2), which the responder's 64-message replay window accepts in any order (§4).
+* **Envelopes.** The attempts' envelopes can arrive in any order: a slow route can deliver an earlier envelope after a later one. Their counters come from one block (every path of the round and one that may join it, × at most 2 keys, §3.2), which the responder's 64-message replay window accepts in any order (§4).
+* **A line that comes up joins.** Since 2026-12-22, a line to the device that comes up while a round is running is tried at once, as one more attempt of that round. A device that was just switched on is so reached without waiting for old addresses to time out.
 * **Refusals.** With the certificate pinned, `UNKNOWN_PEER` from one attempt ends them all: the device itself says it does not know this one. Without a pin, that address may now belong to another device, so the other addresses are still tried.
-* **Pairing.** Joining by invitation tries the invitation's addresses in the same way, with QUIC only; pairing runs on the first connection that comes up.
+* **Pairing.** Joining by invitation tries the invitation's addresses in the same way, with QUIC only, and from 1 s later the invitation's line (§12.4); pairing runs on the first connection that comes up.
 * **Learning.** The address each session runs over, on either side, is remembered first. If it changes during the session (migration, §2), the new address is remembered too.
 * **Kept across restarts.** Since 2026-12-21 the known addresses of each paired device are saved, newest first, in `network.db`, the file the node setting is in, sealed like every other table file of the install. They are written within 5 s of a change of what is known (a new order alone is no change, so that addresses taking turns in front do not mean a write every few seconds), and when the service stops (order included), and read back when it starts. Kept in one form: IPv6 without zone or flow label, IPv4-mapped addresses as IPv4, only addresses a device could listen at, never a relay path, at most 8 per device. Over a mesh VPN such as Tailscale (§5), or after **Set address**, no LAN beacon may ever say where a device is; before this, a restart forgot it.
 * **When.** A device connects to a paired device when it has something new for it (for example a transfer queued while the device was away), when that device signals that it is connecting (`connect`, §9.4), when a transfer to it was cut off (Resuming, below), or when the user asks. Offers still waiting for the other user's answer are sent again only on a session that starts for another reason, or 60 s after the last session ended. One round of attempts runs at a time per device.
@@ -152,7 +153,7 @@ A paired device may be known at several addresses: from the invitation or the pa
 
 ### 3.7 Path and round-trip time
 
-For each connected device the service reports the path, `direct_ipv6`, `direct_ipv4` or `relayed` (from the session's current remote address; an IPv4-mapped address counts as IPv4, and a relay channel's virtual address, §11.3, as relayed), and QUIC's smoothed round-trip time (`quinn::Connection::rtt()`, RFC 9002 §5.3) in milliseconds, to 0.1 ms. A relayed session shows no address. The desktop app shows them in the device list, for example "Direct · IPv6 · 3.2 ms" or "Through the node's relay (still end-to-end encrypted) · 48 ms", and the CLI's `peers` prints them.
+For each connected device the service reports the path, `direct_ipv6`, `direct_ipv4`, `public_relay` or `relayed` (from the session's current remote address; an IPv4-mapped address counts as IPv4, and a relay channel's virtual address, §11.3, as relayed; for a session over a line, §12, from where the line runs at that moment: directly to an address, or through a public relay), and QUIC's smoothed round-trip time (`quinn::Connection::rtt()`, RFC 9002 §5.3) in milliseconds, to 0.1 ms. A relayed session shows no address. The desktop app shows them in the device list, for example "Direct · IPv6 · 3.2 ms" or "Through the node's relay (still end-to-end encrypted) · 48 ms", or "Through a public relay, which is slow (still end-to-end encrypted) · 310 ms", and the CLI's `peers` prints them.
 
 While a device is online but no session can start, the service says why if the path policy or the node is the reason (`PeerInfo.blocked`, §11.5).
 
@@ -170,6 +171,8 @@ struct { opaque sender_device_id[32]; uint64 counter; uint64 timestamp_ms;
 body_type 0x10 Presence { uint16 port; opaque cert_fp[48]; }
 body_type 0x11 DirectConnect { opaque channel_binding[48]; }
 body_type 0x12 Candidates { opaque cert_fp[48]; uint8 flags; uint8 count; Address addrs[count]; }   (§9.4)
+body_type 0x13 Paths { … }                                                                          (§11.2)
+body_type 0x14 Line { opaque link_binding[48]; opaque cert_fp[48]; }                                (§12.3)
 struct { uint8 family; opaque ip[4 or 16]; uint16 port; } Address;   family 4 or 6, no zone
 ```
 
@@ -205,9 +208,11 @@ lan_tag(K, m) = HKDF-Expand-Label(HKDF-Extract("", K), "lan tag", uint64 m, 32),
 The invitation's `server_url` (DOC-03 §5.1, at most 255 bytes) carries the inviter's direct addresses and certificate fingerprint:
 
 ```text
-quic://<address>[,<address>…]/<SHA-384 of the inviter's certificate, 96 hex digits>
+quic://[<address>[,<address>…]]/<SHA-384 of the inviter's certificate, 96 hex digits>
 address = <ipv4>:<port> | [<ipv6>]:<port>        (at most 4; the whole server_url at most 255 bytes)
 ```
+
+Since 2026-12-22 there may be no address (`quic:///<fingerprint>`), for a device that has none to give: the invitation's line (§12.4) is then the only way to it. Versions before that refuse such an invitation as malformed.
 
 The invitation is secret and travels out of band, so the joiner pins the inviter's certificate from the first packet. The addresses take turns by family, IPv6 first:
 
@@ -219,7 +224,7 @@ Addresses that do not fit in 255 bytes are left out, in order; four IPv6 address
 ## 7. Security considerations
 
 * **Unauthenticated work before QSH.**
-  - A stranger who can reach the port can make a device run a QUIC/TLS handshake (one hybrid key exchange) and, for `session`, up to 2 AEAD trial decryptions per paired device. How many at once, and how often, is bounded by admission (§2.1).
+  - A stranger who can reach the port can make a device run a QUIC/TLS handshake (one hybrid key exchange) and, for `session`, up to 2 AEAD trial decryptions per paired device. How many at once, and how often, is bounded by admission (§2.1). The ends of lines have a bound of their own (§12.6).
   - QSH's expensive work (ML-KEM, ML-DSA) starts only after the envelope opened, so only paired devices can trigger it.
   - `pairing_invite` reaches QSH only while an invitation is open. An attacker without the invitation fails at `PairProof` and burns the invitation after 3 attempts (DOC-03 §5.1).
 * **Replay.**
@@ -239,6 +244,7 @@ Addresses that do not fit in 255 bytes are left out, in order; four IPv6 address
 * **Revocation.** A revoked device's keys are no longer tried (§3.2), so its connections end at `UNKNOWN_PEER` and it is told nothing more. Its node mailboxes are no longer claimed and it is sent no candidates (§9).
 * **The coordination node** sees addresses and timing, not identities or contents, and cannot make a device connect to the wrong device. While a node is in use, connections from internet addresses are accepted only after a signal (F9). See §9.5 and §9.6.
 * **The relay** (§11.3) carries the devices' own QUIC packets: TLS with X25519MLKEM768, the certificate pin, the envelope bound to the connection and QSH run end to end through it, exactly as on a direct path. The node cannot read or change what it carries, only drop, delay or count it. A connection that arrives through the relay passes the same admission, envelope check and QSH as any other, and can only start a session, never a pairing. Anyone who can reach the node can use its relay within its limits (§11.4, QS-VR-026).
+* **Lines** (§12) carry the devices' own QUIC packets in the same way, through relay servers that a third party runs, or directly. What those servers see and can do is in §12.7. Only a device that knows the pair's signaling key, or the open invitation, gets as far as a connection attempt over a line; the same admission, envelope check and QSH follow. The library that makes the lines (iroh) takes in packets from anyone before that, on UDP ports of its own (QS-VR-031).
 * **Strict mode** (§11.5) keeps every session on a direct path. Under both policies file data travels only inside QSH sessions.
 
 ## 8. Implementation status and tests
@@ -304,6 +310,14 @@ Tailscale support (2026-12-21) added tests for:
 - a device that restarts and then reaches its paired device at the address it saved, with the address set by hand still listed first (`crates/qs-core/tests/two_devices.rs`).
 
 On one machine, over loopback. **Not yet tested over Tailscale itself**: two real devices in a tailnet, on different networks.
+
+Lines (§12, 2026-12-22) added tests for:
+- the carrier alone, against iroh's relay server in the test process (`crates/qs-line/tests/lines.rs`): finding each other by identity and moving to a direct path; packets of every size that QUIC relies on through a relay; one connection taking over from another; callers with another identity, and first messages that are too long or missing, turned away; relays with an unknown certificate or without X25519MLKEM768 refused; every call ending in time;
+- whole devices whose listed addresses lead nowhere (`crates/qs-core/tests/lines.rs`): pairing and files both ways with nothing set up; a relay carrying the session; strict mode and the switch; no relay contacted without need; one session when both devices send at once; the devices' own sockets used on one network; sessions that outlast a relay's restart and a line that breaks off; an app that was killed; devices one signaling key apart; a revoked device; and someone in the middle of a line, with the pair's signaling key, who sees no file data, names or identities and can only lose or spoil packets;
+- the packet formats, addresses, key derivations and `network.db` version 4 (unit tests), with fuzz seeds for the `Line` body and for an invitation without an address;
+- the structure of the code: only `qs-line` uses iroh, and only `qs-core` uses `qs-line`.
+
+These run on one machine. **Lines were also tried between real networks**, with files compared at both ends: between two pairs of machines at GitHub (one pair over a direct path, the other through a public relay), between a Mac on a home network and a machine at GitHub (direct), and with the Android app on the emulator. All direct paths between real networks were IPv4. Numbers, and what was not tried, are in `docs/test-reports/lines.md`.
 
 ## 9. Coordination node (private network stage N2)
 
@@ -383,7 +397,7 @@ From stage N3 devices announce `Paths` (0x13, §11.2) instead, which adds the ki
 
 While a node is set and switched on, a connection from an internet address is accepted before any handshake only if a paired device announced that IP address in the last 2 minutes (§9.4), or a paired device was reached there before. Anything else is dropped without an answer. Loopback, private (RFC 1918), shared (100.64.0.0/10: carrier-grade NAT, Tailscale), link-local and IPv6 unique local addresses are not internet addresses and are never filtered. Without a node nothing changes.
 
-So a device that does not use the same node cannot reach this one from the internet. Pairing over the internet is not possible while a node is in use; pair on one network (or over a VPN) first.
+So a device that does not use the same node cannot reach this one's main port from the internet. Lines (§12) are not affected: their packets do not come to that port. That is also how two devices on different networks pair while a node is in use (§12.4).
 
 ### 9.6 What the node sees and can do
 
@@ -412,8 +426,8 @@ So a device that does not use the same node cannot reach this one from the inter
 | Item | Status |
 |---|---|
 | Rendezvous/signaling server (mailboxes) | **Implemented** as the coordination node (§9), over QUIC rather than WSS. Tested on loopback only; to be useful it needs a machine with a public address (the owner's, or a rented server). |
-| ICE (NAT traversal) and TURN relay | **Partly, in another form** (stage N3, §11). The node checks how each device's NAT maps addresses, devices try candidate pairs in an order that uses it, and the node relays QUIC packets when no direct path works. Not built: ICE's paced connectivity checks and consent freshness (RFC 8445, 7675), port prediction, TURN (RFC 8656), a relay over TCP or TLS for networks that block UDP, and moving a relayed session to a direct path once one works. ADR-0005 (Proposed) asks the owner to choose between this relay, TURN with coturn and iroh. Without a node, devices must be on the same network or one must be reachable at a routable address (for example over a VPN). |
-| Joining a network from an invitation | Not yet: the node address is entered on each device. Pairing through the node (DOC-03 `inv_mailbox`) is not implemented, so pairing still needs one network or a VPN. |
+| ICE (NAT traversal) and TURN relay | **Partly, in another form** (stage N3, §11). The node checks how each device's NAT maps addresses, devices try candidate pairs in an order that uses it, and the node relays QUIC packets when no direct path works. Not built: ICE's paced connectivity checks and consent freshness (RFC 8445, 7675), port prediction, TURN (RFC 8656). ADR-0005 compares this relay with TURN and iroh. **Without a node**, lines (§12, since 2026-12-22) do the same by iroh's means: a relay that is also reached over HTTPS, and a move to a direct path once one works, also in the middle of a session. |
+| Joining a network from an invitation | Not yet: the node address is entered on each device. Pairing through the node (DOC-03 `inv_mailbox`) is not implemented; devices on different networks pair over the invitation's line (§12.4). |
 | IPv6 | **Implemented** (stage N1): dual-stack socket, invitations, presence, parallel attempts, path shown. Tested on loopback only (§8). On an IPv6-only network IPv4 addresses cannot be reached: QuantumShield does not form NAT64 addresses (RFC 6052) from them. Devices on such a network should reach each other over IPv6; not tested. |
 | L0 mutual authentication (client certificate fingerprints in ConnectOffer) | Not yet: the client is authenticated by the envelope and QSH, not at L0. |
 | Manual (fingerprint) pairing over the network | Implemented by address on a local network. The lookup code (DOC-03 §5.2) waits for the rendezvous server. |
@@ -421,7 +435,7 @@ So a device that does not use the same node cannot reach this one from the inter
 
 ## 11. NAT traversal and the relay (private network stage N3)
 
-Through a node, devices first try each other's addresses at the same time (§9.4). That gets through NATs that keep one public port per socket, whatever the destination ("endpoint-independent mapping", RFC 4787 §4.1). It does not get through NATs that give each destination its own port ("symmetric" NAT, common with carrier-grade NAT on mobile data), at least not from both sides. Stage N3 adds three things: a check of how a device's NAT maps (§11.1), an order of attempts that uses it (§11.2), and a relay on the node for when nothing direct works (§11.3, §11.4). Strict mode turns the relay off (§11.5). ADR-0005 explains why this is the node's own protocol rather than TURN with coturn or iroh; it is **Proposed**: the owner has not decided.
+Through a node, devices first try each other's addresses at the same time (§9.4). That gets through NATs that keep one public port per socket, whatever the destination ("endpoint-independent mapping", RFC 4787 §4.1). It does not get through NATs that give each destination its own port ("symmetric" NAT, common with carrier-grade NAT on mobile data), at least not from both sides. Stage N3 adds three things: a check of how a device's NAT maps (§11.1), an order of attempts that uses it (§11.2), and a relay on the node for when nothing direct works (§11.3, §11.4). Strict mode turns the relay off (§11.5). ADR-0005 explains why this is the node's own protocol rather than TURN with coturn or iroh. All of this concerns devices whose user has set a node. Since 2026-12-22, devices on different networks connect without one (§12).
 
 ### 11.1 NAT check (probe port)
 
@@ -470,7 +484,10 @@ Unknown flags, NAT values or kinds, and addresses nobody listens on (§9.4), are
   1. the address where a direct session last worked;
   2. the other addresses, in the order of §3.6;
   3. last among the direct pairs, a reflexive address of a device whose NAT is `dependent`: other devices almost never reach it there;
-  4. the relay: last, started no earlier than 1 s after the attempt before it, and skipped if a session with the device came up in the meantime. It goes **first** when both devices' NATs are `dependent`, because then no direct path works.
+  4. the line to the device (§12), if it runs directly at the moment;
+  5. the node's relay, started no earlier than 1 s after the attempt before it, and skipped if a session with the device came up in the meantime. It goes **first** when both devices' NATs are `dependent`, because then no direct path works;
+  6. the line, if it runs through a public relay, which is slower than a node's.
+* A line's attempt waits until 1 s after the round began, so that on a local network the short way wins.
 * The pairs run in parallel as in §3.6: one attempt every 250 ms, the first to finish QSH wins. If a direct and a relayed session complete at the same time, the direct one is kept (§3.3).
 * A relayed session stays relayed until it ends; it does not move to a direct path. The next session tries direct paths first again.
 
@@ -500,7 +517,7 @@ sequenceDiagram
 * **Closing.** `Close{channel}` closes both ends, and the other end hears `Closed`. A channel also closes when either device's connection to the node ends, and after 60 s without a packet.
 * **On the device.** Each channel is a virtual address in the discard-only prefix `100::/64` (RFC 6666), `[100::L:L:C:C]:1`, from a number the device gives each of its connections to the node (L) and the channel (C). A second QUIC endpoint, with the same certificate, runs over a socket whose packets go to the relay stream (`qs_net::relay::RelaySocket`). A relayed session is an ordinary connection on that endpoint: same TLS (X25519MLKEM768 only), certificate pin, preamble envelope bound to the connection, QSH and transfer engine. When the node connection ends, its channels close, and sessions on them end within a second instead of waiting for QUIC's idle timeout.
 * **Accepting through the relay.** Admission (§2.1) applies; the connection must start a session (pairing gets `NOT_ACCEPTING`); strict mode refuses it. F9's filter (§9.5) does not apply: the node is the only peer the device's socket sees.
-* **The interface.** Sessions see only a QUIC endpoint and an address, so TURN or iroh could replace this relay without changes to sessions (ADR-0005).
+* **The interface.** Sessions see only a QUIC endpoint and an address. Lines (§12) attach to the same socket, and TURN could as well (ADR-0005).
 
 **What the node sees through the relay:** which of its connections exchange packets, when, and how many bytes; the addresses of those connections, as in §9.6. It cannot read the packets (they are the devices' QUIC packets, encrypted end to end), change them without the receiving device detecting it, or start a session with either device (it has no paired device's keys).
 
@@ -529,16 +546,128 @@ The counters (`qs-node` prints them every 10 minutes) include slots, channels, o
 | `direct_only` | "Strict mode" | direct paths only |
 
 Under strict mode the device:
+* keeps no lines (§12): a line starts through a relay, even where it then runs directly;
 * holds no relay slot (it opens no relay stream) and announces none;
 * tries no relay pair;
 * refuses connections that arrive through the relay;
 * ends relayed sessions at once when strict mode is switched on.
 
-Transfers to a device that cannot be reached directly wait (`waiting_for_peer`), and the device list says why. Changing the policy reconnects to the node. The policy is stored with the node setting in `network.db` (sealed by the install):
+Transfers to a device that cannot be reached directly wait (`waiting_for_peer`), and the device list says why. Changing the policy reconnects to the node. The policy is stored with the node setting, the switch for lines (§12.5) and the known addresses (§3.6) in `network.db` (sealed by the install):
 
 ```text
-uint8 version = 2 ‖ uint8 has_node ‖ [opaque address<1..1024> ‖ uint8 enabled] ‖ uint8 policy
-policy: 0 relay allowed, 1 direct only        version 1 (stage N2): no policy byte, relay allowed
+uint8 version = 4 ‖ uint8 has_node ‖ [opaque address<1..1024> ‖ uint8 enabled] ‖ uint8 policy ‖
+uint8 internet ‖ uint16 devices ‖ devices × { opaque device_id[32] ‖ uint8 n ‖ n × Address }
+policy: 0 relay allowed, 1 direct only        internet: 0 lines off, 1 on
+version 1 (stage N2): ends before policy (relay allowed)      version 2: ends after policy
+version 3: no internet byte (on)
 ```
 
-Set it in the desktop app (Info, "Devices on other networks") or with `qs node --relay on|off`.
+Set it in the desktop app (**This device**, "Devices on other networks") or with `qs node --relay on|off`.
+
+## 12. Lines: different networks, with nothing to set up
+
+Since 2026-12-22, paired devices on different networks find each other and connect by themselves: no node, no account, no address to enter. Each device keeps a **line** to each of its paired devices: a connection made by the iroh library (1.7.0, `crates/qs-line`), which starts through a public relay server and moves to a direct path through both NATs where one can be made.
+
+A line carries the QUIC packets of the devices' own connections, and nothing else. So a session over a line is the session of §1 to §3: TLS with X25519MLKEM768, the certificate pin, the preamble envelope bound to the connection, QSH, then the transfer engine. **No security claim rests on the line, on iroh or on the relays.** ADR-0006 says why iroh was chosen, what that costs, and what the owner is asked to approve.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant A as Device A
+  participant R as Public relay
+  participant B as Device B
+  Note over A,B: both derive both identities of the line from the pair's signaling key (§12.2)
+  A->>R: HTTPS: proves that it holds A's identity
+  B->>R: HTTPS: proves that it holds B's identity
+  A->>B: iroh connection (QUIC, TLS 1.3, X25519MLKEM768), each end checks the other's identity
+  A->>B: envelope Line{binding, A's certificate} under K_dir(A→B)
+  B->>A: envelope Line{binding, B's certificate} under K_dir(B→A)
+  Note over A,B: the line is up: each device shows the other as online
+  Note over A,B: meanwhile iroh looks for a direct path, and moves to it if there is one
+  A->>B: packets of a session (§3): QUIC, pin, preamble envelope (CB), QSH
+```
+
+The two devices may be connected to different relays: a call goes out through all of them at once.
+
+### 12.1 Keeping lines
+
+| Rule | Value |
+|---|---|
+| When | From the time a device is unlocked until it locks, for every paired device. With no paired device and no open invitation no relay is contacted. |
+| How many | 8 lines. With more paired devices: those with a session or something to send first, then those that have a line, then those dealt with last. |
+| Calls | Both devices call, each as soon as it is connected to a relay. If nobody answers: again after 5, 15 and 40 s, then every 5 minutes. At once when something is to be sent to the device (at least 3 s after the last call), when this device's network changes, and when it wakes. |
+| Two calls that cross | The link called by the device with the lower device ID is kept, the other is closed with `SUPERSEDED`. A call that comes more than 20 s after the link was made, or from a device with a new certificate, says that the other device lost it, and replaces it. |
+| A link that breaks off | Sessions on the line wait up to 15 s for a new link, and carry on over it if the other device's certificate is the same. |
+| Change of network | Looked for every 3 s. iroh moves the link where it can. |
+| Sleep | If more than 30 s passed between two looks, the device slept, and the other end has given the link up: everything is set up anew. |
+| Shown to the user | `NodeInfo.internet`: `off`, `idle` (no paired device), `connecting`, `ready`, or `unreachable` with the reason, when no relay has answered for 20 s |
+
+### 12.2 Identities and cryptography
+
+```text
+line_seed(X→Y) = HKDF-Expand-Label(HKDF-Extract("", K_dir(X→Y)), "line key", "", 32)
+E(X→Y)         = the Ed25519 public key of that seed: X's identity on its line to Y
+```
+
+* Both devices of a pair can derive both seeds. So each knows the identity it must have and the only one it accepts, and nothing has to be exchanged, published or looked up.
+* **They change.** `K_sig` advances with every session, and the identities with it. A link that is open keeps the ones it was made with. For the next one, a device waits for calls under its current key only, and calls under the current key first and then under the previous one, as in §3.2.
+* **What they prove.** iroh checks the other end's identity in its TLS handshake (raw public keys, RFC 7250). As both devices know both seeds, that shows only that the other end knows `K_sig`, which is enough to keep strangers off. Which device it is, QSH establishes inside.
+* **Algorithms**, for lines and for the connections to relays (`crates/qs-line/src/crypto.rs`): TLS 1.3 only, key exchange X25519MLKEM768 only (§2), signatures Ed25519 (iroh's identities) and ECDSA on P-256 and P-384 (the relays' certificates). RSA signatures are not accepted. All four public relays met this on 2026-12-22. A relay that no longer does is not used.
+* **Libraries.** aws-lc-rs does all of TLS. iroh signs with its identities through `ed25519-dalek`, and uses `sha2` and `blake3`: an exception to decision D1 for the carrier only (ADR-0006, R2).
+
+### 12.3 First messages and packets
+
+The ALPN is `line/1`, and names neither the app nor the project, because relays and networks can read it. Each end opens one unidirectional stream and sends its first message on it, `uint16 length ‖ message` with at most 1024 bytes, within 10 s:
+
+```text
+binding      = TLS-Exporter("EXPORTER-line-binding", "", 48) of the iroh connection
+message(X→Y) = SignalEnvelope{ tag = 32 zero bytes, Line{ link_binding = binding, cert_fp } } under K_dir(X→Y)
+```
+
+* **Checked:** that it opens under the pair's key, the sender, the binding (in constant time), and the time (±5 minutes). A replay window is not needed, because the binding is another one on every connection. If only the time is wrong, the log says once that the two clocks differ. A message that fails closes the link with `REFUSED`.
+* **Effect:** as for a beacon (§5): the certificate fingerprint is pinned, the device shows as online while the line is up, and a session starts if something waits for it. No address is learned from it.
+* **Packets.** After that, each QUIC packet of the devices' own connections travels in one datagram (RFC 9221) of the iroh connection. One that does not fit goes through the stream, as `uint16 length ‖ packet`, if it has at most 1200 bytes, which QUIC relies on (RFC 9000 §14); a larger one is a probe for the path's packet size and is dropped. At most 64 KiB of datagrams wait to be sent; then the oldest are dropped, so that sessions slow down on a slow path instead of queueing.
+* **On the device,** a line is the virtual address `[100::L:L:0:0]:1` on the socket that also serves the node's relay (§11.3), with a number L of its own.
+* **Close codes** of the iroh connection: 0 `NORMAL`, 1 `SUPERSEDED`, 2 `NOT_EXPECTED` (a caller with another identity), 3 `REFUSED`.
+
+### 12.4 Pairing
+
+```text
+seed(role) = HKDF-Expand-Label(inv_prk, "invite line key", role, 32)        role = "inviter" | "joiner"
+```
+
+* While an invitation is open, the inviting device takes calls on a line with these identities, 3 links at a time at most. The joining device calls 1 s after it began to try the invitation's addresses, or at once if there are none.
+* The first messages are empty. On this line only `pairing_invite` is accepted (§3.4), and on the lines between paired devices only sessions.
+* From there on it is the pairing of DOC-03 §5.1: the inviter's certificate pinned from the invitation, QSH with the PairProof, both fingerprints on both screens, and an approval on each.
+* Whoever holds the invitation can derive both identities, and could pair with it in any case. Nobody else gets as far as the pairing code this way.
+* The line stays until the pairing is over. Pairing by address (`pairing_manual`) does not use lines.
+
+### 12.5 The switch, and strict mode
+
+* On from the start. Off: **This device**, "Devices on other networks", or `qs internet --off`. Sessions on lines are then ended, the lines closed, and no relay is contacted.
+* Strict mode (§11.5) has the same effect.
+* A device that is not to contact anyone else's servers at all is set to either.
+
+### 12.6 What iroh does on the network, and what it is kept from
+
+| | |
+|---|---|
+| To the relays | HTTPS on TCP port 443, held open while there are lines; UDP port 7842, to learn this device's public address (QUIC address discovery). Every 5 minutes, and after a change of network, it measures which relay is nearest. |
+| Between the devices | UDP, from a port of its own for each line. The devices tell each other their addresses, local ones included, inside the encrypted connection. |
+| Where UDP is blocked | The line stays on the relay, over HTTPS. Not tested on such a network. |
+| Name lookups | The relays' names only, with the system's resolver. |
+| Not used | Address lookup services (nothing is published), port mapping (UPnP, NAT-PMP, PCP), metrics, and the plain-HTTP request with which it can look for sign-in pages. |
+| Limits | 8 handshakes at a time on each line's port, 10 s each; once 4 are under way, a caller has to prove its address first (Retry). After the handshake, at most 4 links at a time wait for the other device's first message (3 on the line of an invitation); more are closed with `REFUSED`. One stream each way. |
+
+The list of relays is fixed in the source (`Relays::public`), so an environment variable that makes iroh use other servers has no effect. A test compares it with iroh's own.
+
+### 12.7 What the relays and others see and can do
+
+The public relays are run by number 0 (n0), who make iroh: two in North America, one in Europe, one in Asia.
+
+* **They see** the devices' internet addresses, and when each is online; the lines' identities, which change with every session; which two identities talk through them, when, and how much; and, in the first packets of a line, its ALPN and the called identity.
+* **They do not see** device names, device IDs, file names, or anything inside a line. Every packet they carry is encrypted twice from device to device: by the line and by the devices' own QUIC. File data is encrypted once more by QSH and per chunk (DOC-06).
+* **They can** refuse service, drop, delay or count packets, and tell a device a false public address. Then no direct path is found, or the devices send a few small packets to an address the relay chose, as with a node (§9.6).
+* **They cannot** read or change what they carry without the devices noticing, open a line to a device (that needs `K_sig`), or start a session (that needs a paired device's keys).
+* **The network in between** sees connections to `*.relay.n0.iroh.link`: that something built with iroh is in use, not what.
+* **A paired device** learns this device's current addresses, as it does in a session. Revoking it ends its line.

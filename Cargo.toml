@@ -19,6 +19,7 @@ qs-proto = { path = "crates/qs-proto" }
 qs-identity = { path = "crates/qs-identity" }
 qs-transfer = { path = "crates/qs-transfer" }
 qs-net = { path = "crates/qs-net" }
+qs-line = { path = "crates/qs-line" }
 qs-core = { path = "crates/qs-core" }
 qs-node = { path = "crates/qs-node" }
 # Transport (Stage 4): QUIC over rustls with the aws-lc-rs provider (hybrid X25519MLKEM768 only).
@@ -27,11 +28,18 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util", "fs"] }
 socket2 = { version = "0.6", features = ["all"] }
+# Lines to devices on other networks (ADR-0006). Only qs-line uses it, and it is trusted with
+# nothing: its packets are QUIC packets of qs-net. Exact pin: upgrades are reviewed. Without its
+# default features: no port mapping (it would ask the router to open a port), no private Apple
+# interfaces, no metrics.
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-aws-lc-rs"] }
 # Password hashing for the passphrase fallback (Gate 0 D1). Salts come from the aws-lc RNG.
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 # Passphrase strength gate (QS-DOC-03 §13.3: zxcvbn score >= 3).
 zxcvbn = { version = "3.1", default-features = false }
 
+# Test-only: iroh's relay server, run inside the tests that need a relay.
+iroh-relay = { version = "=1.7.0", default-features = false, features = ["server", "tls-aws-lc-rs"] }
 # Test-only: independent vectors and an independent implementation for differential tests.
 wycheproof = { version = "=0.7.0", default-features = false, features = ["aead", "hkdf", "mac", "mldsa_sign", "mldsa_verify", "mlkem", "xdh"] }
 ml-kem = "=0.3.7"

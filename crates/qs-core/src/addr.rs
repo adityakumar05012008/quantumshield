@@ -43,6 +43,18 @@ pub fn local_addrs(ipv6: bool) -> Vec<IpAddr> {
     v
 }
 
+/// Every address this machine has on a network, except link-local ones: if they change, it may be
+/// on another network.
+#[must_use]
+pub(crate) fn interface_addrs() -> std::collections::BTreeSet<IpAddr> {
+    let link_local = |ip: &IpAddr| match ip {
+        IpAddr::V4(a) => a.is_link_local(),
+        IpAddr::V6(a) => a.is_unicast_link_local(),
+    };
+    let ifs = if_addrs::get_if_addrs().unwrap_or_default();
+    ifs.iter().map(Interface::ip).filter(|ip| !ip.is_loopback() && !link_local(ip)).collect()
+}
+
 /// The interface indexes where IPv6 presence beacons go, and the zones a link-local address
 /// without one is tried in: interfaces that lead to the local network ([`lan`]) and have an IPv6
 /// link-local address, in the order the system lists them.

@@ -29,7 +29,7 @@ export function Devices({
         <div className="empty card">
           <h2>No paired devices yet</h2>
           <p>
-            Pair your other devices to send files between them. Both devices need QuantumShield and the same network. Choose
+            Pair your other devices to send files between them. Open QuantumShield on both, then choose
             <strong> Add a device</strong> on one of them.
           </p>
         </div>
@@ -56,7 +56,7 @@ export function Devices({
                 <p className="muted mono">Device ID {p.device_id}</p>
                 <p className="muted">
                   {p.connected ? "Connected at" : "Last known address"}:{" "}
-                  <span className="mono">{p.address ?? "none yet"}</span>
+                  {p.address ? <span className="mono">{p.address}</span> : p.connected ? "a relay server" : "none yet"}
                 </p>
               </details>
               <div className="row">
@@ -141,10 +141,16 @@ function AutoAccept({ peer, notify }: { peer: PeerInfo; notify: (m: string, bad?
   );
 }
 
+const PATHS: Record<NonNullable<PeerInfo["path"]>, string> = {
+  direct_ipv6: "Direct · IPv6",
+  direct_ipv4: "Direct · IPv4",
+  relayed: "Through the node's relay (still end-to-end encrypted)",
+  public_relay: "Through a public relay, which is slow (still end-to-end encrypted)",
+};
+
 /** "Direct · IPv6 · 3.2 ms": how the session reaches the device, and its round-trip time. */
 function pathText(path: NonNullable<PeerInfo["path"]>, rttMs: number | null): string {
-  const parts =
-    path === "relayed" ? ["Through the node's relay (still end-to-end encrypted)"] : ["Direct", path === "direct_ipv6" ? "IPv6" : "IPv4"];
+  const parts = [PATHS[path]];
   if (rttMs !== null) parts.push(`${rttMs < 10 ? rttMs.toFixed(1) : Math.round(rttMs)} ms`);
   return parts.join(" · ");
 }
@@ -210,8 +216,9 @@ function SetAddress({ peer, onClose, notify }: { peer: PeerInfo; onClose: () => 
     <Modal title={`Address of ${peer.name}`} onClose={onClose}>
       <div className="stack">
         <p className="muted">
-          Use this when the devices cannot find each other automatically (for example on networks that block discovery, or over
-          a VPN such as Tailscale, whose addresses start with 100.). The other device shows its address under{" "}
+          Normally not needed. Use this when the devices cannot find each other automatically (for example on networks that
+          block discovery, or over a VPN such as Tailscale, whose addresses start with 100.). The other device shows its address
+          under{" "}
           <strong>This device</strong>. It is remembered after a restart.
         </p>
         <label>

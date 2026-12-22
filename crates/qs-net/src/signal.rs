@@ -13,7 +13,8 @@
 //! the LAN it is a per-minute value derived from `K_dir` (see [`crate::lan`]), so passive
 //! observers cannot link beacons across minutes. Through a coordination node it is the
 //! mailbox derived from `K_dir` ([`DirKey::node_mailbox`], [`crate::node`]), which changes each
-//! time the pair's signaling key does.
+//! time the pair's signaling key does. On a line (QS-DOC-05 §12) nothing is routed by it, and it
+//! is all zero.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,6 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use qs_crypto::aead::StorageKey;
 use qs_crypto::kdf::Prk;
 use qs_wire::{Decode, Encode, Prefix, Reader, WireError, Writer};
+use zeroize::Zeroizing;
 
 use crate::{DeviceId, NetError, now_ms};
 
@@ -78,6 +80,24 @@ impl DirKey {
         let mailbox = self.tag_prk.expand_label_key::<TAG_LEN>("node mailbox", b"").map_err(|_| NetError::Crypto)?;
         let token = self.tag_prk.expand_label_key::<32>("node token", b"").map_err(|_| NetError::Crypto)?;
         Ok((*mailbox, *token))
+    }
+
+    /// The secret half of the sender's identity on the line between the two devices
+    /// (QS-DOC-05 §12.2), an Ed25519 seed:
+    ///
+    /// ```text
+    /// line_seed(X→Y) = HKDF-Expand-Label(HKDF-Extract("", K_dir(X→Y)), "line key", "", 32)
+    /// ```
+    ///
+    /// Each device derives both seeds of the pair, so each knows the identity it must have and
+    /// the only one it accepts, and nothing has to be exchanged or looked up. Both change when
+    /// the pair's signaling key advances, after each session. **Not a security claim:** a line
+    /// carries sessions, and QSH authenticates the devices inside them.
+    ///
+    /// # Errors
+    /// [`NetError::Crypto`] on library failure.
+    pub fn line_seed(&self) -> Result<Zeroizing<[u8; 32]>, NetError> {
+        self.tag_prk.expand_label_key::<32>("line key", b"").map_err(|_| NetError::Crypto)
     }
 
     /// Seals `pt` into an envelope with routing tag `tag`.
@@ -186,6 +206,19 @@ pub enum SignalBody {
         /// node (QS-VR-025).
         seen: Option<SocketAddr>,
     },
+    /// The first message each side sends on a line (QS-DOC-05 §12.3): "I am at the other end of
+    /// this very connection, and my certificate is the one whose SHA-384 is `cert_fp`." It
+    /// counts as hearing from the device, like a beacon.
+    ///
+    /// ```text
+    /// body_type 0x14 Line { opaque link_binding[48]; opaque cert_fp[48]; }
+    /// ```
+    Line {
+        /// The line's TLS exporter value: the message is of no use on any other connection.
+        link_binding: [u8; 48],
+        /// Current TLS certificate fingerprint.
+        cert_fp: [u8; 48],
+    },
 }
 
 /// What kind of address a candidate is (RFC 8445 §5.1.1).
@@ -252,6 +285,7 @@ const BODY_PRESENCE: u8 = 0x10;
 const BODY_DIRECT_CONNECT: u8 = 0x11;
 const BODY_CANDIDATES: u8 = 0x12;
 const BODY_PATHS: u8 = 0x13;
+const BODY_LINE: u8 = 0x14;
 const PATHS_CONNECT: u8 = 1;
 const PATHS_RELAY: u8 = 2;
 const PATHS_SEEN: u8 = 4;
@@ -352,6 +386,10 @@ impl Encode for SignalPlaintext {
                 }
                 BODY_PATHS
             }
+            SignalBody::Line { link_binding, cert_fp } => {
+                b.fixed(link_binding).fixed(cert_fp);
+                BODY_LINE
+            }
         };
         w.u8(ty);
         w.vec(Prefix::U16, &b.into_bytes())?;
@@ -426,6 +464,7 @@ impl<'a> Decode<'a> for SignalPlaintext {
                 };
                 SignalBody::Paths { cert_fp, candidates, connect: flags & PATHS_CONNECT != 0, nat, relay, seen }
             }
+            BODY_LINE => SignalBody::Line { link_binding: b.fixed()?, cert_fp: b.fixed()? },
             _ => return Err(WireError::InvalidValue),
         };
         b.finish()?;
@@ -714,6 +753,38 @@ mod tests {
         // Neither is the LAN tag of any minute.
         let k = k_dir(&[9; 32], &[1; 32], &[2; 32]).unwrap();
         assert_ne!(ab.0, k.lan_tag(0).unwrap());
+    }
+
+    #[test]
+    fn line_seeds_are_per_direction_and_per_key_and_no_other_value() {
+        let seed = |key: u8, from: u8, to: u8| k_dir(&[key; 32], &[from; 32], &[to; 32]).unwrap().line_seed().unwrap();
+        // Both devices derive the same seed for each direction.
+        assert_eq!(*seed(9, 1, 2), *seed(9, 1, 2));
+        assert_ne!(*seed(9, 1, 2), *seed(9, 2, 1));
+        assert_ne!(*seed(9, 1, 2), *seed(8, 1, 2), "a new signaling key gives a new identity");
+        let k = k_dir(&[9; 32], &[1; 32], &[2; 32]).unwrap();
+        let (mailbox, token) = k.node_mailbox().unwrap();
+        for other in [mailbox, token, k.lan_tag(0).unwrap()] {
+            assert_ne!(*k.line_seed().unwrap(), other);
+        }
+    }
+
+    #[test]
+    fn a_lines_first_message_round_trips_and_has_one_encoding() {
+        let k = k_dir(&[9; 32], &[1; 32], &[2; 32]).unwrap();
+        let p = SignalPlaintext {
+            sender: [1; 32],
+            counter: 5,
+            timestamp_ms: now_ms(),
+            body: SignalBody::Line { link_binding: [4; 48], cert_fp: [3; 48] },
+        };
+        assert_eq!(k.open(&k.seal(&[0; 32], &p).unwrap()).unwrap(), p);
+        for (len, ok) in [(48, false), (95, false), (96, true), (97, false)] {
+            let mut w = Writer::new();
+            w.fixed(&[1; 32]).u64(5).u64(now_ms()).u8(BODY_LINE);
+            w.vec(Prefix::U16, &vec![3; len]).unwrap();
+            assert_eq!(SignalPlaintext::from_bytes(&w.into_bytes()).is_ok(), ok, "{len} bytes");
+        }
     }
 
     #[test]

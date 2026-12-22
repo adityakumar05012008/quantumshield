@@ -201,6 +201,25 @@ impl Invitation {
         self.prk().expand_label_key::<32>("invite signaling", b"")
     }
 
+    /// The two identities on the line for pairing across networks (QS-DOC-05 §12.4), the
+    /// inviter's and then the joiner's, as Ed25519 seeds:
+    ///
+    /// ```text
+    /// HKDF-Expand-Label(inv_prk, "invite line key", "inviter" | "joiner", 32)
+    /// ```
+    ///
+    /// Whoever holds the invitation can derive both, and nobody else either: they let the two
+    /// devices find each other. Pairing itself is protected by QSH and the PairProof, as on the
+    /// local network.
+    ///
+    /// # Errors
+    /// [`CryptoError`] on library failure.
+    #[allow(clippy::type_complexity)]
+    pub fn line_seeds(&self) -> Result<(Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>), CryptoError> {
+        let seed = |role: &[u8]| self.prk().expand_label_key::<32>("invite line key", role);
+        Ok((seed(b"inviter")?, seed(b"joiner")?))
+    }
+
     /// `PairProof = HMAC(HKDF-Expand-Label(inv_prk, "pair proof", "", 48), TH(CB..IdentityVerify_I))`.
     ///
     /// # Errors
@@ -284,5 +303,21 @@ mod tests {
         let wrong = Invitation::from_parts(*inv.id(), Zeroizing::new([0; 32]));
         assert!(inv.verify_pair_proof(&th, &wrong.pair_proof(&th).unwrap()).is_err());
         assert_ne!(inv.mailbox().unwrap(), *inv.signaling_key().unwrap());
+    }
+
+    #[test]
+    fn both_devices_derive_the_same_two_line_identities_from_an_invitation() {
+        let inv = Invitation::generate().unwrap();
+        let joiner = Invitation::from_parts(*inv.id(), Zeroizing::new(*inv.secret()));
+        let (a, b) = inv.line_seeds().unwrap();
+        assert_eq!((*a, *b), joiner.line_seeds().map(|(a, b)| (*a, *b)).unwrap());
+        // Different for each role, and no other key of the invitation.
+        assert_ne!(*a, *b);
+        for seed in [*a, *b] {
+            assert!(seed != inv.mailbox().unwrap() && seed != *inv.signaling_key().unwrap() && seed != *inv.secret());
+        }
+        // Another secret under the same ID gives others: the ID alone is of no use.
+        let guess = Invitation::from_parts(*inv.id(), Zeroizing::new([0; 32]));
+        assert_ne!(*guess.line_seeds().unwrap().0, *a);
     }
 }

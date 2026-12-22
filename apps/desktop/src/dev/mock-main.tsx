@@ -3,7 +3,7 @@
 // index.html.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
-import type { LogEntry, PeerInfo, Settings, TransferInfo } from "../api";
+import type { InternetInfo, LogEntry, NodeInfo, PeerInfo, Settings, TransferInfo } from "../api";
 
 const now = Date.now();
 const fp = "26958 36017 98958 58904 95092 85074 89111 15361";
@@ -166,11 +166,25 @@ const log: LogEntry[] = [
 const settings: Settings = { auto_lock_minutes: 30, wait_for_sends: false, background: false };
 let node: { address: string | null; enabled: boolean } = { address: null, enabled: false };
 let relayAllowed = true;
+let internetOn = true;
+/** Set with qsMock.internet(state). */
+let internetState: InternetInfo["state"] = "ready";
 let closeScanner = () => {};
-const nodeInfo = () => {
+const nodeInfo = (): NodeInfo => {
   const up = !!node.address && node.enabled;
+  const state = internetOn && relayAllowed ? internetState : "off";
   return {
     ...node,
+    internet: {
+      available: true,
+      enabled: internetOn,
+      state,
+      relays: ["use1-1", "usw1-1", "euc1-1", "aps1-1"].map((r) => `${r}.relay.n0.iroh.link`),
+      problem:
+        state === "unreachable"
+          ? "No relay server answers. Check that this device is connected to the internet. Some company and school networks block it."
+          : null,
+    },
     state: up ? "connected" : "off",
     observed: up ? "203.0.113.24:47801" : null,
     problem: null,
@@ -304,6 +318,10 @@ mockIPC(
         relayAllowed = !!a.allowed;
         setTimeout(() => void emit("qs://event", { type: "node_changed", ...nodeInfo() }), 0);
         return nodeInfo();
+      case "set_internet":
+        internetOn = !!a.on;
+        setTimeout(() => void emit("qs://event", { type: "node_changed", ...nodeInfo() }), 0);
+        return nodeInfo();
       case "plugin:barcode-scanner|check_permissions":
       case "plugin:barcode-scanner|request_permissions":
         return { camera: "granted" };
@@ -325,15 +343,20 @@ mockIPC(
 // qsMock.complete(), qsMock.emit({...}).
 (window as unknown as { qsMock: object }).qsMock = {
   emit: (payload: unknown) => emit("qs://event", payload),
-  /** Device `i` connects (or, with `on = false`, disconnects); through the relay with `relayed`. */
-  connect: (i = 1, on = true, relayed = false) => {
+  /** Finding devices over the internet is now "ready", "idle", "connecting" or "unreachable". */
+  internet: (state: InternetInfo["state"]) => {
+    internetState = state;
+    return emit("qs://event", { type: "node_changed", ...nodeInfo() });
+  },
+  /** Device `i` connects on `path` (or, with `null`, disconnects). */
+  connect: (i = 1, path: PeerInfo["path"] = "direct_ipv4") => {
     const p = peers[i];
     if (p) {
-      p.connected = on;
-      p.online = p.online || on;
-      p.path = on ? (relayed ? "relayed" : "direct_ipv4") : null;
-      p.rtt_ms = on ? 24.6 : null;
-      p.address = on ? (relayed ? null : "192.168.1.31:47801") : p.address;
+      p.connected = !!path;
+      p.online = p.online || p.connected;
+      p.path = path;
+      p.rtt_ms = path ? 24.6 : null;
+      p.address = path ? (path.startsWith("direct") ? "192.168.1.31:47801" : null) : p.address;
     }
     return emit("qs://event", { type: "peers_changed" });
   },
