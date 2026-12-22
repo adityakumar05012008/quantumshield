@@ -2,11 +2,13 @@
 
 | | |
 |---|---|
-| Date | 2026-12-10; §8 added 2026-12-22 |
+| Date | 2026-12-10; §8 and §9 added 2026-12-22 |
 | Covers | The Rust workspace, the desktop app's Rust shell, its web view (npm), the libFuzzer harness, and the GitHub Actions the CI uses |
 | Status | **Automated checks only.** No dependency has been reviewed by hand for this document, and nothing here is an audit of a dependency's code. |
 
 ## 1. What is checked, and where
+
+The numbers in §1 and §2 are those of 2026-12-10. For the packages since iroh came in, see §9.
 
 | Lockfile | Packages | Checked by |
 |---|---|---|
@@ -19,8 +21,9 @@ The six npm packages the app runs are React, React DOM, its scheduler, `@tauri-a
 
 **Policy** (`deny.toml`, applied to both Rust lockfiles):
 - **Banned crates:** `rsa`, `openssl`, `openssl-sys` and `native-tls`. These would bring RSA or a second TLS or crypto stack.
+- **A second TLS or crypto library in a program:** since 2026-12-22 `scripts/check-policy.sh` fails if the command-line client or the desktop app links `ring`, `openssl-sys`, `native-tls` or `rsa` on macOS, Android, Linux or Windows.
 - **Yanked crates:** refused.
-- **Licences:** only MIT, Apache-2.0 (with or without the LLVM exception), BSD-3-Clause, ISC, Unicode-3.0 and OpenSSL are allowed. The project's own unpublished crates are skipped, because the owner has not chosen the project's licence yet.
+- **Licences:** only MIT, Apache-2.0 (with or without the LLVM exception), BSD-3-Clause, ISC, Unicode-3.0 and OpenSSL are allowed, and since 2026-12-22 four single crates with other permissive licences (§9). The project's own unpublished crates are skipped, because the owner has not chosen the project's licence yet.
 
 ## 2. Results on 2026-12-10
 
@@ -132,3 +135,31 @@ The Android app also contains Java and Kotlin libraries that Gradle fetches from
 **None of the checks above covers them.** The direct ones have fixed versions in `gen/android/app/build.gradle.kts` and in the plugins, but there is no lockfile with hashes, no check against known vulnerabilities, and they are missing from the bill of materials.
 
 **One is closed source:** the QR code reader, Google's ML Kit (`com.google.mlkit:barcode-scanning` 17.3.0). It is part of the app since 2026-12-22; before, Google Play services supplied one at run time, in whatever version Google served. It adds about 6 MB, a native library included, and is under Google's terms, not an open-source licence. What it reports to Google, and how that is stopped: QS-VR-028. An open-source reader would remove it; that has not been looked into.
+
+## 9. iroh (2026-12-22)
+
+Devices on different networks connect through [iroh](https://www.iroh.computer) 1.7.0 (MIT or Apache-2.0), an open-source networking library by n0 (ADR-0006). It is by far the largest addition so far:
+
+| Lockfile | Packages before | Now |
+|---|---|---|
+| `Cargo.lock` (workspace) | 205 | 471 |
+| `apps/desktop/src-tauri/Cargo.lock` | 525 | 656 |
+| `fuzz/Cargo.lock` (never shipped) | 152 | 412 |
+
+The lockfiles also list packages for other systems, and the workspace's has those of the relay server that only tests use. No package that was there before changed its version. `cargo deny check` was clean on 2026-12-22 for the workspace (advisories, bans, licences, sources) and the desktop app (advisories, bans, sources).
+
+**Features.** iroh is built without its defaults (metrics, port mapping and others), with TLS from rustls and aws-lc-rs, as everywhere else in QuantumShield.
+
+**Cryptography outside aws-lc-rs.** For its own identities, iroh uses `ed25519-dalek`, `curve25519-dalek`, `sha2` and `blake3`. That is an exception to decision D1, for the carrier only: every security claim rests on QSH and the device's own TLS inside it. `ring` is in the workspace's lockfile through the test relay, and in no program.
+
+**Four licences that were not on the list,** each allowed in `deny.toml` for one crate. All are permissive. The owner's approval is asked for in ADR-0006 (R3).
+
+| Crate | Licence |
+|---|---|
+| `foldhash`, `slotmap` | Zlib |
+| `spez` | BSD-2-Clause |
+| `webpki-roots` | CDLA-Permissive-2.0 (a licence for data: Mozilla's list of certificate authorities) |
+
+The desktop app gets `slotmap`, `spez` and `webpki-roots` as well, next to the six crates in §3.
+
+**Not done:** none of this code has been reviewed for this project (QS-VR-010, QS-VR-031).

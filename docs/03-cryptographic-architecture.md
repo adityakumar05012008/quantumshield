@@ -25,7 +25,7 @@
 
 ## 1. Design principles
 
-1. **Standard primitives only, from one vetted provider** (aws-lc-rs, plus `argon2`). No custom primitives. No new combiners. Protocol shapes copied from analysed designs (TLS 1.3 key schedule, SIGMA-I, STREAM).
+1. **Standard primitives only, from one vetted provider** (aws-lc-rs, plus `argon2`). No custom primitives. No new combiners. Protocol shapes copied from analysed designs (TLS 1.3 key schedule, SIGMA-I, STREAM). Since 2026-12-22 there is one exception below QSH: iroh, which carries connections between devices on different networks (QS-DOC-05 §12), signs with its own Ed25519 library. No claim of this document rests on it (ADR-0006, R2).
 2. **Endpoints are the only trust anchors.** Servers, relays and networks are adversarial (QS-DOC-02 TB-3/TB-4).
 3. **Defence in depth with independent layers:** outer QUIC/TLS (PQ), the E2E session (QSH, PQ), and per-transfer chunk encryption. Each layer keeps its guarantees if the outer one fails. **Every security claim in §16 rests on QSH and the chunk layer alone.**
 4. **No negotiation, no fallback.** The suite is pinned per device pair at pairing time. No code path exists for weaker or unencrypted operation.
@@ -225,11 +225,14 @@ invitation_id = random(16)
 inv_prk       = HKDF-Extract(salt = invitation_id, IKM = PS)
 inv_mailbox   = HKDF-Expand-Label(inv_prk, "invite mailbox",   "", 32)
 K_inv_sig     = HKDF-Expand-Label(inv_prk, "invite signaling", "", 32)
+line_seed_A   = HKDF-Expand-Label(inv_prk, "invite line key",  "inviter", 32)   // QS-DOC-05 §12
+line_seed_B   = HKDF-Expand-Label(inv_prk, "invite line key",  "joiner",  32)
 
 QR / link payload = "QS1INV:" ‖ base32( u8 1 ‖ A.device_id[32] ‖ invitation_id[16] ‖ PS[32]
                                         ‖ u32 expires_at ‖ server_url<0..255> )
 ```
 
+* `server_url` names A's certificate and where A can be reached (QS-DOC-05 §6). It may list no address (`quic:///…`). B then reaches A only over the internet, through the line that both derive from the invitation. The line helps them find each other and proves nothing: pairing rests on QSH, the PairProof and the users' comparison, as on a local network.
 * The base32 alphabet is RFC 4648 without padding. Decoding accepts either case, but leftover bits must be zero (one canonical encoding per payload). Version `0` is malformed; versions above `1` are reported as "needs a newer version".
 * The invitation is valid for **10 minutes**, for a **single successful pairing**, and is burned after **3 failed attempts**. A failed attempt is a failed handshake (including a bad PairProof) or a rejection. A registers `inv_mailbox` with the signaling server for that period.
 * The QR code is shown on A's screen. The link form is offered for devices without a camera, with a warning to send it only over a channel the user trusts.
@@ -997,9 +1000,10 @@ All HKDF labels are prefixed `"qs1 "` on the wire (§2.3). Adding a label requir
 | `session id` | EMS | UI session identifier |
 | `signaling key` | EMS | K_sig refresh, pairing output |
 | `sig dir` | K_sig | Directional signaling keys |
+| `lan tag`, `node mailbox`, `node token`, `line key` | HKDF-Extract("", K_dir) | Presence tags (QS-DOC-05 §5), mailboxes at a coordination node (QS-DOC-05 §9), identities of lines (QS-DOC-05 §12) |
 | `key`, `iv` | any chain secret | AEAD key and IV |
 | `traffic upd` | chain secret | Symmetric ratchet |
-| `invite mailbox`, `invite signaling`, `pair proof` | inv_prk | Invitation pairing |
+| `invite mailbox`, `invite signaling`, `invite line key`, `pair proof` | inv_prk | Invitation pairing |
 | `chunk key` | PRK_T | Chunk AEAD keys |
 | `tk wrap` | GWK_e | Group-sealed TK |
 | `group wrap`, `group meta`, `epoch confirm` | ES_e | Group keys |
@@ -1028,3 +1032,4 @@ All HKDF labels are prefixed `"qs1 "` on the wire (§2.3). Adding a label requir
 | `qs1 security log`, `qs1 security log head` | Security log records and head (§14) |
 | `qs1 demo tcp transport` | Channel binding of the developer CLI's plain-TCP transport. Not used by the product. |
 | `EXPORTER-QuantumShield-v1` | QUIC/TLS exporter label (§3) |
+| `EXPORTER-line-binding` | TLS exporter label that binds the first messages on a line to its connection (QS-DOC-05 §12.3) |

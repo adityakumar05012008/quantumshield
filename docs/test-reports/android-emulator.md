@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Date | 2026-12-11; §6 added 2026-12-22 |
-| Scope | The desktop app built for Android with Tauri 2, with a phone layout, QR-code pairing and Android file handling. §6: staying reachable in the background, and the repaired scanner |
+| Date | 2026-12-11; §6 and §7 added 2026-12-22 |
+| Scope | The desktop app built for Android with Tauri 2, with a phone layout, QR-code pairing and Android file handling. §6: staying reachable in the background, and the repaired scanner. §7: devices on different networks |
 | Status | **Internal tests on the Android emulator only.** Not tried on a real phone. Not audited. Not signed with a release key. |
 
 ## 1. What is specific to Android (as of 2026-12-22)
@@ -114,3 +114,21 @@ The emulator's camera looks into a 3D room. A picture on its wall showed the cod
 * Battery use.
 * Finding a phone by its announcements or after a change of address (the emulator's network carries no multicast to the Mac), and Tailscale.
 * A real camera.
+
+## 7. Devices on different networks (2026-12-22)
+
+Lines (QS-DOC-05 §12) in the app itself: a release build (arm64, 34.8 MB, signed with the development key) on the emulator (Android 16), and the `qs` CLI on the Mac. The invitation came from the phone. It listed only addresses inside the emulator, which the Mac cannot reach, and no address was entered anywhere: the two could meet only through the public relays.
+
+| Check | Result |
+|---|---|
+| Pairing | The devices were connected about 6 s after the Mac had the invitation; both screens showed the same fingerprints; paired |
+| Mac → phone, 3 MB; phone → Mac, 2 MB, chosen in the system picker | Complete, SHA-256 equal. The card said "Direct · IPv6 · 1.5 ms" |
+| The program on the Mac started again | It saw the phone after 4 s |
+| Wi-Fi off, so that the phone moved to mobile data, while a photo was sent | The photo arrived by itself 13.9 s after the change |
+| Wi-Fi on again | No interruption |
+| **Stay reachable** on, the app swiped away, screen off, deep sleep (Doze) forced | A photo arrived in 0.2 s while a session was open |
+| The app frozen for 62 s, like a phone whose processor sleeps | The Mac noticed after about 45 s and kept the photo. It arrived 6.6 s after the app went on; Android gives the app 15 s at such times (§6) |
+| **Lock** | The Mac saw the phone leave within 1 s |
+| Log and memory | No crash; about 102 MB |
+
+Not tested: a real phone and real mobile data (the emulator's goes through the Mac as well), hours of sleep, battery use, two phones, and a network that blocks UDP.

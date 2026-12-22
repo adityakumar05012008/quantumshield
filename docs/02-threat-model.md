@@ -4,7 +4,7 @@
 |---|---|
 | Document | QS-DOC-02 |
 | Status | **Draft v0.1, for review** |
-| Date | 2026-12-11 |
+| Date | 2026-12-11; lines (EP-13, EP-14, §8) added 2026-12-22 |
 | Stage | 1–2 |
 | Depends on | QS-DOC-01 Research Report |
 | Feeds | QS-DOC-03 Cryptographic Architecture, Security Testing Report (Stage 8) |
@@ -197,12 +197,14 @@ Evidence names a test, a document or an entry in the [vulnerability register](vu
 | EP-4 | Session with a paired device: handshake, records, rekey | Paired, non-revoked devices (TB-5), and the network between them |
 | EP-5 | Offers and file data | Paired devices |
 | EP-6 | IPC from the web view to the Rust core | The app's own web view (TB-2) |
-| EP-7 | Stored state: identity, trust store, `history.db`, `pending.db`, `network.db` (node setting, strict mode, paired devices' last known addresses), security log | Anyone with access to the disk (TB-1) |
+| EP-7 | Stored state: identity, trust store, `history.db`, `pending.db`, `network.db` (node setting, strict mode, the switch for lines, paired devices' last known addresses), security log | Anyone with access to the disk (TB-1) |
 | EP-8 | The received-files folder | The user and other programs |
 | EP-9 | Dependencies, CI and builds | Upstream maintainers, GitHub, the build machine (TB-6) |
 | EP-10 | The device's connection to a coordination node (QS-DOC-05 §9) | The node and whoever runs it (AD-3), and the network on the way |
 | EP-11 | The coordination node's listener (`qs-node`), UDP 47810 | Anyone who can reach the node |
 | EP-12 | Android: the background service, its alarm and the app's notifications | Whoever sees the phone's screen, locked or not. Other apps: none of it is exported to them |
+| EP-13 | The device's connections to public relay servers (QS-DOC-05 §12) | n0, who runs them (AD-4), and the network on the way |
+| EP-14 | The UDP ports of a device's lines (QS-DOC-05 §12) | Anyone who can send packets to the device (TB-3), and the relays |
 
 **Threats and status**
 
@@ -274,10 +276,16 @@ Evidence names a test, a document or an entry in the [vulnerability register](vu
 | EP-12 | E | Another app starts or locks the service, or triggers its alarm | Neither is exported, and the notifications' intents cannot be changed by who holds them (`FLAG_IMMUTABLE`) | ✓ | `AndroidManifest.xml`, `Background.kt` (by review) |
 | EP-12 | I | Notifications tell someone who sees the locked phone who sends files, and how many | They name the device and count files, never name a file. Android's settings can hide them on the lock screen | ◐ | accepted; `arrived_files_are_counted_for_each_device_without_naming_them` |
 | EP-12 | I | The keys stay in memory while the user is elsewhere | Off by default. A notification shows as long as it lasts, with a Lock button. The app still locks itself, unless that is off too, and asks for the passphrase after Android stopped it or the phone restarted | ◐ | QS-VR-003 |
+| EP-13 | I/T | A relay reads or changes what it carries (T-10) | It carries packets of a connection between the devices (TLS, X25519MLKEM768 only) that in turn carries their own QUIC, with the certificate pin, the envelope bound to the connection and QSH, end to end. A relay can drop, delay or count | ✓ | `whoever_is_in_the_middle_of_a_line_sees_only_sealed_packets` |
+| EP-13 | S | A relay, or anyone else, poses as a paired device on a line | The other end must hold the line's identity and seal its first message, bound to this connection, under the pair's key. The certificate pin and QSH follow | ✓ | `a_caller_with_another_identity_is_turned_away`; the test above, where the one in the middle even has the pair's signaling key |
+| EP-13 | I | The relays learn which connections belong together, when, from where and how much | Identities per pair that change with each session; nothing published; no contact without a paired device or an invitation, with the switch off, or in strict mode. Addresses and timing remain visible | ◐ | QS-VR-030; `no_relay_is_contacted_when_that_is_not_wanted_or_not_needed` |
+| EP-13 | D | The relays are down, slow or closed | Devices on one network, over a VPN or with a node still connect. A session outlasts a relay's restart | ◐ | `a_session_outlasts_a_relay_that_restarts`; accepted, ADR-0006 R4 |
+| EP-14 | D/E | Packets from strangers exploit or overload the library that makes the lines (iroh) | Rust; few features on; 8 handshakes at a time with a time limit, and proof of address from the fourth on | ◐ | QS-VR-031 |
+| EP-14 | S | A stranger reaches pairing or a session through a line | Only the holder of the pair's key or of the open invitation gets a line. Pairing is accepted only on an invitation's line, sessions only on the lines of paired devices | ✓ | `a_revoked_device_loses_its_line`; that each kind of line takes only its own kind of connection is by design (`handle_relayed`), with no test of its own |
 | EP-9 | S/T | Compromised build or update (T-26, T-27) | No signed releases, notarization, reproducible builds or updater yet. Released Windows installers get a build-provenance attestation (from the next tag on). | ✗ | QS-VR-012 |
 
 **Designed, not applicable until built:**
-- TURN and full ICE (T-10). The coordination node's own relay is built instead (ADR-0005, Proposed) and has its rows above (EP-10, EP-11), as does the node itself.
+- TURN and full ICE (T-10). The coordination node's own relay (ADR-0005) and lines through public relays (ADR-0006) are built instead and have their rows above (EP-10, EP-11, EP-13, EP-14).
 - Groups (T-15).
 - Identity rotation (T-21).
 - Recovery keys (T-14).
@@ -313,6 +321,7 @@ None of them exists, so none of them can be attacked yet. Each needs its own row
 | Passive network (AD-1) | IP addresses, timing, volume, that QUIC/WSS is used; TLS SNI of the signaling server | Device identities, file names, contents, sizes beyond ±chunk |
 | Signaling server (AD-3) | IPs of connecting devices, mailbox IDs, which mailbox signals which (and when), signaling message sizes, presence (if enabled) | Identity keys, device names, signaling contents (ICE candidates, cert fingerprints), anything about files |
 | TURN relay (AD-4) | Both peers' relayed IPs, timing, volume | Everything inside QUIC |
+| Public relays (n0), unless turned off | Your devices' IPs, when they are online, which connections belong together, how much is sent through them | Device names, identity keys, file names, contents |
 | Paired peer | Your IP (on direct paths), device name, identity key, what you send it | Your other peers (unless in a shared group roster) |
 | Mesh VPN operator (Tailscale), if you use one | Which of your devices are online, which talk to each other and when; your devices' public IPs; when its relays carry the traffic, how much is sent | Device names, identity keys, file names, contents (inside both Tailscale's and QuantumShield's encryption) |
 | Group member | The group roster (device names, IDs), group transfers' manifests | Your pairwise transfers with others |

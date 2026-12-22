@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Document | Plan, with the owner's decisions recorded in [ADR-0004](adr/0004-private-network-approach.md). Not a specification. |
-| Status | **Recommendations accepted by the owner on 2026-12-18, except N7, which stays open. Stages N1 to N3 are built and tested on one computer only, over loopback (2026-12-19); nothing is tested on a real network. On 2026-12-21 the owner chose Tailscale, with no server of their own, for devices on different networks; QuantumShield supports it (QS-DOC-05 v0.5, user guide §6.2), and the coordination node of N2 and N3 stays the alternative.** |
-| Date | 2026-12-18; status updated 2026-12-19 |
+| Status | **Recommendations accepted by the owner on 2026-12-18, except N7, which stays open. Stages N1 to N3 are built and tested on one computer only, over loopback (2026-12-19); nothing is tested on a real network. On 2026-12-21 the owner chose Tailscale, with no server of their own, for devices on different networks; QuantumShield supports it (QS-DOC-05 v0.5, user guide §6.3), and the coordination node of N2 and N3 stays the alternative. On 2026-12-22 the owner asked for this to work inside the app, with nothing to set up: iroh and its public relays now do that ([ADR-0006](adr/0006-lines-over-iroh.md)), and Tailscale and the node are optional.** |
+| Date | 2026-12-18; status updated 2026-12-22 |
 | Depends on | QS-DOC-01 §5 (networking research), QS-DOC-02 (threat model), QS-DOC-03 §3, §6, §12, QS-DOC-04 Gate 0 (D2, D7, D8) and Stage 4, QS-DOC-05 §9, known limitations §2 and §4, vulnerability register (QS-VR-008, QS-VR-011), ADR-0003 |
 | Author | An AI coding agent working for the owner. **This is not an independent review.** |
 

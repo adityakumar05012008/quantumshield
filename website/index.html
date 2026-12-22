@@ -130,7 +130,7 @@
           <li class="card reveal">
             <span class="card-num" aria-hidden="true">03</span>
             <h3>Direct communication</h3>
-            <p>Devices connect to each other directly over QUIC: on the same local network, over a VPN such as Tailscale (no server of your own needed), or across the internet after a coordination node, which anyone can run, has told them where to connect. When no direct path works, the node relays the encrypted connection without being able to read it. The node and its relay have been tested on one computer only, with simulated networks.</p>
+            <p>Devices connect to each other directly over QUIC wherever their networks allow it, on the same network or on different ones, with nothing to set up. Public relay servers introduce devices on different networks to each other. When no direct path works, they carry the encrypted connection, slowly and without being able to read it.</p>
           </li>
         </ul>
       </div>
@@ -256,7 +256,7 @@
         <div class="flow" id="flow" data-step="5">
           <figure class="flow-figure">
             <svg class="flow-svg" viewBox="0 0 800 330" role="img" aria-labelledby="flow-svg-title">
-              <title id="flow-svg-title">Diagram: your device and a paired device, connected directly over QUIC. When no direct path works, a coordination node relays the encrypted connection, which it cannot read.</title>
+              <title id="flow-svg-title">Diagram: your device and a paired device, connected directly over QUIC. When no direct path works, a relay carries the encrypted connection, which it cannot read.</title>
               <defs>
                 <linearGradient id="g-wire" gradientUnits="userSpaceOnUse" x1="190" y1="0" x2="610" y2="0">
                   <stop offset="0" stop-color="#7536D9"/><stop offset=".5" stop-color="#438BFF"/><stop offset="1" stop-color="#63D9FF"/>
@@ -265,7 +265,7 @@
                   <stop offset="0" stop-color="#1c1840"/><stop offset="1" stop-color="#0c0d22"/>
                 </radialGradient>
               </defs>
-              <!-- Relay: the coordination node's, used only when no direct path works -->
+              <!-- Relay: used only when no direct path works -->
               <g class="relay">
                 <path d="M190 150 C260 70 320 52 400 52 C480 52 540 70 610 150" fill="none" stroke="#7D80A0" stroke-width="1.5" stroke-dasharray="5 7"/>
                 <rect x="330" y="30" width="140" height="44" rx="12" fill="#0c0d22" stroke="#7D80A0" stroke-dasharray="5 5"/>
@@ -362,7 +362,7 @@
               </li>
               <li class="step" id="step-5">
                 <h3><span class="step-n">Step 5</span> Secure transfer</h3>
-                <p>The encrypted chunks travel over QUIC, straight from one device to the other where the networks allow it: on your network, over a VPN, or across the internet. When no direct path works, the coordination node relays the encrypted packets, which it cannot read. If the connection drops, or either app restarts, the transfer resumes where it stopped.</p>
+                <p>The encrypted chunks travel over QUIC, straight from one device to the other where the networks allow it: on your network or across the internet. When no direct path works, a relay passes on the encrypted packets, which it cannot read. If the connection drops, or either app restarts, the transfer resumes where it stopped.</p>
               </li>
               <li class="step" id="step-6">
                 <h3><span class="step-n">Step 6</span> Decryption and checks</h3>
@@ -480,12 +480,12 @@
             </ol>
           </div>
         </div>
-        <p class="prose">On one network, no server is involved at all. Across the internet, devices use Tailscale, a separate service that links your own devices, or a coordination node that anyone can run. QuantumShield treats both as untrusted: they carry packets that QuantumShield has already encrypted end to end. Neither holds your keys or your files in readable form, though both see addresses, timing and volume.</p>
+        <p class="prose">Between devices that reach each other on one network, files never leave it. So that your devices also find each other on different networks, they stay in touch with public relay servers, run by n0, the makers of the iroh network library. QuantumShield treats these servers as untrusted: whatever passes through them is already encrypted end to end. They never hold your keys or your files in readable form, though they see addresses, timing and volume. One switch turns them off. You can use Tailscale or a coordination node of your own instead.</p>
 
         <h3 class="subhead">What it cannot protect you from</h3>
         <ul class="limits" role="list">
           <li><strong>A compromised device.</strong> Malware on your computer can read files before they are encrypted and after they are decrypted, and can capture your passphrase.</li>
-          <li><strong>Metadata.</strong> On the local network, presence beacons show that a QuantumShield device is at an IP address. A coordination node, or Tailscale if you use it, sees your devices' internet addresses, when they are online and which of them talk to each other, and, when it relays, how much they send. File sizes are padded only to the chunk size, and timing is not hidden.</li>
+          <li><strong>Metadata.</strong> On the local network, presence beacons show that a QuantumShield device is at an IP address. The public relay servers, unless you turn them off, see your devices' internet addresses, when they are online and which of them talk to each other, and, when they carry the connection, how much is sent. So does a coordination node, or Tailscale, if you use one. File sizes are padded only to the chunk size, and timing is not hidden.</li>
           <li><strong>Availability.</strong> Floods from many senders, or a saturated network link, can stop devices connecting until they end.</li>
           <li><strong>Mistakes in the code.</strong> There has been no independent audit or penetration test. Internal tests are not an audit.</li>
         </ul>
@@ -509,6 +509,7 @@
               <li><strong>Fuzzing:</strong> a short run in every CI run, and 1-hour libFuzzer runs on demand. It found two bugs, both fixed.</li>
               <li><strong>A symbolic Tamarin model</strong> of the QSH handshake and both ways of pairing: 17 lemmas verified. It is not a computational proof, and it does not model rekeying, transfers or the network layer.</li>
               <li><strong>Load tests:</strong> floods of discovery beacons and connections over loopback, on one Mac and in CI. Paired devices kept working. Not tested over a real network or by outside testers.</li>
+              <li><strong>Devices on different networks,</strong> with nothing to set up: between a few real networks (Linux, Windows and macOS machines, one of them at home) and with the Android app on the emulator. Not yet on mobile data or a real phone.</li>
               <li><strong>The coordination node and its relay,</strong> over loopback with simulated NATs, including a dishonest node and strict mode (direct paths only). Not yet on a public server or between real networks.</li>
               <li><strong>Tailscale support</strong> (addresses listed and kept across restarts, devices announcing themselves to each other's Tailscale addresses), over loopback on one computer. Not yet over Tailscale between real networks.</li>
               <li><strong>The apps, by hand,</strong> on macOS, Windows, Linux, Android and iOS, and the <code>qs</code> command-line client.</li>
@@ -525,7 +526,7 @@
             </dl>
             <h3 class="status-sub"><svg class="icon icon-dash" aria-hidden="true"><use href="#i-dash"/></svg> Not built yet</h3>
             <ul role="list" class="compact">
-              <li>Pairing across the internet (pair on one network first), and a relay for networks that block UDP</li>
+              <li>Relay servers of our own: the public ones used now are meant for development and hobby use, and nobody promises that they work</li>
               <li>Groups</li>
               <li>Keys in the operating system's keystore</li>
               <li>Signed releases and automatic updates</li>
@@ -794,7 +795,7 @@
           </details>
           <details>
             <summary>Can files be transferred directly between computers?</summary>
-            <p>Yes, whenever the networks allow it. On the same local network, devices connect directly. On different networks there are two ways. Install Tailscale on each device: with no server of your own, paired devices find each other at their Tailscale addresses wherever they are. Or use a coordination node that anyone can run: it tells them where to connect, and when no direct path works it relays their encrypted connection (strict mode turns that off). Both have been tested on one computer only, not yet between real networks. Discovery uses multicast; where a network blocks it, you can enter the other device's address.</p>
+            <p>Yes, whenever the networks allow it, on the same network or on different ones, with nothing to set up. Some networks allow no direct path, as is common between two mobile networks. Then a public relay server carries the encrypted connection, which is slow: about 1 Mbit/s, so a photo takes about half a minute and 1 GB more than two hours. Strict mode allows direct connections only and contacts no relay server; devices on different networks then need Tailscale or a coordination node of your own.</p>
           </details>
           <details>
             <summary>Can I connect multiple devices?</summary>
