@@ -9,12 +9,14 @@
 /* Begin PBXBuildFile section */
 		012163EE46596558E840612C /* CoreGraphics.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 537F7564C25A8F02817895C0 /* CoreGraphics.framework */; };
 		0306437331CC2B42C7600A44 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8C84518B35DE68B4A4C45826 /* UIKit.framework */; };
+		1023827B5C3E72796AFA9CD7 /* SystemConfiguration.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 44B3FCFE738A5611C62C1F3E /* SystemConfiguration.framework */; };
 		1A6DBD5D8DBC9F61AA9CFF7F /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 457800680B7DFE380129DE79 /* Security.framework */; };
 		2807E4355D8BF765C79037DF /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A88E418B01F4908C8385704B /* Metal.framework */; };
 		2F9F8433CBF828B6AC298BDA /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1ECB76A173CF84BE12E6B54A /* WebKit.framework */; };
 		3C482F6CED847FAEA30CED24 /* main.mm in Sources */ = {isa = PBXBuildFile; fileRef = 46C090191C58B5A916893E7E /* main.mm */; };
 		3F50D18195911F2AC5D5DC4F /* assets in Resources */ = {isa = PBXBuildFile; fileRef = 4FBAF8F143F6304A23297B2C /* assets */; };
 		44B5E303186376B4C3030443 /* MetalKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1F21F701A67D4298F56E1E8B /* MetalKit.framework */; };
+		A14EC41D711131D711A64063 /* libresolv.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = 7AD12B8750E655CAA92FC10E /* libresolv.tbd */; };
 		C950ED701C31932C19BEEB45 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 799C7F921B7A1F6CC7331F1E /* LaunchScreen.storyboard */; };
 		D33BCFBD8799CD77AD501DCC /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 8215D678B1B128A20569F159 /* Assets.xcassets */; };
 		E76D8E8710A7D23D9D3580A6 /* libapp.a in Frameworks */ = {isa = PBXBuildFile; fileRef = ED3CD9E333AD8CC507B24BB1 /* libapp.a */; };
@@ -28,11 +30,13 @@
 		2B0CD5C3292A7115559BF6EE /* background.rs */ = {isa = PBXFileReference; path = background.rs; sourceTree = "<group>"; };
 		31B5359B4E5143026266B75E /* navigation.rs */ = {isa = PBXFileReference; path = navigation.rs; sourceTree = "<group>"; };
 		3FBBAB5C27AAF1403B50C8C2 /* lib.rs */ = {isa = PBXFileReference; path = lib.rs; sourceTree = "<group>"; };
+		44B3FCFE738A5611C62C1F3E /* SystemConfiguration.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SystemConfiguration.framework; path = System/Library/Frameworks/SystemConfiguration.framework; sourceTree = SDKROOT; };
 		457800680B7DFE380129DE79 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
 		46C090191C58B5A916893E7E /* main.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = main.mm; sourceTree = "<group>"; };
 		4FBAF8F143F6304A23297B2C /* assets */ = {isa = PBXFileReference; lastKnownFileType = folder; path = assets; sourceTree = SOURCE_ROOT; };
 		537F7564C25A8F02817895C0 /* CoreGraphics.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreGraphics.framework; path = System/Library/Frameworks/CoreGraphics.framework; sourceTree = SDKROOT; };
 		799C7F921B7A1F6CC7331F1E /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
+		7AD12B8750E655CAA92FC10E /* libresolv.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libresolv.tbd; path = usr/lib/libresolv.tbd; sourceTree = SDKROOT; };
 		7D8B6C896B326C2CD762731C /* autolock.rs */ = {isa = PBXFileReference; path = autolock.rs; sourceTree = "<group>"; };
 		8215D678B1B128A20569F159 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		8506676E4829379A5ECB98F6 /* quantumshield-desktop_iOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "quantumshield-desktop_iOS.entitlements"; sourceTree = "<group>"; };
@@ -57,6 +61,8 @@
 				44B5E303186376B4C3030443 /* MetalKit.framework in Frameworks */,
 				F886C8F935FEF55D48A7C230 /* QuartzCore.framework in Frameworks */,
 				1A6DBD5D8DBC9F61AA9CFF7F /* Security.framework in Frameworks */,
+				1023827B5C3E72796AFA9CD7 /* SystemConfiguration.framework in Frameworks */,
+				A14EC41D711131D711A64063 /* libresolv.tbd in Frameworks */,
 				0306437331CC2B42C7600A44 /* UIKit.framework in Frameworks */,
 				2F9F8433CBF828B6AC298BDA /* WebKit.framework in Frameworks */,
 			);
@@ -86,10 +92,12 @@
 			children = (
 				537F7564C25A8F02817895C0 /* CoreGraphics.framework */,
 				ED3CD9E333AD8CC507B24BB1 /* libapp.a */,
+				7AD12B8750E655CAA92FC10E /* libresolv.tbd */,
 				A88E418B01F4908C8385704B /* Metal.framework */,
 				1F21F701A67D4298F56E1E8B /* MetalKit.framework */,
 				F1851A70C838EB76596C36DC /* QuartzCore.framework */,
 				457800680B7DFE380129DE79 /* Security.framework */,
+				44B3FCFE738A5611C62C1F3E /* SystemConfiguration.framework */,
 				8C84518B35DE68B4A4C45826 /* UIKit.framework */,
 				1ECB76A173CF84BE12E6B54A /* WebKit.framework */,
 			);

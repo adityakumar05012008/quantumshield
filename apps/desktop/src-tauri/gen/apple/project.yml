@@ -89,6 +89,9 @@ targets:
       - sdk: MetalKit.framework
       - sdk: QuartzCore.framework
       - sdk: Security.framework
+      # iroh (devices on other networks) reads the device's network state with these two.
+      - sdk: SystemConfiguration.framework
+      - sdk: libresolv.tbd
       - sdk: UIKit.framework
       - sdk: WebKit.framework
     preBuildScripts:

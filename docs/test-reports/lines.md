@@ -100,11 +100,13 @@ All are fixed.
 | Right after a start, the first attempt waited for old addresses to time out before it tried the line: 5.8 s lost | Timing the live tests; now `a_line_that_comes_up_joins_the_attempt_that_is_running` |
 | A service that was stopped within milliseconds of its start never finished stopping, so locking the app right after unlocking could have hung it | CI on Linux, where `qs init` did not end; now `a_service_stopped_right_after_its_start_leaves_nothing_running` |
 | Nothing limited how many connections a paired device that was taken over could leave half-finished on a line; each took up memory for 10 s | Reading the code again; now `links_that_say_nothing_are_held_to_a_few` |
+| A link that had just been replaced could take one more packet and lose it. The session inside sends it again, so no data was at risk | CI, where `one_link_takes_over_from_another` failed now and then. On a busy computer 25 of 145 runs failed; after the fix, none of 1,248 |
+| The iOS app could not be linked: its Xcode project did not list two of Apple's libraries that iroh uses | CI's iOS job |
 | After `quit`, the command-line console waited for one more line of input (an old fault, not one of lines) | The measurement in §2; now `quit_ends_the_console_while_its_input_stays_open` |
 
 ## 7. Not tested
 
-* Two people's own devices; a real phone; an iPhone.
+* Two people's own devices; a real phone; an iPhone (the iOS app is built with lines, but was not run with them).
 * Mobile data, carrier-grade NAT, hotels and offices, networks that block UDP. The relays are reached over HTTPS, so the last should work, slowly.
 * IPv6 between real networks: every direct path in §2 was IPv4.
 * Hours and days: laptops that sleep, networks that change often, relays that go away for good.
