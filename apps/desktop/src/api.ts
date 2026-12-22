@@ -239,6 +239,7 @@ export function onCoreEvent(handler: (e: CoreEvent) => void): Promise<UnlistenFn
 /** Error text from a rejected command. */
 export function errorText(e: unknown): string {
   if (typeof e === "string") return e;
-  if (e instanceof Error) return e.message;
+  // An Error, or what a phone plugin rejects with: { message }.
+  if (typeof e === "object" && e && "message" in e && typeof e.message === "string") return e.message;
   return "Something went wrong.";
 }

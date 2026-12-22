@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Device discovery on the local network: Wi-Fi drops multicast without a multicast lock. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -39,6 +40,12 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
         <receiver android:name=".WakeUp" android:exported="false" />
+
+        <!-- Google's QR code reader (ML Kit) reports to Google how it is used. This names where such
+             reports are sent: without it they are dropped. -->
+        <service
+            android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
+            tools:node="remove" />
 
         <provider
           android:name="androidx.core.content.FileProvider"

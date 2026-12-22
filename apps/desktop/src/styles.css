@@ -508,6 +508,43 @@ details summary {
   padding: 16px;
 }
 
+/* Reading a QR code (phones). The camera's picture shows behind the page: nothing of the page may
+   cover it or take a tap, except the scanner's own layer. */
+html.scanning,
+html.scanning body {
+  background: transparent;
+}
+html.scanning body {
+  visibility: hidden;
+}
+.scanner {
+  visibility: visible;
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  padding: 24px;
+  color: #ffffff;
+  text-align: center;
+}
+.scanner-frame {
+  width: min(70vw, 280px);
+  aspect-ratio: 1;
+  border: 3px solid #ffffff;
+  border-radius: 24px;
+  /* Darkens everything around the frame, so the text stays readable over any picture. */
+  box-shadow: 0 0 0 200vmax rgba(0, 0, 0, 0.6);
+}
+.scanner p,
+.scanner button {
+  position: relative;
+}
+
 /* Modals */
 .backdrop {
   position: fixed;

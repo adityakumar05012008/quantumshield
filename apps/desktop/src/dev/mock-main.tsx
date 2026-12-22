@@ -166,6 +166,7 @@ const log: LogEntry[] = [
 const settings: Settings = { auto_lock_minutes: 30, wait_for_sends: false, background: false };
 let node: { address: string | null; enabled: boolean } = { address: null, enabled: false };
 let relayAllowed = true;
+let closeScanner = () => {};
 const nodeInfo = () => {
   const up = !!node.address && node.enabled;
   return {
@@ -303,6 +304,14 @@ mockIPC(
         relayAllowed = !!a.allowed;
         setTimeout(() => void emit("qs://event", { type: "node_changed", ...nodeInfo() }), 0);
         return nodeInfo();
+      case "plugin:barcode-scanner|check_permissions":
+      case "plugin:barcode-scanner|request_permissions":
+        return { camera: "granted" };
+      case "plugin:barcode-scanner|scan":
+        return new Promise((_, reject) => (closeScanner = () => reject({ message: "cancelled" })));
+      case "plugin:barcode-scanner|cancel":
+        closeScanner();
+        return null;
       case "plugin:dialog|open":
         return ["/Users/me/Documents/report.pdf"];
       default:
