@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Document | Known limitations (required document, QS-DOC-04 §6) |
-| Date | 2026-12-19 |
+| Date | 2026-12-22 |
 | Applies to | Version 0.1 (development): `qs` CLI, the desktop app, and the Android and iOS apps (in development) |
 
 This list is meant to be complete and plain. If something is not here and you think it should be, it is a documentation bug.
@@ -57,6 +57,8 @@ This list is meant to be complete and plain. If something is not here and you th
 
 ## 3. Transfers
 
+* **Files for a device that is off wait on the sending device.** No server holds them, so they arrive only when both devices are on, unlocked and able to reach each other at the same moment. If you send from a laptop and close it, the other device gets nothing until the laptop is on again. The three settings that make this work unattended are in the user guide (§4.1), all off by default.
+* **Saving without asking trusts the other device.** For a device where you turned it on, everything it sends is saved until you turn it off or remove the device; only files that can run programs, by name, are still asked about, and offers that would leave less than 2 GB free. A device that was taken over can use this to put files on yours. The app does not check which network it is on: on a phone the files may arrive over mobile data.
 * **Resuming after a restart has limits.** Unfinished transfers continue after either app restarts, until they expire (7 days after they were sent). They do not resume if the files being sent were moved, changed or deleted, or if the folder they were saving to is gone; the transfer list says why. An offer still waiting for your decision is not kept: the sender offers it again when the devices reconnect. Progress is saved every 10 seconds and on quit, so after a crash the last few seconds of data are sent again.
 * **Most of the activity log is not kept.** Security events are kept in the security log on disk and listed again after a restart; other entries (connections, progress) live in memory and are gone after a restart. The transfer history is kept, encrypted, and holds the last 500 finished transfers (with up to 200 saved files listed per transfer).
 * **Clearing history does not scrub the disk.** **Clear history…** replaces the encrypted file. Old copies of encrypted blocks may remain on the disk until overwritten; they cannot be read without this device's keys.
@@ -91,17 +93,19 @@ This list is meant to be complete and plain. If something is not here and you th
   - Tags change every minute and do not identify the paired devices.
 * **Addresses in invitations.** An invitation lists this device's addresses: private IPv4 addresses and, where the network has IPv6, an IPv6 address that may be reachable from the internet. Where the system uses temporary IPv6 addresses (RFC 8981), it is the current temporary one. Share an invitation only with the person you are pairing with.
 * **Traffic analysis.** File sizes are padded only to the chunk size, and timing is not hidden. A node relaying a session sees its volume and timing.
+* **The Android app reads QR codes with Google's code.** The reader (ML Kit) is closed source and runs inside the app. According to Google the pictures stay on the phone, but it is built to report its use, with device and app information ([Google's description](https://developers.google.com/ml-kit/android-data-disclosure)). Since 2026-12-22, when scanning first worked, the app leaves out the part that says where to send those reports, so they are dropped. Pasting the invitation instead of scanning it does not use the reader (QS-VR-028).
 * **Compromised endpoints.** Malware on your computer can read your files before encryption and after decryption, and can capture your passphrase. No protocol can prevent that (QS-DOC-02 §7).
 
 ## 6. Desktop app
 
 * **The passphrase passes through the web view.** You type it into the app's page, which hands it to the Rust side over IPC. The Rust side wipes its copy after use, but JavaScript strings cannot be wiped, so a copy may stay in the web view's memory until it is reused.
 * **Running in the background keeps the keys unlocked (macOS).** Closing the window hides it and leaves the service running with its keys in memory, until you lock or quit from the menu-bar icon, or it locks itself after a time without use (30 minutes by default; a running transfer holds it off). Choosing **Never** keeps the keys unlocked for as long as the app runs.
-* **Locking is a trade-off with receiving.** A locked device cannot be reached, so offers cannot arrive. The app does not lock when the screen locks; that needs operating-system hooks not built yet. A paired device that keeps a transfer running can keep the app from locking itself.
+* **Locking is a trade-off with receiving.** A locked device cannot be reached, so offers cannot arrive. The app does not lock when the screen locks; that needs operating-system hooks not built yet. A paired device that keeps a transfer running can keep the app from locking itself; one whose files you save without asking can start such a transfer by itself.
+* **Staying unlocked for waiting files keeps the keys in memory longer.** With **Stay unlocked while files you sent wait for their device** on, the app does not lock itself until the files are delivered, cancelled or expire: up to 7 days if the other device stays away. Only files you sent count, not anything another device does.
 * **Background mode is macOS-only.** On Windows and Linux, closing the window quits the app, and transfers and discovery stop until you open it again. A tray icon there needs more work: GNOME hides tray icons by default, the Linux tray library is loaded at run time and stops the app if it is missing, and launching the app a second time would start a second copy instead of showing the first.
 * **No start at login.** After a restart, open the app and unlock it yourself; until then other devices cannot reach this one.
 * **No automatic updates.** Install new versions yourself.
-* **No QR codes yet.** Invitations are copied as text.
+* **Computers show QR codes but cannot scan them.** Two computers pair by copying the invitation as text.
 * **Core dumps are off on macOS and Linux only.** On Windows, a crash while unlocked could leave the keys in a crash dump if Windows Error Reporting has been set up to keep local dumps (QS-VR-009).
 * **Keys are not locked in memory.** The operating system can write them to swap or a hibernation file; full-disk encryption protects those (QS-VR-023).
 
@@ -112,18 +116,23 @@ This list is meant to be complete and plain. If something is not here and you th
   - CI runs the whole test suite on Linux, macOS and Windows, and passed on commit `8f56851` (QS-VR-018).
   - Windows installers are built by CI and published as development pre-releases. The project has not tried the desktop app by hand on Windows or Linux.
 * **The Android app is new and lightly tested.**
-  - It has been tried only on the Android emulator (Android 16, arm64): creating an identity, pairing with a Mac by invitation, and sending and receiving files in both directions. It has not been tried on a real phone, on other Android versions, or over Wi-Fi discovery (the emulator's network cannot carry it).
-  - Scanning an invitation's QR code has not been tried with a real camera. The QR codes the app shows were checked with a separate decoder.
+  - The project's own tests used only the Android emulator (Android 16, arm64): creating an identity, pairing with a Mac by invitation, sending and receiving files in both directions, and staying reachable in the background. Not tested: a real phone, other Android versions, and Wi-Fi discovery (the emulator's network cannot carry it).
+  - Scanning an invitation's QR code was tried with the emulator's camera, which looks into a 3D room with the code on a wall, not with a real one. The QR codes the app shows were checked with a separate decoder.
   - Builds are for arm64 phones only (nearly all current phones). There is no store release, and no build signed with a release key: a build signed with a development key cannot be updated by one signed with another key.
-  - Android may pause the app in the background, and there is no background service: keep the app open while sending or receiving.
+  - Out of the box, Android pauses the app soon after you leave it: keep it open while sending or receiving, or turn on **Stay reachable** (user guide §4.1). With that on:
+    - The app runs, unlocked, with its keys in memory, until it is locked or stopped. Android can still stop it, some makers' versions sooner than others; then a notification says so, and it must be opened and unlocked by hand, as after a restart of the phone.
+    - While the screen is off, the phone does not listen for other devices all the time, which would drain the battery. They reach it at the address where they last saw it, trying at most once a minute. If its address changed meanwhile, it looks for them when it joins a network and otherwise every 15 to about 26 minutes, for 15 seconds.
+    - The battery use has not been measured. It is higher with Tailscale or a coordination node, whose regular messages keep waking the phone.
+    - How well it works on a real phone that sleeps for hours has not been tested.
   - Other devices list an Android phone as "Linux": the identity format has no code for Android yet, and adding one would stop the phone pairing with builds already installed.
   - Received files go to the shared Download/QuantumShield folder. Android's shared storage has no Unix permissions, so the partial data of a transfer in progress (in the hidden `.qs-partial` folder) is protected by Android's own rules instead: other apps cannot open it unless you gave them "All files access", and such apps can read every received file anyway.
   - Files you send are first copied into the app's private storage (Android gives apps links, not files). The copies are deleted 7 days later, when the app starts.
 * **An address set by hand is forgotten when the app restarts** (all platforms). Set it again, or rely on discovery where the network allows it.
 * **The iOS app is new and has been tried only in the iOS Simulator.**
+  - It works only while it is open on the screen: iOS does not let apps like this one keep running in the background. Files for an iPhone wait until the app is opened and unlocked there.
   - What was tried (iPhone 17, iOS 27.2): creating an identity, pairing with a Mac by invitation, and sending and receiving files in both directions. The core's tests also pass inside the Simulator. It has not been tried on a real iPhone or iPad, on other iOS versions, or with Wi-Fi discovery (the test connected by addresses set by hand).
   - There is no signed build, no App Store or TestFlight release, and no build for real devices in CI. To install it on your own iPhone, `scripts/ios-device-install.sh` builds it signed by your Apple Developer team (a free Personal Team works, but its apps stop opening after 7 days until reinstalled; user guide §1.4). This has not been tried on a device yet. Wi-Fi discovery on a real iPhone also needs Apple's multicast networking entitlement (`com.apple.developer.networking.multicast`), which Apple grants on request; without it, devices find each other only through an address set by hand.
-  - Scanning an invitation's QR code has not been tried with a real camera.
+  - Scanning an invitation's QR code has not been tried with a real camera, and not since the scanner was repaired on 2026-12-22. The iOS app uses Apple's own reader, not Google's.
   - iOS may pause the app in the background, and there is no background mode: keep the app open while sending or receiving.
   - Other devices list an iPhone as "Linux", for the same reason as Android phones.
   - Received files are saved in the app's Documents folder, which the Files app shows as On My iPhone › QuantumShield. Files you send are copied into the app's own storage (Application Support, which the Files app does not show) and deleted 7 days later, when the app starts.

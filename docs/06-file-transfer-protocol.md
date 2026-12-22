@@ -119,6 +119,13 @@ Free space is checked when the user accepts, because that is when the destinatio
 
 Only then does the user see the offer: sender's name and fingerprint, file names, sizes, total, and the note.
 
+**Saving without asking.** For each paired device, the user can choose to have what it sends accepted without being asked (`TrustStore::set_auto_accept`, `Core::set_auto_accept`). It is off until the user turns it on, and off again for a device that is paired anew. All the checks above still apply, and the transfer is saved in the default folder. The user is asked as usual when:
+- an entry can run code when opened (below);
+- accepting would leave less than 2 GB free (`Config::keep_free_unasked_bytes`), counting what every running transfer still has to bring; or
+- the free space cannot be read.
+
+Only new offers are accepted this way, not one that was already waiting for the user's decision when they turned it on. The sender is not told whether a person accepted.
+
 **Apps and scripts.** The receiver also lists the entries that can run code when opened, by name (`qs-transfer::kinds`): a runnable extension on the file or on any folder it is in (an `.app` bundle is listed once, not file by file), covering apps, installers, disk images, scripts, shortcuts, configuration profiles and Office documents with macros on macOS, Windows and Linux, and app packages for Android and iOS (`.apk` and its bundles, `.ipa`). A name containing characters that reorder how it is displayed (U+200E/F, U+061C, U+202A–U+202E, U+2066–U+2069) is listed too, whatever its extension, because they are used to disguise `.exe` as `.pdf`. Those characters are shown as U+FFFD in every name the user sees. The offer shows a warning naming them (at most 20, with the total). This warning is advice for the user, not a check: nothing is refused for its extension or contents. Since QS-VR-019, the path rules below also refuse those reordering characters outright, so an offer containing one is refused as malformed, and the sender's scan refuses to send such a name. Received files are never executable (mode `0644`) and are marked as downloaded (§6), so the operating system also asks before opening them.
 
 ## 5. Path validation
@@ -156,7 +163,7 @@ Both sides keep transfer state in the app data folder, sealed with the device st
 * A chunk or leaf record for an unknown, finished or cancelled `transfer_id` is dropped. More than 64 such records in one session closes the session (`QS_POLICY`): a peer that keeps sending them is misbehaving.
 * The sender never sends chunks of a transfer before a `TransferAccept` for it in the current session, and only the ranges it lists.
 * **Scheduling.** A sender with several accepted transfers to the same peer sends their chunks round-robin, one chunk at a time, so a small transfer is not stuck behind a large one.
-* **Fan-in.** A receiver keeps at most 16 incoming transfers per peer (pending or running). It declines more with `too_large`; the sender can offer again later.
+* **Fan-in.** A receiver keeps at most 16 incoming transfers per peer (pending or running). A sender therefore has at most 16 offered or running per peer, and offers the next one, oldest first, when one ends. A receiver that is offered more all the same leaves the extra offers unanswered; the sender offers them again in the next session. (Before 2026-12-22 the receiver declined them with `too_large`, which ended them for good.)
 
 ## 8. Example
 
@@ -178,7 +185,7 @@ Sender                                              Receiver
 * Extended attributes, resource forks and alternate data streams are not transferred.
 * Sending to a group (Stage 6) and forwarding by members (v1.1) reuse these messages with a `GroupSealedKey` in place of `tk`.
 
-## 10. Implementation status (Stage 5, first increment)
+## 10. Implementation status (Stage 5; last two rows added 2026-12-22)
 
 | Item | Status |
 |---|---|
@@ -188,3 +195,5 @@ Sender                                              Receiver
 | Crash re-verification (§6) | Implemented: every chunk marked present is re-read and checked against its leaf before the bitmap is trusted; leaves are checked against the signed Merkle root. |
 | `mtime` (§9) | Carried in the manifest, not applied to received files yet. |
 | Padmé padding of final chunks | Requested (`pad = true`) for the last chunk of each file. |
+| Saving without asking (§4.1) | Implemented, off for every device until the user turns it on. Tested with real devices in `crates/qs-core/tests/two_devices.rs`: `a_chosen_device_saves_without_asking_and_the_others_still_ask`, `saving_without_asking_needs_more_room_on_the_disk`. How the choice is stored: `auto_accept_roundtrips_and_stays_strict` (`qs-identity`). |
+| More transfers than a receiver takes at once (§7) | Implemented: the sender holds back what is beyond the limit and offers the oldest first as places come free. Before, the rest were declined and lost. Tested in `crates/qs-transfer/tests/transfer.rs` (four tests: all arrive in order, one that ends lets the next one through, the rest waits for the next session, and the order survives a restart) and end to end in `everything_sent_to_a_device_while_it_was_off_arrives_by_itself`. |

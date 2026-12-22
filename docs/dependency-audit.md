@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Date | 2026-12-10 |
+| Date | 2026-12-10; §8 added 2026-12-22 |
 | Covers | The Rust workspace, the desktop app's Rust shell, its web view (npm), the libFuzzer harness, and the GitHub Actions the CI uses |
 | Status | **Automated checks only.** No dependency has been reviewed by hand for this document, and nothing here is an audit of a dependency's code. |
 
@@ -124,3 +124,11 @@ Signed SBOMs and build provenance belong with reproducible, signed releases (QS-
 - **`cargo-vet`.** QS-DOC-02 T-25 plans `cargo-vet` audits of the crypto, network and parsing crates. They do not exist yet: there is no `supply-chain/` folder (QS-VR-010).
 - **No hand review of dependency code.** The crypto comes from `aws-lc-rs` 1.19.0 (Rust bindings to AWS-LC), built without its FIPS feature. The project relies on AWS-LC's own testing and review, not on a review of its own.
 - **`fuzz/Cargo.lock` is not checked by cargo-deny.** The harness is never shipped, so this is low risk; Dependabot still updates it.
+
+## 8. The Android app's libraries (2026-12-22)
+
+The Android app also contains Java and Kotlin libraries that Gradle fetches from Google's Maven repository and Maven Central: AndroidX (with CameraX 1.5.1), Material Components, the Kotlin libraries, and parts of Google Play services and ML Kit. A release build resolves 108 of them (`./gradlew :app:dependencies`). Most come with Tauri and its scanner plugin.
+
+**None of the checks above covers them.** The direct ones have fixed versions in `gen/android/app/build.gradle.kts` and in the plugins, but there is no lockfile with hashes, no check against known vulnerabilities, and they are missing from the bill of materials.
+
+**One is closed source:** the QR code reader, Google's ML Kit (`com.google.mlkit:barcode-scanning` 17.3.0). It is part of the app since 2026-12-22; before, Google Play services supplied one at run time, in whatever version Google served. It adds about 6 MB, a native library included, and is under Google's terms, not an open-source licence. What it reports to Google, and how that is stopped: QS-VR-028. An open-source reader would remove it; that has not been looked into.

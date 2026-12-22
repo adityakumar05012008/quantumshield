@@ -173,7 +173,7 @@ STRIDE category in brackets: **S**poofing, **T**ampering, **R**epudiation, **I**
 | T-26 | Compromised update channel or CDN | Ed25519 (Tauri) **and** ML-DSA-87 release signature, chained to an offline SLH-DSA root. Version monotonicity (no rollback). | Compromise of both signing keys. Keys are kept offline, with a documented ceremony. |
 | T-27 | Compromised build machine | Reproducible builds (Stage 9). Independent rebuild verification. Signed provenance (SLSA-style attestations). | Partial until reproducibility is achieved on all three platforms |
 
-### 6.4 STRIDE by entry point, with implementation status (updated 2026-12-11)
+### 6.4 STRIDE by entry point, with implementation status (updated 2026-12-22)
 
 §6.1–§6.3 list threats as the design meets them. This section goes the other way. It takes each place where an attacker can reach QuantumShield, gives the STRIDE threats there, and says what is actually built:
 
@@ -202,6 +202,7 @@ Evidence names a test, a document or an entry in the [vulnerability register](vu
 | EP-9 | Dependencies, CI and builds | Upstream maintainers, GitHub, the build machine (TB-6) |
 | EP-10 | The device's connection to a coordination node (QS-DOC-05 §9) | The node and whoever runs it (AD-3), and the network on the way |
 | EP-11 | The coordination node's listener (`qs-node`), UDP 47810 | Anyone who can reach the node |
+| EP-12 | Android: the background service, its alarm and the app's notifications | Whoever sees the phone's screen, locked or not. Other apps: none of it is exported to them |
 
 **Threats and status**
 
@@ -233,6 +234,8 @@ Evidence names a test, a document or an entry in the [vulnerability register](vu
 | EP-5 | E | Path traversal, links, device names (T-17) | Path sanitiser; links and special files skipped; files written 0644 into a quarantine folder, then renamed | ✓ | fuzz target `transfer`; `fsops` tests |
 | EP-5 | E | A harmful app or script is received (T-24) | Never opened automatically. OS quarantine marking (macOS, Windows). The offer names its apps and scripts, and characters that reorder names are made visible. | ✓ | QS-VR-005 |
 | EP-5 | S | A received file disguised by text-direction characters, such as `.exe` shown as `.pdf` (T-24) | An offer whose paths contain one is refused; the sender cannot send such a name either | ✓ | QS-VR-019 |
+| EP-5 | E | A paired device that was taken over puts files on this one while nobody looks | Only from a device whose files the user chose to save without asking: off for every device until then, and a dialog says what it allows. All checks of an offer still apply. Files that can run code, by name, and offers that would leave less than 2 GB free are still asked about. Files go into one folder, are never opened and never executable. Removing the device ends it | ◐ | QS-VR-027; `a_chosen_device_saves_without_asking_and_the_others_still_ask`, `saving_without_asking_needs_more_room_on_the_disk` |
+| EP-5 | E | A paired device keeps a transfer running, so that the app never locks itself | Accepting starts a transfer, so this needs the user, or a device whose files are saved without asking. Waiting files hold the lock off only if this device sends them, and only if the user chose that | ◐ | accepted; known limitations §6; `only_the_users_own_waiting_sends_hold_it_off_and_only_if_chosen` |
 | EP-6 | E | A compromised web view calls what it should not | Commands allow-listed per window; strict CSP; no global Tauri object | ✓ | `tests/ipc.rs` |
 | EP-6 | I | Secrets reach the web view (T-20) | No key crosses IPC; replies are checked for planted passphrases | ✓ | QS-VR-004 |
 | EP-6 | I | The passphrase stays in the web view's memory | JavaScript strings cannot be wiped | ◐ | QS-VR-013 |
@@ -244,7 +247,7 @@ Evidence names a test, a document or an entry in the [vulnerability register](vu
 | EP-7 | I | Keys written to disk in a core dump after a crash (T-20) | Core-file limit 0 (soft and hard) at start-up; not dumpable on Linux and Android. Not on Windows. | ◐ | QS-VR-009 |
 | EP-7 | I | Other accounts on the computer list the data folder | Folder created 0700, and tightened at each unlock if an older build made it 0755 | ✓ | QS-VR-020 |
 | EP-7 | I | Keys paged to swap | Not built: no memory locking (`mlock`) | ✗ | QS-VR-023 |
-| EP-7 | I | Physical access to an unlocked app (§7) | Locks itself after a time without use (30 min by default), and by hand | ✓ | QS-VR-003 |
+| EP-7 | I | Physical access to an unlocked app (§7) | Locks itself after a time without use (30 min by default), and by hand. Three choices of the user, each off by default, keep the keys in memory longer: **Never** lock, stay unlocked while sent files wait (at most 7 days), and stay reachable in the background on Android | ✓ | QS-VR-003 |
 | EP-7 | D | Log flood fills the disk | 30 security events a minute, the rest summed up; about 2 MiB kept | ✓ | `floods_are_summed_up_and_files_rotate_without_breaking_the_chain` |
 | EP-8 | I | Received files on disk (T-13) | Plaintext by design; full-disk encryption is the protection | — | known limitations §3 |
 | EP-8 | I | Other apps on a phone read a transfer's partial data | Android: kept in a hidden folder inside Download/QuantumShield, where scoped storage keeps other apps out unless you gave them "All files access" (such apps can read every received file too). Android's shared storage has no Unix permissions. | ◐ | known limitations §7 |
@@ -267,6 +270,9 @@ Evidence names a test, a document or an entry in the [vulnerability register](vu
 | EP-11 | D | Strangers use the relay, or fill its tables | Limits on slots, channels and relayed bytes, per connection and in all; drops instead of queueing; `--no-relay` | ◐ | `qs-node` test `relay_limits_hold`; QS-VR-026 |
 | EP-11 | S | Someone takes over another device's relay slot | A slot is bound to SHA-384 of a random token only its device has | ✓ | `qs-node` test `relay_slots_are_bound_to_their_token` |
 | EP-11 | E | A malformed relay frame exploits a parser | Memory-safe Rust; length-checked decoders that accept one encoding only | ✓ | fuzz target `network` (relay frames, version 2 node frames, Paths) |
+| EP-12 | E | Another app starts or locks the service, or triggers its alarm | Neither is exported, and the notifications' intents cannot be changed by who holds them (`FLAG_IMMUTABLE`) | ✓ | `AndroidManifest.xml`, `Background.kt` (by review) |
+| EP-12 | I | Notifications tell someone who sees the locked phone who sends files, and how many | They name the device and count files, never name a file. Android's settings can hide them on the lock screen | ◐ | accepted; `arrived_files_are_counted_for_each_device_without_naming_them` |
+| EP-12 | I | The keys stay in memory while the user is elsewhere | Off by default. A notification shows as long as it lasts, with a Lock button. The app still locks itself, unless that is off too, and asks for the passphrase after Android stopped it or the phone restarted | ◐ | QS-VR-003 |
 | EP-9 | S/T | Compromised build or update (T-26, T-27) | No signed releases, notarization, reproducible builds or updater yet. Released Windows installers get a build-provenance attestation (from the next tag on). | ✗ | QS-VR-012 |
 
 **Designed, not applicable until built:**
@@ -285,7 +291,7 @@ None of them exists, so none of them can be attacked yet. Each needs its own row
 |---|---|---|
 | **Malware on an endpoint**, compromised OS or kernel, malicious admin | Such code can read files before encryption or after decryption, read keys from memory, and drive the UI. | Minimize secret lifetime. Encourage OS updates and full-disk encryption. Revocation once detected. |
 | **Keyloggers** | Capture passphrases and approvals. | Prefer OS keystore over passphrases. Offer generated recovery keys. |
-| **Physical access to an unlocked device** | The user's session is the trust anchor. | The desktop app locks itself after a time without use (30 minutes by default) and can be locked by hand; the passphrase is needed again. It does not lock when the screen locks. |
+| **Physical access to an unlocked device** | The user's session is the trust anchor. | The app locks itself after a time without use (30 minutes by default) and can be locked by hand; the passphrase is needed again. It does not lock when the screen locks. The user can choose to stay unlocked longer (§6.4, EP-7). |
 | **Screen capture / shoulder surfing** | Displays are outside our control. | Fingerprints shown only on demand. Invitations expire in 10 min. |
 | **User-authorized disclosure** (the recipient shares the file onward) | E2E ends at the recipient. | none (by definition) |
 | **Traffic analysis**: who talks to whom, when, how much, and approximate file sizes | Padding and cover traffic are costly, and the server and relay see IPs and timing. | Final chunks and control messages are padded (Padmé, ≤ 12% overhead), so observers learn only approximate sizes. Mailbox IDs rotate. No accounts. Self-hosting. |
