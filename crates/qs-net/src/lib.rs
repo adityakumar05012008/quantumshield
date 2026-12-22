@@ -10,8 +10,8 @@
 //! * [`invite`]: the inviter's addresses and certificate pin, carried in invitations.
 //! * [`node`]: the coordination node protocol, which passes envelopes between devices on
 //!   different networks, and relays packets between devices that cannot reach each other.
-//! * [`relay`]: the device's side of the relay, a socket for a second QUIC endpoint whose
-//!   packets travel through the node.
+//! * [`relay`]: a socket for a second QUIC endpoint whose packets travel through a carrier: the
+//!   node's relay, or a line to a device on another network (the `qs-line` crate).
 //!
 //! The endpoint listens on IPv6 and IPv4 through one dual-stack socket where the system allows
 //! it (QS-DOC-05 §2). Such a socket reports IPv4 peers as IPv4-mapped IPv6 addresses;

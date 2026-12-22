@@ -182,6 +182,16 @@ impl InvitationSlot {
         live.then(|| self.invitation.duplicate())
     }
 
+    /// The line identities of this invitation ([`Invitation::line_seeds`]): the inviter's, then
+    /// the joiner's.
+    ///
+    /// # Errors
+    /// [`ProtocolError`] on library failure.
+    #[allow(clippy::type_complexity)]
+    pub fn line_seeds(&self) -> Result<(Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>), ProtocolError> {
+        Ok(self.invitation.line_seeds()?)
+    }
+
     /// Records a failed attempt (handshake failure, bad PairProof, rejection).
     pub fn record_failure(&mut self) {
         self.failures = self.failures.saturating_add(1);

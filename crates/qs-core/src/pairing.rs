@@ -1,6 +1,7 @@
-//! Pairing over a direct QUIC connection (QS-DOC-05 §6): with an invitation (QS-DOC-03 §5.1),
-//! or by address with fingerprint comparison only (§5.2; on a local network the address stands
-//! in for the lookup code until the rendezvous server exists).
+//! Pairing (QS-DOC-05 §6): with an invitation (QS-DOC-03 §5.1), over a direct QUIC connection or,
+//! between devices on different networks, over a line derived from the invitation (QS-DOC-05
+//! §12.4); or by address with fingerprint comparison only (§5.2; on a local network the address
+//! stands in for the lookup code until the rendezvous server exists).
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -18,6 +19,7 @@ use tokio::sync::oneshot;
 
 use crate::CoreEvent;
 use crate::addr::{attempt_order, link_local_scopes};
+use crate::line::{Visit, place};
 use crate::race::{ATTEMPT_DELAY, Race, first};
 use crate::service::{Inner, InviteState, MANUAL_MAX_FAILURES, ManualState, lock, now_s};
 use crate::session::{drive_initiator, drive_responder};
@@ -28,6 +30,10 @@ const DECISION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long one address may take to answer.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
+/// The invitation's addresses have this long before the line to the inviting device is tried.
+const HEAD_START: Duration = Duration::from_secs(1);
+/// How long connecting over that line may take, which can start out through a distant relay.
+const LINE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn finished(inner: &Inner, pairing_id: u64, ok: bool, message: impl Into<String>) {
     let message = message.into();
@@ -38,13 +44,15 @@ fn finished(inner: &Inner, pairing_id: u64, ok: bool, message: impl Into<String>
 
 /// Joiner side: connect to the inviter, run QSH in `pairing_invite` mode, then the decision.
 pub(crate) async fn join(inner: Arc<Inner>, payload: InvitationPayload, addr: InviteAddress, pairing_id: u64) {
-    let Some(conn) = reach(&inner, &addr.addrs, Some(addr.cert_fp)).await else {
-        finished(
-            &inner,
-            pairing_id,
-            false,
-            "Could not reach the inviting device. Both devices must be on the same network, and the invitation must be current.",
-        );
+    let Some((conn, visit)) = reach_inviter(&inner, &payload, &addr).await else {
+        let why = if crate::line::relays(&inner).is_some() {
+            "Could not reach the inviting device. Check that both devices are connected to the internet or on the same \
+             network, that QuantumShield is open on both, and that the invitation is the newest one."
+        } else {
+            "Could not reach the inviting device. Both devices must be on the same network, as finding devices over the \
+             internet is off here, and the invitation must be current."
+        };
+        finished(&inner, pairing_id, false, why);
         return;
     };
     let result = async {
@@ -65,6 +73,36 @@ pub(crate) async fn join(inner: Arc<Inner>, payload: InvitationPayload, addr: In
     }
     .await;
     report(&inner, &conn, pairing_id, result);
+    if let Some(v) = visit {
+        v.close().await;
+    }
+}
+
+/// Connects to the inviting device: at the addresses in the invitation, and over the line that
+/// both devices derive from it (QS-DOC-05 §12.4), whichever works first. The line, if it was
+/// used, must stay until the pairing is over.
+async fn reach_inviter(
+    inner: &Arc<Inner>,
+    payload: &InvitationPayload,
+    addr: &InviteAddress,
+) -> Option<(Connection, Option<Visit>)> {
+    let direct = async { reach(inner, &addr.addrs, Some(addr.cert_fp)).await.map(|c| (c, None)) };
+    let line = async {
+        let relays = crate::line::relays(inner)?;
+        let seeds = payload.invitation.line_seeds().ok()?;
+        if !addr.addrs.is_empty() {
+            tokio::time::sleep(HEAD_START).await;
+        }
+        let visit = crate::line::visit(inner, &seeds, &relays).await?;
+        let connecting = inner.node.connect(visit.addr, Some(addr.cert_fp));
+        let conn = tokio::time::timeout(LINE_CONNECT_TIMEOUT, connecting).await.ok()?.ok()?;
+        Some((conn, Some(visit)))
+    };
+    tokio::pin!(direct, line);
+    tokio::select! {
+        r = &mut direct => if r.is_some() { r } else { line.await },
+        r = &mut line => if r.is_some() { r } else { direct.await },
+    }
 }
 
 /// Manual pairing, joiner side: connect to an address the user typed and run QSH in
@@ -167,7 +205,7 @@ pub(crate) async fn accept_invite(inner: Arc<Inner>, conn: Connection, mut strea
     let from = remote_address(&conn);
     let taken = begin_invite_attempt(&mut lock(&inner.invitation), now_s());
     let Some((invite_id, invitation)) = taken else {
-        inner.alert(format!("Refused a pairing request from {from}: no invitation is open."));
+        inner.alert(format!("Refused a pairing request from {}: no invitation is open.", place(from)));
         conn.close(close_code::NOT_ACCEPTING.into(), b"");
         return;
     };
@@ -197,7 +235,7 @@ pub(crate) async fn accept_invite(inner: Arc<Inner>, conn: Connection, mut strea
         inner.emit(CoreEvent::InvitationClosed);
     }
     if let Err(e) = &result {
-        inner.log("security", format!("A pairing attempt from {from} failed: {e}"));
+        inner.log("security", format!("A pairing attempt from {} failed: {e}", place(from)));
     }
     report(&inner, &conn, pairing_id, result);
 }
@@ -400,8 +438,10 @@ async fn decide(
                 install.trust_mut().add(record).map_err(|e| e.to_string())?;
                 install.save_trust().map_err(|e| e.to_string())?;
             }
-            // The address that answered first, then the others it was given.
-            let mut addrs = vec![remote_address(conn)];
+            // The address that answered first, then the others it was given. An invitation's
+            // line ends with the pairing, so its address is none to remember.
+            let at = remote_address(conn);
+            let mut addrs: Vec<SocketAddr> = (!qs_net::relay::is_virtual(at)).then_some(at).into_iter().collect();
             addrs.extend_from_slice(known.addrs);
             inner.add_peer(o.peer, &addrs, known.cert_fp);
             conn.close(close_code::NORMAL.into(), b"");

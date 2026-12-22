@@ -4,9 +4,12 @@
 //! inviter listens and its current certificate fingerprint:
 //!
 //! ```text
-//! quic://<addr>:<port>[,<addr>:<port>…]/<SHA-384 of the certificate, 96 hex digits>
+//! quic://[<addr>:<port>[,<addr>:<port>…]]/<SHA-384 of the certificate, 96 hex digits>
 //! addr: an IPv4 address, or an IPv6 address in brackets ([2001:db8::7])
 //! ```
+//!
+//! Without any address, the inviter can only be reached over the line that both devices derive
+//! from the invitation (QS-DOC-05 §12.4).
 //!
 //! The invitation is secret and travels out of band, so the joiner can pin the inviter's
 //! certificate from the first packet.
@@ -26,7 +29,7 @@ pub const MAX_URL_LEN: usize = 255;
 /// The inviter's addresses and certificate pin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InviteAddress {
-    /// Where to connect, in order of preference.
+    /// Where to connect, in order of preference; empty if only over a line.
     pub addrs: Vec<SocketAddr>,
     /// The certificate fingerprint to pin.
     pub cert_fp: [u8; 48],
@@ -60,9 +63,12 @@ impl InviteAddress {
         let rest = url.strip_prefix("quic://")?;
         let (hosts, fp) = rest.split_once('/')?;
         let fp: [u8; 48] = hex_decode(fp)?.try_into().ok()?;
-        let addrs: Vec<SocketAddr> =
-            hosts.split(',').map(|h| h.parse().map(portable)).collect::<Result<_, _>>().ok()?;
-        if addrs.is_empty() || addrs.len() > MAX_INVITE_ADDRS || !addrs.iter().all(is_listen_address) {
+        let addrs: Vec<SocketAddr> = if hosts.is_empty() {
+            Vec::new()
+        } else {
+            hosts.split(',').map(|h| h.parse().map(portable)).collect::<Result<_, _>>().ok()?
+        };
+        if addrs.len() > MAX_INVITE_ADDRS || !addrs.iter().all(is_listen_address) {
             return None;
         }
         let parsed = Self { addrs, cert_fp: fp };
@@ -184,13 +190,23 @@ mod tests {
     }
 
     #[test]
+    fn an_invitation_can_have_no_address() {
+        let a = InviteAddress { addrs: Vec::new(), cert_fp: [0xAB; 48] };
+        let url = a.to_url();
+        assert_eq!(url, format!("quic:///{}", "ab".repeat(48)));
+        assert_eq!(InviteAddress::parse(&url).unwrap(), a);
+    }
+
+    #[test]
     fn bad_urls_are_refused() {
         let fp = "ab".repeat(48);
         for bad in [
             format!("tcp://1.2.3.4:5/{fp}"),
             format!("quic://1.2.3.4/{fp}"),
             "quic://1.2.3.4:5/abcd".to_owned(),
-            format!("quic:///{fp}"),
+            format!("quic://,/{fp}"),
+            format!("quic://1.2.3.4:5,/{fp}"),
+            format!("quic://{fp}"),
             format!("quic://1.1.1.1:1,1.1.1.1:2,1.1.1.1:3,1.1.1.1:4,1.1.1.1:5/{fp}"),
             format!("quic://1.2.3.4:5/{}", "zz".repeat(48)),
             format!("quic://0.0.0.0:47801/{fp}"),

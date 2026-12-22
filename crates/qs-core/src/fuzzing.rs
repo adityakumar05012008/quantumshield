@@ -16,6 +16,7 @@ pub fn network_settings_seed() -> Vec<u8> {
     crate::coord::encode(&crate::coord::Stored {
         node: address.map(|address| crate::coord::NodeSettings { address, enabled: true }),
         policy: crate::PathPolicy::DirectOnly,
+        internet: false,
         addrs: vec![
             ([3; 32], [a("[2001:db8::5]:47801"), a("192.168.1.20:47801")].into_iter().flatten().collect()),
             ([7; 32], [a("100.101.102.103:47801"), a("[fe80::1]:47801")].into_iter().flatten().collect()),

@@ -109,6 +109,10 @@ pub(crate) struct PeerSlot {
     pub nat: qs_net::signal::NatMapping,
     /// Its relay slot on the coordination node, as it announced.
     pub relay_slot: Option<qs_net::node::Slot>,
+    /// The line to it, if there is one ([`crate::line`]).
+    pub line: Option<crate::line::LineUp>,
+    /// Asks for a call on the line now, if it is down.
+    pub line_wanted: Arc<Notify>,
 }
 
 /// Puts `addr` first in `addrs`, keeping at most [`MAX_KNOWN_ADDRS`]. IPv4-mapped addresses
@@ -158,12 +162,19 @@ impl PeerSlot {
             reflexive: Vec::new(),
             nat: qs_net::signal::NatMapping::Unknown,
             relay_slot: None,
+            line: None,
+            line_wanted: Arc::new(Notify::new()),
         }
     }
 
-    /// Whether any path to the device is known: an address, or a relay slot.
+    /// Whether any path to the device is known: an address, a relay slot, or a line.
     pub(crate) fn has_path(&self) -> bool {
-        !self.addrs.is_empty() || self.relay_slot.is_some()
+        !self.addrs.is_empty() || self.relay_slot.is_some() || self.line_up().is_some()
+    }
+
+    /// The line to the device, while it carries packets.
+    pub(crate) fn line_up(&self) -> Option<&crate::line::LineUp> {
+        self.line.as_ref().filter(|l| l.up)
     }
 
     /// Remembers `addr` as the device's newest address. True if it was not known before.
@@ -177,6 +188,7 @@ impl PeerSlot {
     pub(crate) fn try_now(&mut self) {
         self.next_try_ms = 0;
         self.again = self.connecting;
+        self.line_wanted.notify_one();
     }
 
     /// The device was heard from at `now`: a LAN beacon, or an announcement through the
@@ -201,8 +213,16 @@ impl PeerSlot {
         e.has_output() || (e.active_sends() > 0 && now.saturating_sub(self.last_session_end_ms) >= REOFFER_AFTER_MS)
     }
 
+    /// Whether something for the device is queued, or was sent and not answered yet.
+    pub(crate) fn waits(&self) -> bool {
+        self.want || {
+            let e = lock(&self.shared.engine);
+            e.has_output() || e.active_sends() > 0
+        }
+    }
+
     pub(crate) fn online(&self, now: u64) -> bool {
-        self.session.is_some() || now.saturating_sub(self.last_seen_ms) < ONLINE_WINDOW_MS
+        self.session.is_some() || self.line_up().is_some() || now.saturating_sub(self.last_seen_ms) < ONLINE_WINDOW_MS
     }
 }
 
@@ -263,6 +283,14 @@ pub(crate) struct Inner {
     pub relay_token: Zeroizing<[u8; 32]>,
     /// Bumped when the node setting changes, so the connection follows it.
     pub coord_changed: watch::Sender<u64>,
+    /// Lines to paired devices on other networks: the setting and how they do (QS-DOC-05 §12).
+    pub lines: Mutex<crate::line::LineState>,
+    /// Bumped when that setting or the paired devices change, so the lines follow.
+    pub lines_changed: watch::Sender<u64>,
+    /// Ends the lines. Apart from `shutdown`, because sessions on them end first.
+    pub lines_stop: watch::Sender<bool>,
+    /// Keeps the lines ([`crate::line::run`]); awaited when the service stops.
+    pub lines_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub shutdown: watch::Sender<bool>,
     pub next_id: AtomicU64,
     pub discovery: AtomicBool,
@@ -349,6 +377,17 @@ impl Inner {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// How this device reaches others on other networks, as the user interface shows it.
+    pub(crate) fn node_info(&self) -> NodeInfo {
+        let info = lock(&self.coord).info();
+        NodeInfo { internet: crate::line::info(self), ..info }
+    }
+
+    /// Has the lines follow a change: of the setting, or of the paired devices.
+    pub(crate) fn lines_follow(&self) {
+        self.lines_changed.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
     pub(crate) fn peer_name(&self, peer: &DeviceId) -> String {
         lock(&self.peers).get(peer).map_or_else(|| short(peer), |s| s.name.clone())
     }
@@ -362,6 +401,7 @@ impl Inner {
         }
         slot.cert_fp = cert_fp;
         lock(&self.peers).insert(id, slot);
+        self.lines_follow();
         self.emit(CoreEvent::PeersChanged);
     }
 
@@ -423,9 +463,10 @@ impl Inner {
         if saved.as_ref().is_none_or(unchanged) {
             return;
         }
+        let internet = lock(&self.lines).on;
         let stored = {
             let st = lock(&self.coord);
-            crate::coord::Stored { node: st.settings.clone(), policy: st.policy, addrs }
+            crate::coord::Stored { node: st.settings.clone(), policy: st.policy, internet, addrs }
         };
         let result = lock(&self.install).save_network(&crate::coord::encode(&stored));
         // Not tried again until the addresses change again: one warning per change at most.
@@ -948,7 +989,8 @@ impl Core {
         let (network, node_problem) =
             match install.load_network().map_err(|e| e.to_string()).and_then(|b| crate::coord::decode(&b)) {
                 Ok(s) => (s, None),
-                Err(e) => (crate::coord::Stored::default(), Some(e)),
+                // Strict mode may have been on, so no relay is contacted until the user decides.
+                Err(e) => (crate::coord::Stored { internet: false, ..Default::default() }, Some(e)),
             };
         // Where paired devices were last known to be: over a mesh VPN, or after Set address, no
         // beacon may ever say it (QS-DOC-05 §3.6).
@@ -1000,6 +1042,10 @@ impl Core {
             relay_slot,
             relay_token,
             coord_changed: watch::channel(0).0,
+            lines: Mutex::new(crate::line::LineState::new(network.internet)),
+            lines_changed: watch::channel(0).0,
+            lines_stop: watch::channel(false).0,
+            lines_task: Mutex::new(None),
             shutdown,
             next_id: AtomicU64::new(1),
             discovery: AtomicBool::new(false),
@@ -1035,9 +1081,10 @@ impl Core {
             inner.log(
                 "warning",
                 format!(
-                    "The network settings could not be read ({e}): the coordination node setting, strict mode and where \
-                     paired devices were last seen. The file is left as it is until a network setting is changed. Set \
-                     the node again to use it."
+                    "The network settings could not be read ({e}): the coordination node setting, strict mode, whether \
+                     devices are found over the internet, and where paired devices were last seen. Until you set them \
+                     again, no relay is used, and only devices on this network are found. The file is left as it is \
+                     until then."
                 ),
             );
         }
@@ -1080,7 +1127,7 @@ impl Core {
             inner.log("warning", "Running on a test socket (a simulated network).");
         }
         if lock(&inner.coord).policy == PathPolicy::DirectOnly {
-            inner.log("info", "Strict mode: sessions use direct paths only, never the relay.");
+            inner.log("info", "Strict mode: sessions use direct paths only, and no relay is contacted.");
         }
         tokio::spawn(accept_loop(inner.clone()));
         tokio::spawn(relay_accept_loop(inner.clone()));
@@ -1089,6 +1136,9 @@ impl Core {
             tokio::spawn(crate::presence::run(inner.clone(), port));
         }
         tokio::spawn(crate::coord::run(inner.clone()));
+        if inner.cfg.internet.is_some() {
+            *lock(&inner.lines_task) = Some(tokio::spawn(crate::line::run(inner.clone())));
+        }
         Ok(Self { inner })
     }
 
@@ -1152,16 +1202,21 @@ impl Core {
                 let (path, rtt_ms, address) = match &slot.session {
                     Some(m) => {
                         let a = qs_net::quic::remote_address(&m.conn);
-                        let kind = if qs_net::relay::is_relayed(a) {
-                            PathKind::Relayed
-                        } else if a.is_ipv6() {
-                            PathKind::DirectIpv6
+                        // On a line, what counts is where the line itself runs. A virtual address
+                        // is not one to show.
+                        let direct = if qs_net::relay::line_of(a).is_some() {
+                            slot.line.as_ref().filter(|l| l.addr == a).and_then(crate::line::LineUp::direct)
                         } else {
-                            PathKind::DirectIpv4
+                            (!qs_net::relay::is_virtual(a)).then_some(a)
+                        };
+                        let kind = match direct {
+                            Some(d) if d.is_ipv6() => PathKind::DirectIpv6,
+                            Some(_) => PathKind::DirectIpv4,
+                            None if qs_net::relay::line_of(a).is_some() => PathKind::PublicRelay,
+                            None => PathKind::Relayed,
                         };
                         let rtt = (m.conn.rtt().as_secs_f64() * 10_000.0).round() / 10.0;
-                        // A relayed session's address is a virtual one: no address to show.
-                        (Some(kind), Some(rtt), (kind != PathKind::Relayed).then_some(a))
+                        (Some(kind), Some(rtt), direct)
                     }
                     None => (None, None, slot.addrs.first().copied()),
                 };
@@ -1219,18 +1274,22 @@ impl Core {
     }
 
     /// Creates an invitation (valid 10 minutes, one use, burned after 3 failed attempts),
-    /// replacing any previous one. Share its text with the other device only.
+    /// replacing any previous one. Share its text with the other device only. The other device
+    /// can be on this network or, unless that is switched off ([`Core::set_internet`]), on any
+    /// other. Must be called inside a Tokio runtime.
     ///
     /// # Errors
-    /// If this machine has no usable network address.
+    /// If this machine has no usable network address, and devices on other networks are not
+    /// looked for either.
     pub fn invite(&self) -> Result<InviteInfo, CoreError> {
+        let relays = crate::line::relays(&self.inner);
         let addrs: Vec<SocketAddr> = self
             .reachable_at()
             .into_iter()
             .filter(qs_net::invite::is_listen_address)
             .take(qs_net::invite::MAX_INVITE_ADDRS)
             .collect();
-        if addrs.is_empty() {
+        if addrs.is_empty() && relays.is_none() {
             return Err(CoreError::new("This computer has no local network address. Connect to a network first."));
         }
         let addr = InviteAddress { addrs, cert_fp: *self.inner.node.cert_fingerprint() };
@@ -1239,7 +1298,12 @@ impl Core {
         let payload = slot.payload(&addr.to_url());
         let text = payload.to_text().map_err(|_| CoreError::new("Could not encode the invitation."))?;
         let info = InviteInfo { text: text.to_string(), expires_at: u64::from(payload.expires_at) };
-        *lock(&self.inner.invitation) = Some(InviteState { id: self.inner.next_id(), slot, busy: false });
+        let id = self.inner.next_id();
+        let line = relays.zip(slot.line_seeds().ok());
+        *lock(&self.inner.invitation) = Some(InviteState { id, slot, busy: false });
+        if let Some((relays, seeds)) = line {
+            tokio::spawn(crate::line::host(self.inner.clone(), id, seeds, relays));
+        }
         self.inner.log("security", "Created an invitation (valid 10 minutes, single use).");
         Ok(info)
     }
@@ -1586,6 +1650,7 @@ impl Core {
             self.inner
                 .update_transfer(&tid, true, |t| t.state = TransferState::Failed { reason: "device revoked".into() });
         }
+        self.inner.lines_follow();
         self.inner.emit(CoreEvent::PeersChanged);
         Ok(())
     }
@@ -1682,10 +1747,41 @@ impl Core {
         self.local_addr()
     }
 
-    /// The coordination node setting and the connection to it (QS-DOC-05 §9).
+    /// How this device reaches others on other networks: the coordination node setting and the
+    /// connection to it (QS-DOC-05 §9), and the same for lines through public relays (§12).
     #[must_use]
     pub fn node_info(&self) -> NodeInfo {
-        lock(&self.inner.coord).info()
+        self.inner.node_info()
+    }
+
+    /// Switches lines to paired devices on other networks on or off (QS-DOC-05 §12). Saved. Off:
+    /// no public relay is contacted, sessions on a line end, and invitations work on the same
+    /// network only.
+    ///
+    /// # Errors
+    /// This service has no relays to use ([`Config::internet`]); the setting cannot be saved.
+    pub fn set_internet(&self, on: bool) -> Result<NodeInfo, CoreError> {
+        if self.inner.cfg.internet.is_none() {
+            return Err(CoreError::new("This version cannot find devices over the internet by itself."));
+        }
+        let (node, policy) = {
+            let st = lock(&self.inner.coord);
+            (st.settings.clone(), st.policy)
+        };
+        self.save_network(node, policy, on)?;
+        for p in lock(&self.inner.peers).values_mut() {
+            p.try_now();
+        }
+        self.inner.log(
+            "info",
+            if on {
+                "Finding paired devices over the internet is on."
+            } else {
+                "Finding paired devices over the internet is off: no public relay is contacted."
+            },
+        );
+        self.inner.emit(CoreEvent::PeersChanged);
+        Ok(self.inner.node_info())
     }
 
     /// Uses the coordination node at `address` (`qsnode://host:port/fingerprint`, from whoever
@@ -1728,52 +1824,56 @@ impl Core {
 
     fn save_node(&self, settings: Option<crate::coord::NodeSettings>) -> Result<NodeInfo, CoreError> {
         let policy = lock(&self.inner.coord).policy;
-        self.save_network(settings, policy)
+        let internet = lock(&self.inner.lines).on;
+        self.save_network(settings, policy, internet)
     }
 
-    /// Saves the node setting and the path policy, with paired devices' known addresses as they
-    /// are now.
+    /// Saves the node setting, the path policy and whether lines are on, with paired devices'
+    /// known addresses as they are now.
     fn save_network(
         &self,
         node: Option<crate::coord::NodeSettings>,
         policy: PathPolicy,
+        internet: bool,
     ) -> Result<NodeInfo, CoreError> {
         // One writer at a time (`addrs_saved`), and the new setting in place before the next one
         // reads it.
         let mut saved = lock(&self.inner.addrs_saved);
-        let stored = crate::coord::Stored { node, policy, addrs: self.inner.known_addrs() };
+        let stored = crate::coord::Stored { node, policy, internet, addrs: self.inner.known_addrs() };
         let bytes = crate::coord::encode(&stored);
         lock(&self.inner.install)
             .save_network(&bytes)
             .map_err(|e| CoreError::new(format!("Cannot save the setting: {e}")))?;
         *saved = Some(stored.addrs);
-        let info = {
+        {
             let mut st = lock(&self.inner.coord);
             st.settings = stored.node;
             st.policy = stored.policy;
-            st.info()
-        };
+        }
+        lock(&self.inner.lines).on = stored.internet;
         drop(saved);
         self.inner.coord_changed.send_modify(|n| *n = n.wrapping_add(1));
+        self.inner.lines_follow();
+        let info = self.inner.node_info();
         self.inner.emit(CoreEvent::NodeChanged(info.clone()));
         Ok(info)
     }
 
-    /// The path policy: whether sessions may go through the coordination node's relay
-    /// (QS-DOC-05 §11.5).
+    /// The path policy: whether sessions may go through a relay (QS-DOC-05 §11.5).
     #[must_use]
     pub fn path_policy(&self) -> PathPolicy {
         lock(&self.inner.coord).policy
     }
 
     /// Sets the path policy. Saved. With [`PathPolicy::DirectOnly`], sessions that run through
-    /// the relay end at once, and transfers on them wait for a direct path.
+    /// a relay or a line end at once, and transfers on them wait for a direct path.
     ///
     /// # Errors
     /// The setting cannot be saved.
     pub fn set_path_policy(&self, policy: PathPolicy) -> Result<NodeInfo, CoreError> {
         let node = lock(&self.inner.coord).settings.clone();
-        let info = self.save_network(node, policy)?;
+        let internet = lock(&self.inner.lines).on;
+        let info = self.save_network(node, policy, internet)?;
         // Try again at once, with the paths now allowed.
         for p in lock(&self.inner.peers).values_mut() {
             p.try_now();
@@ -1782,7 +1882,7 @@ impl Core {
             let relayed: Vec<watch::Sender<bool>> = lock(&self.inner.peers)
                 .values()
                 .filter_map(|s| s.session.as_ref())
-                .filter(|m| qs_net::relay::is_relayed(m.conn.remote_address()))
+                .filter(|m| qs_net::relay::is_virtual(m.conn.remote_address()))
                 .map(|m| m.stop.clone())
                 .collect();
             for s in relayed {
@@ -1792,9 +1892,11 @@ impl Core {
         self.inner.log(
             "info",
             match policy {
-                PathPolicy::DirectOnly => "Strict mode on: direct paths only. Sessions through the relay were ended.",
+                PathPolicy::DirectOnly => {
+                    "Strict mode on: direct paths only, and no relay is contacted. Sessions through a relay were ended."
+                }
                 PathPolicy::RelayAllowed => {
-                    "Strict mode off: sessions may go through the coordination node's relay when no direct path works."
+                    "Strict mode off: sessions may go through a relay, which cannot read them, when no direct path works."
                 }
             },
         );
@@ -1829,6 +1931,8 @@ impl Core {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        // The lines close while the rest is saved.
+        let _ = self.inner.lines_stop.send(true);
         // Unfinished transfers resume after a restart. Offers still waiting for this user's
         // decision come again from the sender; anything else that cannot be saved is recorded as
         // stopped.
@@ -1864,6 +1968,10 @@ impl Core {
         let inner = self.inner.clone();
         let _ = tokio::task::spawn_blocking(move || inner.flush_seclog(true)).await;
         self.inner.node.close();
+        let lines = lock(&self.inner.lines_task).take();
+        if let Some(lines) = lines {
+            let _ = lines.await;
+        }
     }
 
     /// Checks the security log on disk again: how many entries it keeps and whether it still
@@ -1930,9 +2038,10 @@ async fn accept_loop(inner: Arc<Inner>) {
     }
 }
 
-/// Connections through the coordination node's relay (QS-DOC-05 §11.3). Only paired devices
-/// learn this device's relay slot, in sealed envelopes, so F9 has nothing to add here; QSH
-/// decides as on any path. Only sessions come this way: pairing needs a direct path.
+/// Connections through the coordination node's relay (QS-DOC-05 §11.3) or a line (§12). Only
+/// paired devices learn this device's relay slot, in sealed envelopes, and only they or whoever
+/// holds the open invitation can have a line to it, so F9 has nothing to add here; QSH decides as
+/// on any path.
 async fn relay_accept_loop(inner: Arc<Inner>) {
     let mut stop = inner.shutdown.subscribe();
     loop {
@@ -1966,17 +2075,21 @@ async fn relay_accept_loop(inner: Arc<Inner>) {
     }
 }
 
+/// Only sessions come through the node's relay and the lines to paired devices, and only pairing
+/// with the invitation on an invitation's line.
 async fn handle_relayed(inner: Arc<Inner>, inc: quinn::Incoming) {
     let from = inc.remote_address();
+    let pairing = crate::line::pairing_at(&inner, from);
     let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(10), inc).await else {
         crate::coord::close_channel(&inner, from);
         return;
     };
     crate::coord::close_channel_when_closed(&inner, &conn);
-    match accept_streams(&conn).await {
-        Ok((Purpose::Session(env), streams)) => crate::session::accept(inner, conn, streams, env).await,
-        Ok(_) => conn.close(close_code::NOT_ACCEPTING.into(), b""),
-        Err(_) => conn.close(close_code::PROTOCOL.into(), b""),
+    match (accept_streams(&conn).await, &pairing) {
+        (Ok((Purpose::Session(env), streams)), None) => crate::session::accept(inner, conn, streams, env).await,
+        (Ok((Purpose::PairingInvite, streams)), Some(_)) => crate::pairing::accept_invite(inner, conn, streams).await,
+        (Ok(_), _) => conn.close(close_code::NOT_ACCEPTING.into(), b""),
+        (Err(_), _) => conn.close(close_code::PROTOCOL.into(), b""),
     }
 }
 

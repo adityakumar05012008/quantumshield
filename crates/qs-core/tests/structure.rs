@@ -11,7 +11,9 @@
 //!    (QSH, QS-DOC-03);
 //! 4. that code does not read or encrypt file chunks through the engine's own helpers;
 //! 5. only `session.rs` (sessions), `pairing.rs` (pairing) and `coord.rs` (the node link and
-//!    its relay stream) open or write network streams.
+//!    its relay stream) open or write network streams, and `qs-line` (lines), which gets nothing
+//!    but the QUIC packets of the device's packet socket and knows neither files nor sessions;
+//! 6. only `qs-line` uses iroh, and only `qs-core` uses `qs-line`.
 //!
 //! A source scan cannot show that no code reads a file some other way and sends it on an
 //! allowed stream. That is for the protocol review (ADR-0004 N13).
@@ -20,8 +22,10 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// The device's own code: everything that runs in the app or the CLI around `qs-core`.
-const DEVICE: [&str; 3] = ["crates/qs-core/src", "crates/qs-cli/src", "apps/desktop/src-tauri/src"];
+/// The device's own code: everything that runs in the app or the CLI around `qs-core`, and what
+/// carries its packets to other networks.
+const DEVICE: [&str; 4] =
+    ["crates/qs-core/src", "crates/qs-line/src", "crates/qs-cli/src", "apps/desktop/src-tauri/src"];
 
 fn root() -> PathBuf {
     std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
@@ -94,15 +98,7 @@ fn the_transfer_engine_has_no_network_access() {
 fn only_qs_core_uses_the_transfer_engine() {
     let mut users = Vec::new();
     let mut fuzz_users = Vec::new();
-    let mut manifests: Vec<String> = std::fs::read_dir(root().join("crates"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| root().join("crates").join(name).join("Cargo.toml").is_file())
-        .map(|name| format!("crates/{name}/Cargo.toml"))
-        .collect();
-    manifests.sort();
-    manifests.push("apps/desktop/src-tauri/Cargo.toml".into());
-    for m in &manifests {
+    for m in &manifests() {
         let keys = manifest_keys(m);
         let own = |name: &str| m == &format!("crates/{name}/Cargo.toml");
         if keys.contains("qs-transfer") && !own("qs-transfer") {
@@ -177,7 +173,7 @@ fn file_chunks_are_read_and_encrypted_only_inside_the_engine() {
 }
 
 #[test]
-fn network_streams_are_written_in_three_files_only() {
+fn network_streams_are_written_in_four_files_only() {
     const STREAMS: [&str; 7] =
         ["open_bi(", "open_uni(", "send_datagram(", "SendStream", "write_frame(", "write_chunk(", "write_all_chunks("];
     let mut writers = BTreeSet::new();
@@ -192,6 +188,41 @@ fn network_streams_are_written_in_three_files_only() {
         }
     }
     let expected: BTreeSet<String> =
-        ["coord.rs", "pairing.rs", "session.rs"].iter().map(|f| format!("crates/qs-core/src/{f}")).collect();
+        ["qs-core/src/coord", "qs-core/src/pairing", "qs-core/src/session", "qs-line/src/lib"]
+            .iter()
+            .map(|f| format!("crates/{f}.rs"))
+            .collect();
     assert_eq!(writers, expected, "files that open or write network streams");
+}
+
+/// The manifests of every crate and of the desktop app.
+fn manifests() -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(root().join("crates"))
+        .unwrap()
+        .map(|e| format!("crates/{}/Cargo.toml", e.unwrap().file_name().to_string_lossy()))
+        .filter(|m| root().join(m).is_file())
+        .collect();
+    v.sort();
+    v.push("apps/desktop/src-tauri/Cargo.toml".into());
+    v
+}
+
+#[test]
+fn a_line_carries_packets_and_knows_nothing_else() {
+    // iroh's cryptography is not QuantumShield's (ADR-0006): nothing else may come to rely on it.
+    let users = |krate: &str| -> Vec<String> {
+        let own = format!("crates/{krate}/Cargo.toml");
+        manifests().into_iter().filter(|m| *m != own && manifest_keys(m).contains(krate)).collect()
+    };
+    assert_eq!(users("iroh"), ["crates/qs-line/Cargo.toml"], "who links iroh");
+    assert_eq!(users("qs-line"), ["crates/qs-core/Cargo.toml"], "who opens lines");
+    // It links no other crate of the project, so it cannot name a file, a key or a session.
+    let own: Vec<String> =
+        manifest_keys("crates/qs-line/Cargo.toml").into_iter().filter(|k| k.starts_with("qs-")).collect();
+    assert!(own.is_empty(), "qs-line must stay on its own: {own:?}");
+    for (file, code) in sources("crates/qs-line/src") {
+        for line in &code {
+            assert!(!line.contains("std::fs") && !line.contains("tokio::fs"), "{file}: a line reads no files: {line}");
+        }
+    }
 }

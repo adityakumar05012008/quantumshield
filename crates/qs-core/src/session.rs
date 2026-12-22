@@ -7,8 +7,9 @@
 //! both devices and pins their identities.
 //!
 //! The initiator tries every path it knows for the device at once, a new attempt every 250 ms
-//! (QS-DOC-05 §3.6, RFC 8305), in the order of [`crate::paths`]: its addresses, then the
-//! coordination node's relay where the path policy allows it (§11). Each attempt runs QSH up to
+//! (QS-DOC-05 §3.6, RFC 8305), in the order of [`crate::paths`]: its addresses, then the line to
+//! it (§12) and the coordination node's relay where the path policy allows them (§11). Each
+//! attempt runs QSH up to
 //! the initiator's last flight and holds it back: only the first attempt to get there sends it,
 //! so the responder sees one session complete, and the others are closed as superseded.
 
@@ -39,9 +40,9 @@ use crate::{CoreEvent, PathPolicy};
 
 /// Handshake time limit.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long direct paths have before the relay is tried, unless it goes first
+/// How long direct paths have before the relay or the line is tried, unless it goes first
 /// ([`crate::paths`]): a direct path that answers in this time is used instead.
-const RELAY_HEAD_START: Duration = Duration::from_secs(1);
+const HEAD_START: Duration = Duration::from_secs(1);
 /// QUIC connect time limit.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Stop pulling chunks from the engine while this much is queued for the network.
@@ -94,7 +95,7 @@ pub(crate) fn ensure_session(inner: Arc<Inner>, peer: DeviceId) {
         let st = lock(&inner.coord);
         (st.policy == PathPolicy::RelayAllowed && st.relay_link.is_some(), st.nat)
     };
-    let (addrs, reflexive, proven, nat, relay, pin) = {
+    let (addrs, reflexive, proven, nat, relay, line, pin) = {
         let mut peers = lock(&inner.peers);
         let Some(slot) = peers.get_mut(&peer) else { return };
         if let Some(m) = &slot.session {
@@ -102,17 +103,19 @@ pub(crate) fn ensure_session(inner: Arc<Inner>, peer: DeviceId) {
             return;
         }
         let relay = slot.relay_slot.filter(|_| relay_ok);
-        if slot.connecting || qs_net::now_ms() < slot.next_try_ms || (slot.addrs.is_empty() && relay.is_none()) {
+        let line = slot.line_up().map(|l| (l.addr, l.direct().is_some()));
+        let no_path = slot.addrs.is_empty() && relay.is_none() && line.is_none();
+        if slot.connecting || qs_net::now_ms() < slot.next_try_ms || no_path {
             return;
         }
         slot.connecting = true;
-        (slot.addrs.clone(), slot.reflexive.clone(), slot.proven, slot.nat, relay, slot.cert_fp)
+        (slot.addrs.clone(), slot.reflexive.clone(), slot.proven, slot.nat, relay, line, slot.cert_fp)
     };
     // F9: tell the device first, through the coordination node if one is in use, so that it
     // accepts this connection from the internet and connects back at the same time.
     crate::coord::signal(&inner, peer);
     tokio::spawn(async move {
-        let known = Known { addrs: &addrs, reflexive: &reflexive, proven, nat, relay };
+        let known = Known { addrs: &addrs, reflexive: &reflexive, proven, nat, relay, line };
         let pairs = order(&known, my_nat, &link_local_scopes(), inner.node.is_ipv6());
         let r = connect(inner.clone(), peer, pairs, pin).await;
         let (failures, retry) = {
@@ -163,15 +166,20 @@ async fn connect(inner: Arc<Inner>, peer: DeviceId, pairs: Vec<Pair>, pin: Optio
     let per = keys.len() as u64;
     let block = inner.counter.reserve(pairs.len() as u64 * per);
     let mut started = 0;
+    let began = Instant::now();
     let each = |pair| {
         let counters = block + started * per;
-        let wait = if started == 0 { Duration::ZERO } else { RELAY_HEAD_START };
+        let wait = match pair {
+            _ if started == 0 => Duration::ZERO,
+            Pair::Direct(_) => Duration::ZERO,
+            // Known to work, unlike the others: it need not wait for all of them.
+            Pair::Line(_) => HEAD_START.saturating_sub(began.elapsed()),
+            Pair::Relay(_) => HEAD_START,
+        };
         started += 1;
         let (inner, keys, race) = (inner.clone(), keys.clone(), race.clone());
         async move {
-            if matches!(pair, Pair::Relay(_)) {
-                tokio::time::sleep(wait).await;
-            }
+            tokio::time::sleep(wait).await;
             attempt_pair(&inner, peer, pair, pin, &keys, &tag, &race, counters).await
         }
     };
@@ -195,7 +203,7 @@ async fn connect(inner: Arc<Inner>, peer: DeviceId, pairs: Vec<Pair>, pin: Optio
         Ok((session, early)) => {
             // A direct address that worked is tried first next time.
             let to = remote_address(&conn);
-            if !qs_net::relay::is_relayed(to)
+            if !qs_net::relay::is_virtual(to)
                 && let Some(s) = lock(&inner.peers).get_mut(&peer)
             {
                 s.learn(to);
@@ -220,8 +228,9 @@ fn describe(errors: &[(Pair, ConnectError)]) -> String {
     format!("tried {}", each.join(", "))
 }
 
-/// One pair. Through the relay: open a channel to the device's slot first, and close it again
-/// unless the attempt becomes the session.
+/// One pair. Over the line: with the certificate the device named there. Through the relay: open
+/// a channel to the device's slot first, and close it again unless the attempt becomes the
+/// session.
 #[allow(clippy::too_many_arguments)]
 async fn attempt_pair(
     inner: &Arc<Inner>,
@@ -233,12 +242,25 @@ async fn attempt_pair(
     race: &Race,
     counters: u64,
 ) -> Result<Ready, ConnectError> {
+    // The device may have connected to this one in the meantime, directly: then a relay or the
+    // line is not needed.
+    let up = || lock(&inner.peers).get(&peer).is_some_and(|s| s.session.is_some());
     match pair {
         Pair::Direct(addr) => attempt(inner, peer, addr, pin, keys, tag, race, counters).await,
+        Pair::Line(addr) => {
+            if up() {
+                return Err(ConnectError::Other("a session is up already".into()));
+            }
+            let pin = lock(&inner.peers)
+                .get(&peer)
+                .and_then(|s| s.line_up())
+                .filter(|l| l.addr == addr)
+                .map(|l| l.cert_fp)
+                .ok_or_else(|| ConnectError::Other("it broke off".into()))?;
+            attempt(inner, peer, addr, Some(pin), keys, tag, race, counters).await
+        }
         Pair::Relay(slot) => {
-            // The device may have connected to this one in the meantime, directly: then the
-            // relay is not needed.
-            if lock(&inner.peers).get(&peer).is_some_and(|s| s.session.is_some()) {
+            if up() {
                 return Err(ConnectError::Other("a session is up already".into()));
             }
             let addr = crate::coord::open_channel(inner, slot).await.map_err(ConnectError::Other)?;
@@ -347,6 +369,7 @@ pub(crate) async fn accept(inner: Arc<Inner>, conn: Connection, mut streams: Str
         return;
     };
     let Some((peer, under_prev)) = identify(&inner, &env, &cb) else {
+        let from = crate::line::place(from);
         inner.alert(format!("Refused a connection from {from}: it is not from a paired device."));
         conn.close(close_code::UNKNOWN_PEER.into(), b"");
         return;
@@ -377,7 +400,7 @@ pub(crate) async fn accept(inner: Arc<Inner>, conn: Connection, mut streams: Str
     };
     match tokio::time::timeout(HANDSHAKE_TIMEOUT, drive_responder(Responder::new(cfg), &mut streams)).await {
         Ok(Ok((session, early))) => {
-            if !qs_net::relay::is_relayed(from)
+            if !qs_net::relay::is_virtual(from)
                 && let Some(s) = lock(&inner.peers).get_mut(&peer)
             {
                 s.learn(from);
@@ -502,16 +525,18 @@ async fn established(
         };
         if let Some(old) = &slot.session {
             // Simultaneous connections: both sides keep the same one. A new connection from the
-            // same initiator replaces a stale one. Otherwise a direct one is kept over a relayed
-            // one, and between two of a kind, the one opened by the lower device ID.
-            let new_direct = !qs_net::relay::is_relayed(conn.remote_address());
-            let old_direct = !qs_net::relay::is_relayed(old.conn.remote_address());
+            // same initiator replaces a stale one. Otherwise a direct one is kept over one on
+            // the line, and that over one through the node's relay; between two of a kind, the
+            // one opened by the lower device ID.
+            let rank = |c: &Connection| match c.remote_address() {
+                a if !qs_net::relay::is_virtual(a) => 0,
+                a if qs_net::relay::line_of(a).is_some() => 1,
+                _ => 2,
+            };
             let keep_new = if old.initiator == initiator {
                 true
-            } else if new_direct != old_direct {
-                new_direct
             } else {
-                initiator < old.initiator
+                (rank(&conn), initiator) < (rank(&old.conn), old.initiator)
             };
             if !keep_new {
                 drop(peers);
@@ -536,7 +561,13 @@ async fn established(
     }
     let name = inner.peer_name(&peer);
     let path = remote_address(&conn);
-    let via = if qs_net::relay::is_relayed(path) {
+    let via = if qs_net::relay::line_of(path).is_some() {
+        let direct = lock(&inner.peers).get(&peer).and_then(|s| s.line_up()?.direct());
+        match direct {
+            Some(a) => format!("over the internet, direct to {a}"),
+            None => "over the internet, through a public relay for now, which cannot read it".to_owned(),
+        }
+    } else if qs_net::relay::is_virtual(path) {
         "through the coordination node's relay, which cannot read it".to_owned()
     } else {
         format!("direct to {path}")
@@ -829,10 +860,10 @@ async fn run(
             () = wake.notified() => {}
             _ = tick.tick() => {
                 let now_path = remote_address(conn);
-                if qs_net::relay::is_relayed(now_path) {
-                    // The relay channel closed, or the connection to the node ended: the path is
-                    // gone, and waiting for QUIC's idle timeout would only delay the next one.
-                    // Under strict mode a relayed session must not carry on either.
+                if qs_net::relay::is_virtual(now_path) {
+                    // The relay channel closed, the connection to the node ended, or the line is
+                    // gone: so is the path, and waiting for QUIC's idle timeout would only delay
+                    // the next one. Under strict mode such a session must not carry on either.
                     if !inner.node.relay().is_open(now_path) {
                         clean = false;
                         break;
