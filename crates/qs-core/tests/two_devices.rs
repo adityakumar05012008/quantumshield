@@ -829,7 +829,7 @@ async fn a_chosen_device_saves_without_asking_and_the_others_still_ask() {
     let mut eb = b.subscribe();
     let id = a.send(&b_id, vec![file("photo.jpg")], String::new()).await.unwrap();
     let t = arrives_unasked(&mut eb, &id).await;
-    let downloads = d.0.join("b/downloads");
+    let downloads = d.0.join("b").join("downloads");
     assert_eq!(t.dest.as_deref(), downloads.to_str());
     assert_eq!(std::fs::read(downloads.join("photo.jpg")).unwrap(), b"photo.jpg");
     // A folder with nothing in it is complete as soon as it is accepted.
