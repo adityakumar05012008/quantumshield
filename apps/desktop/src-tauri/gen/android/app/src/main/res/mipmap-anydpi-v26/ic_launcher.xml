@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The launcher cuts this to its own shape. "monochrome" is for themed icons (Android 13). -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/black" />
+    <foreground android:drawable="@drawable/ic_launcher_logo" />
+    <monochrome android:drawable="@drawable/ic_launcher_logo" />
+</adaptive-icon>

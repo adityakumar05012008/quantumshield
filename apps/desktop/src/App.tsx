@@ -19,7 +19,7 @@ import { Send } from "./views/Send";
 import { Transfers } from "./views/Transfers";
 import { Activity, ThisDevice } from "./views/Info";
 import { Hero, SpaceScreen } from "./views/Hero";
-import { Spinner } from "./ui";
+import { Logo, Spinner } from "./ui";
 import { setPlatform } from "./platform";
 import { useBackButton } from "./back";
 
@@ -260,7 +260,7 @@ function Main({
     <div className="shell">
       <nav className="sidebar" aria-label="Sections">
         <div className="brand">
-          <img src="/icon.png" alt="" />
+          <Logo height={24} />
           <span>QuantumShield</span>
         </div>
         {nav.map((n) => (

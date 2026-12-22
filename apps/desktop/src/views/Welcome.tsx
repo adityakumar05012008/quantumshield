@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, errorText, type MeInfo } from "../api";
-import { Spinner } from "../ui";
+import { Logo, Spinner } from "../ui";
 
 /** First start: create this device's identity. */
 export function CreateIdentity({ onDone }: { onDone: (me: MeInfo) => void }) {
@@ -44,7 +44,7 @@ export function CreateIdentity({ onDone }: { onDone: (me: MeInfo) => void }) {
   return (
     <div className="welcome">
       <form className="card welcome-card" onSubmit={submit}>
-        <img src="/icon.png" alt="" className="welcome-icon" />
+        <Logo height={52} />
         <h1>Set up QuantumShield</h1>
         <p className="muted">
           This creates this device's identity: its post-quantum signing keys (ML-DSA). They never leave this device and are
@@ -123,7 +123,7 @@ export function Unlock({ onDone }: { onDone: (me: MeInfo) => void }) {
   return (
     <div className="welcome">
       <form className="card welcome-card narrow" onSubmit={submit}>
-        <img src="/icon.png" alt="" className="welcome-icon" />
+        <Logo height={52} />
         <h1>Unlock QuantumShield</h1>
         <label>
           Passphrase

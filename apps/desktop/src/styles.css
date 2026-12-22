@@ -29,6 +29,7 @@
   --backdrop: rgba(0, 0, 0, 0.4);
   --button: #ffffff;
   --button-line: #d1d1db;
+  --logo: #000000;
   --radius: 10px;
   color-scheme: light dark;
   font-family:
@@ -66,6 +67,7 @@
     --backdrop: rgba(0, 0, 0, 0.55);
     --button: #26262e;
     --button-line: #383842;
+    --logo: #ffffff;
   }
 }
 
@@ -267,9 +269,13 @@ legend {
   font-size: 1.05rem;
   padding: 4px 8px 18px;
 }
-.brand img {
-  width: 30px;
-  height: 30px;
+.logo {
+  fill: none;
+  stroke: var(--logo);
+  stroke-width: 8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
 }
 .nav {
   text-align: left;
@@ -431,10 +437,6 @@ ul.plain button.link {
 }
 .welcome-card h1 {
   margin: 0;
-}
-.welcome-icon {
-  width: 64px;
-  height: 64px;
 }
 
 /* Devices */
