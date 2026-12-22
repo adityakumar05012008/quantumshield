@@ -5,7 +5,16 @@
 //! and that there is no LAN discovery and no coordination node: the line is the only way. Both
 //! devices are on this computer, so the line itself finds a direct path between them, unless
 //! the test takes that away ([`qs_core::Relays::relay_only`]).
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code
+//!
+//! The `live_` tests do the same through the public relays that the app uses. They depend on
+//! servers that are not ours, so they are ignored by default:
+//!
+//! ```text
+//! cargo test --release -p qs-core --test lines -- --ignored --nocapture
+//! ```
+//!
+//! Two machines that really are on different networks: `scripts/two-networks.sh`.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::print_stderr)] // test code
 
 #[path = "../../qs-line/tests/common/mod.rs"]
 mod common;
@@ -605,4 +614,49 @@ async fn whoever_is_in_the_middle_of_a_line_sees_only_sealed_packets() {
         assert!(p[0] & 0x80 == 0 || p.get(1..5) == Some(&[0, 0, 0, 1][..]), "not QUIC version 1");
     }
     tokio::join!(a.shutdown(), b.shutdown());
+}
+
+/// Pairs two new devices through `relays`, sends `size` bytes and starts both again. Prints how
+/// long everything took, and returns the path the file took.
+async fn live(name: &str, relays: &Relays, size: usize) -> Option<PathKind> {
+    let d = Dir::new(name);
+    let new = |who, called| Core::create(cfg(&d.0, who, NONE, Some(relays)), called, pass(), false);
+    let (a, b) = tokio::join!(new("a", "Alice"), new("b", "Bob"));
+    let (a, b) = (a.unwrap(), b.unwrap());
+    let t = Instant::now();
+    pair(&a, &b).await;
+    eprintln!("{name}: paired after {:.1?}", t.elapsed());
+    let t = Instant::now();
+    transfer(&d, &a, &b, "first.bin", 1000).await;
+    eprintln!("{name}: first file after {:.1?}", t.elapsed());
+    let t = Instant::now();
+    transfer(&d, &a, &b, "live.bin", size).await;
+    let took = t.elapsed();
+    assert_eq!(received(&d, "b", "live.bin"), size);
+    let path = peer(&a, &b).path;
+    let mbit = size as f64 * 8.0 / 1e6 / took.as_secs_f64();
+    eprintln!("{name}: {size} bytes in {took:.1?} ({mbit:.1} Mbit/s), {path:?}, {:?} ms", peer(&a, &b).rtt_ms);
+    let t = Instant::now();
+    tokio::join!(a.shutdown(), b.shutdown());
+    eprintln!("{name}: both stopped after {:.1?}", t.elapsed());
+    let t = Instant::now();
+    let (a, b) = tokio::join!(start(&d, "a", Some(relays)), start(&d, "b", Some(relays)));
+    both_online(&a, &b).await;
+    eprintln!("{name}: started again, and found each other after {:.1?}", t.elapsed());
+    tokio::join!(a.shutdown(), b.shutdown());
+    path
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "uses public servers: see the top of this file"]
+async fn live_with_a_direct_path() {
+    let path = live("direct", &Relays::public(), 50 << 20).await;
+    assert!(matches!(path, Some(PathKind::DirectIpv4 | PathKind::DirectIpv6)), "{path:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "uses public servers: see the top of this file"]
+async fn live_without_a_direct_path() {
+    let path = live("relayed", &Relays::public().relay_only(), 1 << 20).await;
+    assert_eq!(path, Some(PathKind::PublicRelay));
 }

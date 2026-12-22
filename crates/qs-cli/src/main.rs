@@ -464,6 +464,15 @@ fn describe(t: &TransferInfo) -> String {
     format!("{} {dir} \"{}\" ({} file(s)): {state}", &t.id[..8], t.peer_name, t.files)
 }
 
+fn describe_path(path: PathKind) -> &'static str {
+    match path {
+        PathKind::DirectIpv6 => "direct, IPv6",
+        PathKind::DirectIpv4 => "direct, IPv4",
+        PathKind::Relayed => "through the node's relay, which cannot read it",
+        PathKind::PublicRelay => "through a public relay, which cannot read it",
+    }
+}
+
 async fn cmd_send(args: &Args) -> Result<(), String> {
     let peer = args.positional.first().ok_or_else(|| format!("send needs a PEER\n\n{USAGE}"))?.clone();
     let paths: Vec<PathBuf> = args.positional[1..].iter().map(PathBuf::from).collect();
@@ -501,7 +510,12 @@ async fn cmd_send(args: &Args) -> Result<(), String> {
                     last = line;
                 }
                 match t.state {
-                    TransferState::Completed => break,
+                    TransferState::Completed => {
+                        if let Some(path) = core.peers().iter().find(|p| p.device_id == t.peer).and_then(|p| p.path) {
+                            println!("connection: {}", describe_path(path));
+                        }
+                        break;
+                    }
                     TransferState::Failed { reason } => {
                         core.shutdown().await;
                         return Err(reason);
@@ -702,15 +716,7 @@ async fn run_command(core: &Core, w: &[&str]) -> Result<(), String> {
             }
             for p in peers {
                 let status = match (p.connected, p.path, p.rtt_ms) {
-                    (true, Some(path), Some(rtt)) => {
-                        let how = match path {
-                            PathKind::DirectIpv6 => "direct, IPv6",
-                            PathKind::DirectIpv4 => "direct, IPv4",
-                            PathKind::Relayed => "through the node's relay, which cannot read it",
-                            PathKind::PublicRelay => "through a public relay, which cannot read it",
-                        };
-                        format!("connected ({how}, {rtt:.1} ms)")
-                    }
+                    (true, Some(path), Some(rtt)) => format!("connected ({}, {rtt:.1} ms)", describe_path(path)),
                     (true, ..) => "connected".to_owned(),
                     _ if p.online => match &p.blocked {
                         Some(why) => format!("online; {why}"),
