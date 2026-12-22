@@ -43,7 +43,7 @@ use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 use crate::paths::Pair;
-use crate::service::{Inner, lock};
+use crate::service::{Inner, lock, stopped};
 use crate::{CoreEvent, InternetInfo, PathPolicy};
 
 /// Most devices a line is kept to: those dealt with last.
@@ -257,7 +257,7 @@ pub(crate) async fn run(inner: Arc<Inner>) {
                 Change::Slept => network.send_modify(|c| c.sleeps += 1),
             },
             r = changed.changed() => if r.is_err() { break },
-            _ = stop.changed() => break,
+            () = stopped(&mut stop) => break,
             () = tokio::time::sleep(Duration::from_millis(200)), if stopping => {}
         }
     }
@@ -953,7 +953,7 @@ pub(crate) async fn host(inner: Arc<Inner>, id: u64, seeds: Seeds, relays: Relay
                 None => break,
             },
             Some(_) = visits.join_next() => {}
-            _ = stop.changed() => break,
+            () = stopped(&mut stop) => break,
             _ = tick.tick() => {
                 let open = self::relays(&inner).is_some()
                     && lock(&inner.invitation).as_ref().is_some_and(|i| i.id == id);

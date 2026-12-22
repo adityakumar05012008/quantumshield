@@ -39,7 +39,7 @@ use qs_wire::{Prefix, Reader, Writer};
 use tokio::sync::{mpsc, oneshot};
 use zeroize::Zeroizing;
 
-use crate::service::{Inner, lock};
+use crate::service::{Inner, lock, stopped};
 use crate::{CoreEvent, NodeInfo, PathPolicy};
 
 /// How often each paired device is told where this one is. Under the 10-second window in which
@@ -484,7 +484,7 @@ pub(crate) async fn run(inner: Arc<Inner>) {
             set_state(&inner, LinkState::Off, None);
             tokio::select! {
                 r = settings_rx.changed() => if r.is_err() { return },
-                _ = stop.changed() => return,
+                () = stopped(&mut stop) => return,
             }
             wait = RETRY_FIRST;
             continue;
@@ -493,7 +493,7 @@ pub(crate) async fn run(inner: Arc<Inner>) {
         let r = tokio::select! {
             r = link(&inner, &s.address) => r,
             _ = settings_rx.changed() => { wait = RETRY_FIRST; continue }
-            _ = stop.changed() => return,
+            () = stopped(&mut stop) => return,
         };
         let reached = r.as_ref().is_ok_and(|reached| *reached);
         let problem = match r {
@@ -507,7 +507,7 @@ pub(crate) async fn run(inner: Arc<Inner>) {
         tokio::select! {
             () = tokio::time::sleep(wait) => {}
             r = settings_rx.changed() => { if r.is_err() { return } wait = RETRY_FIRST; continue }
-            _ = stop.changed() => return,
+            () = stopped(&mut stop) => return,
         }
         wait = (wait * 2).min(RETRY_MAX);
     }

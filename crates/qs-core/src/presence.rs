@@ -12,7 +12,7 @@ use qs_net::signal::{DirKey, SignalBody, SignalPlaintext, TAG_LEN, check_fresh, 
 use qs_proto::identity::DeviceId;
 
 use crate::CoreEvent;
-use crate::service::{Inner, lock};
+use crate::service::{Inner, lock, stopped};
 
 /// How long the table of expected tags stays valid.
 const TAG_TABLE_TTL: Duration = Duration::from_secs(10);
@@ -56,7 +56,7 @@ pub(crate) async fn run(inner: Arc<Inner>, port: u16) {
                 Ok(x) => x,
                 Err(_) => { tokio::time::sleep(Duration::from_secs(1)).await; continue; }
             },
-            _ = stop.changed() => return,
+            () = stopped(&mut stop) => return,
         };
         if built.elapsed() > TAG_TABLE_TTL {
             table = expected_tags(&inner);
@@ -158,7 +158,7 @@ async fn send_loop(inner: Arc<Inner>, sock: Arc<PresenceSocket>, port: u16) {
     loop {
         tokio::select! {
             _ = tick.tick() => {}
-            _ = stop.changed() => return,
+            () = stopped(&mut stop) => return,
         }
         let Ok(local) = inner.node.local_addr() else { continue };
         // Interfaces come and go (Wi-Fi joins, a cable is plugged in, Tailscale connects): follow

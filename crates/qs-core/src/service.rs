@@ -1931,7 +1931,8 @@ impl Core {
 
     /// Closes sessions in an orderly way and stops the service.
     pub async fn shutdown(&self) {
-        let _ = self.inner.shutdown.send(true);
+        // Kept for tasks that listen only from now on: some may not have had their first turn yet.
+        self.inner.shutdown.send_replace(true);
         let stops: Vec<watch::Sender<bool>> =
             lock(&self.inner.peers).values().filter_map(|s| s.session.as_ref().map(|m| m.stop.clone())).collect();
         for s in &stops {
@@ -1944,7 +1945,7 @@ impl Core {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         // The lines close while the rest is saved.
-        let _ = self.inner.lines_stop.send(true);
+        self.inner.lines_stop.send_replace(true);
         // Unfinished transfers resume after a restart. Offers still waiting for this user's
         // decision come again from the sender; anything else that cannot be saved is recorded as
         // stopped.
@@ -2014,6 +2015,12 @@ impl Core {
     }
 }
 
+/// Waits for the signal to stop ([`Inner::shutdown`], [`Inner::lines_stop`]). One that was given
+/// before the caller listened counts as well.
+pub(crate) async fn stopped(stop: &mut watch::Receiver<bool>) {
+    let _ = stop.wait_for(|s| *s).await;
+}
+
 async fn accept_loop(inner: Arc<Inner>) {
     let mut stop = inner.shutdown.subscribe();
     loop {
@@ -2045,7 +2052,7 @@ async fn accept_loop(inner: Arc<Inner>) {
                     _ => inc.refuse(),
                 }
             }
-            _ = stop.changed() => break,
+            () = stopped(&mut stop) => break,
         }
     }
 }
@@ -2082,7 +2089,7 @@ async fn relay_accept_loop(inner: Arc<Inner>) {
                     }
                 }
             }
-            _ = stop.changed() => break,
+            () = stopped(&mut stop) => break,
         }
     }
 }
@@ -2128,7 +2135,7 @@ async fn housekeeping(inner: Arc<Inner>) {
     loop {
         tokio::select! {
             _ = tick.tick() => {}
-            _ = stop.changed() => break,
+            () = stopped(&mut stop) => break,
         }
         let now = qs_net::now_ms();
         // Connections turned away, summed up at most once a minute (never one entry each).
@@ -2360,5 +2367,37 @@ mod reconnect_tests {
         s.want = true;
         s.addrs.clear();
         assert!(!s.should_connect(T + REOFFER_AFTER_MS));
+    }
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use super::*;
+
+    /// Stopped before its tasks had their first turn, a service must still end, and nothing of it
+    /// may go on: a locked app would keep its keys in memory and still answer other devices.
+    #[tokio::test]
+    async fn a_service_stopped_right_after_its_start_leaves_nothing_running() {
+        let dir = std::env::temp_dir().join(format!("qs-stop-{}-{}", std::process::id(), qs_net::now_ms()));
+        let mut cfg = Config::new(dir.join("data"), dir.join("downloads"));
+        cfg.bind_ip = std::net::Ipv4Addr::LOCALHOST.into();
+        cfg.port = Some(0);
+        cfg.presence = Some(47_899);
+        cfg.low_memory_kdf = true;
+        // No relay is contacted: no device is paired, and no invitation is open.
+        cfg.internet = Some(qs_line::Relays::public());
+        let pass = Zeroizing::new("plinth quorum velvet gazebo tundra".to_owned());
+        let core = Core::create(cfg, "T", pass, false).await.unwrap();
+        // On this single-threaded runtime, none of the tasks has run yet.
+        tokio::time::timeout(Duration::from_secs(10), core.shutdown()).await.expect("it ends");
+        let holders = || Arc::strong_count(&core.inner) - 1;
+        for _ in 0..100 {
+            if holders() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(holders(), 0, "tasks that still run");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
