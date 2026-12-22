@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code
 
 use std::{
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, Output, Stdio},
     sync::mpsc,
@@ -311,6 +311,22 @@ fn weak_passphrase_and_usage_errors() {
     assert!(!out.status.success());
     let out = qs(&d.0, PASS_A, &["join", "--invite", "QS1INV:AAAA", "--yes"]).limited();
     assert!(!out.status.success(), "no identity yet");
+}
+
+/// As in a terminal: nobody closes the input or presses Enter once more.
+#[test]
+fn quit_ends_the_console_while_its_input_stays_open() {
+    let d = tempdir("quit");
+    init(&d.0, PASS_A, "Alice");
+    let mut cmd = qs(&d.0, PASS_A, &["run"]);
+    cmd.stdin(Stdio::piped());
+    let mut run = Running::spawn(cmd);
+    let mut input = run.child.stdin.take().unwrap();
+    run.wait_line("type `help`");
+    writeln!(input, "quit").unwrap();
+    let (ok, log) = run.finish_within(Duration::from_secs(20));
+    assert!(ok, "{log}");
+    drop(input);
 }
 
 #[test]

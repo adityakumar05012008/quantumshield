@@ -20,7 +20,6 @@ use qs_identity::{Install, RevocationReason, Unlock, hex};
 use qs_proto::Suite;
 use qs_proto::identity::fingerprint_display;
 use qs_proto::text::neutralize_bidi;
-use tokio::io::AsyncBufReadExt;
 use tokio::sync::{broadcast, mpsc};
 use zeroize::Zeroizing;
 
@@ -621,9 +620,10 @@ async fn cmd_run(args: &Args) -> Result<(), String> {
     let core = args.start().await?;
     let mut rx = core.subscribe();
     let (tx, mut lines) = mpsc::unbounded_channel::<String>();
-    tokio::spawn(async move {
-        let mut r = tokio::io::BufReader::new(tokio::io::stdin()).lines();
-        while let Ok(Some(l)) = r.next_line().await {
+    // On a thread of its own: tokio's would keep the program from ending until the next line comes.
+    std::thread::spawn(move || {
+        for l in std::io::stdin().lines() {
+            let Ok(l) = l else { break };
             if tx.send(l).is_err() {
                 break;
             }
