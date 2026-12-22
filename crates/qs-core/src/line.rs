@@ -66,6 +66,8 @@ const CALL_PAUSE: Duration = Duration::from_secs(3);
 const WORKED: Duration = Duration::from_secs(10);
 /// Two links that came up within this time of each other were called at the same time.
 const CROSSED: Duration = Duration::from_secs(20);
+/// Links at a time that the other device made and has not said anything on yet.
+const MAX_ANSWERED: usize = 4;
 /// How long sessions on a line that broke off wait for it to come back.
 const LINGER: Duration = Duration::from_secs(15);
 /// A line that was down for this long is worth a word in the log.
@@ -594,6 +596,7 @@ impl Keeper {
             tokio::select! {
                 _ = stop.changed() => break,
                 l = maybe(end.as_ref().map(|e| e.line.accept())) => match (l, end) {
+                    (Some(l), Some(_)) if answered.len() >= MAX_ANSWERED => l.close(close_code::REFUSED),
                     (Some(l), Some(e)) => {
                         answered.spawn(meet(self.inner.clone(), self.peer, e, l));
                     }

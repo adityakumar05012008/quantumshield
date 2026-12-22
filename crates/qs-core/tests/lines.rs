@@ -568,6 +568,34 @@ impl Middle {
     }
 }
 
+/// A paired device that was taken over opens link after link and never says who it is. Only a few
+/// at a time take up room, and the real device still gets through afterwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn links_that_say_nothing_are_held_to_a_few() {
+    let relay = TestRelay::start().await;
+    let d = Dir::new("silent");
+    paired_and_stopped(&d).await;
+    let k_sig = k_sig(&d, "a");
+    let (a, b) = tokio::join!(start(&d, "a", Some(&relay.relays)), start(&d, "b", None));
+    let (ida, idb) = (Side::of(&a).id, Side::of(&b).id);
+    b.shutdown().await;
+    let (from_a, from_b) = (k_dir(&k_sig, &ida, &idb).unwrap(), k_dir(&k_sig, &idb, &ida).unwrap());
+    let line = Line::open(&from_b.line_seed().unwrap(), &from_a.line_seed().unwrap(), &relay.relays).await.unwrap();
+    line.ready().await;
+    let mut links = Vec::new();
+    for _ in 0..7 {
+        links.push(line.dial().await.unwrap());
+    }
+    let refused = |links: &[Link]| links.iter().filter(|l| l.closed_by_peer() == Some(close_code::REFUSED)).count();
+    wait_until("the last ones are turned away", || refused(&links) == 3).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(refused(&links), 3, "the first four have their 10 seconds");
+    line.close().await;
+    let b = start(&d, "b", Some(&relay.relays)).await;
+    both_online(&a, &b).await;
+    tokio::join!(a.shutdown(), b.shutdown());
+}
+
 /// The pair's signaling key, as `who` keeps it now.
 fn k_sig(d: &Dir, who: &str) -> [u8; 32] {
     let install = Install::unlock(&d.0.join(who).join("data"), Unlock::Passphrase(PASS)).unwrap();

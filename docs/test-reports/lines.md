@@ -79,6 +79,7 @@ They use iroh's own relay server inside the test process and never leave the com
 | `devices_on_different_networks_pair_and_send_files_with_nothing_set_up` | Pairing with nothing but the invitation, and files both ways, over a direct path. Once that is there, the relay can go away |
 | `without_a_direct_path_the_public_relay_carries_the_session` | A file through a relay, shown as such; strict mode and the switch each end it, the switch is kept across a restart, and turned on again the devices find each other |
 | `whoever_is_in_the_middle_of_a_line_sees_only_sealed_packets` | Someone who even has the pair's signaling key and sits in the middle sees no file data, names or identities, and changed packets do no harm |
+| `links_that_say_nothing_are_held_to_a_few` | A paired device that was taken over cannot pile up half-finished connections |
 | `a_revoked_device_loses_its_line` | Revoking ends the line and the session |
 | `no_relay_is_contacted_when_that_is_not_wanted_or_not_needed` | No contact with the switch off, in strict mode, or without a paired device or an invitation |
 | `on_the_same_network_the_line_is_not_used` | On one network, sessions stay on it |

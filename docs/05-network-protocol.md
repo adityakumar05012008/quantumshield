@@ -657,7 +657,7 @@ seed(role) = HKDF-Expand-Label(inv_prk, "invite line key", role, 32)        role
 | Where UDP is blocked | The line stays on the relay, over HTTPS. Not tested on such a network. |
 | Name lookups | The relays' names only, with the system's resolver. |
 | Not used | Address lookup services (nothing is published), port mapping (UPnP, NAT-PMP, PCP), metrics, and the plain-HTTP request with which it can look for sign-in pages. |
-| Limits | 8 handshakes at a time on each line's port, 10 s each; once 4 are under way, a caller has to prove its address first (Retry). One stream each way. |
+| Limits | 8 handshakes at a time on each line's port, 10 s each; once 4 are under way, a caller has to prove its address first (Retry). After the handshake, at most 4 links at a time wait for the other device's first message (3 on the line of an invitation); more are closed with `REFUSED`. One stream each way. |
 
 The list of relays is fixed in the source (`Relays::public`), so an environment variable that makes iroh use other servers has no effect. A test compares it with iroh's own.
 
