@@ -282,6 +282,12 @@ pub fn network() -> Vec<Vec<u8>> {
             seen: Some("198.51.100.4:41000".parse().unwrap()),
         },
     };
+    let line = SignalPlaintext {
+        sender: [1; 32],
+        counter: 1_796_852_449_004 * 1024,
+        timestamp_ms: 1_796_852_449_004,
+        body: SignalBody::Line { link_binding: [0x4C; 48], cert_fp: [0xC3; 48] },
+    };
     let k = qs_fuzz::network_key();
     let fp = "c3".repeat(48);
     vec![
@@ -340,6 +346,10 @@ pub fn network() -> Vec<Vec<u8>> {
         tagged(4, node_frame((FromNode::Closed { channel: 4 }).encode().unwrap())),
         tagged(6, node_frame(RelayFrame::Start.encode().unwrap())),
         tagged(6, node_frame((RelayFrame::Data { channel: 4, packet: vec![0xC0; 1200] }).encode().unwrap())),
+        // Lines (QS-DOC-05 §12): the first message on one, and an invitation without an address.
+        tagged(0, line.to_bytes().unwrap()),
+        tagged(1, k.seal(&[0; 32], &line).unwrap()),
+        tagged(2, format!("quic:///{fp}").into_bytes()),
     ]
 }
 

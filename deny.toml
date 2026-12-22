@@ -1,4 +1,18 @@
 # cargo-deny policy (run in CI). Bans crates that would bring RSA or a second TLS/crypto stack.
+
+# The systems the programs are built for. Packages for others (web browsers, for example) are in
+# the lockfile, but in no build.
+[graph]
+targets = [
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+  "aarch64-apple-ios",
+  "aarch64-linux-android",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-unknown-linux-gnu",
+  "x86_64-pc-windows-msvc",
+]
+
 [bans]
 multiple-versions = "warn"
 deny = [
@@ -14,6 +28,13 @@ yanked = "deny"
 [licenses]
 confidence-threshold = 0.9
 allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-3-Clause", "ISC", "Unicode-3.0", "OpenSSL"]
+# Permissive licences outside that list, each for one crate that iroh brings (ADR-0006, R3).
+exceptions = [
+  { crate = "foldhash", allow = ["Zlib"] },
+  { crate = "slotmap", allow = ["Zlib"] },
+  { crate = "spez", allow = ["BSD-2-Clause"] },
+  { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+]
 
 # The workspace's own crates are unpublished (`publish = false`) and the project has not chosen
 # its licence yet, so they carry no `license` field. Skip them; every third-party crate is still
