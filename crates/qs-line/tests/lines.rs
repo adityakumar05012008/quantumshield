@@ -69,8 +69,9 @@ fn start(
 }
 
 impl Wire {
-    /// Carries on over another link.
+    /// Carries on over another link, as `qs-core` does it: the old one is closed first.
     fn switch(&mut self, end: (Link, Greeted)) {
+        self.link.close(close_code::SUPERSEDED);
         self.carrying.abort();
         self.carrying = start(&end.0, end.1, &self.outgoing, &self.got);
         self.link = end.0;
@@ -145,10 +146,9 @@ async fn one_link_takes_over_from_another() {
     assert_eq!(y.next().await, b"over the first");
     let (x2, y2) = call(&b, &a).await;
     // `call` returns the caller's end first.
-    let old = x.link.clone();
     x.switch(y2);
     y.switch(x2);
-    old.close(close_code::SUPERSEDED);
+    // Nothing sent from now on is lost, although the old link's tasks may not have ended yet.
     x.tx.send((0, b"over the second".to_vec())).await.unwrap();
     assert_eq!(y.next().await, b"over the second");
     y.tx.send((0, b"and back".to_vec())).await.unwrap();

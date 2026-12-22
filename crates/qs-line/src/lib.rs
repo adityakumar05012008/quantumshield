@@ -472,7 +472,16 @@ impl Link {
 /// ([`MUST_FIT`]), and is dropped otherwise.
 async fn send_packets(conn: Connection, mut stream: SendStream, outgoing: Packets) {
     let mut outgoing = outgoing.lock().await;
-    while let Some((_, packet)) = outgoing.recv().await {
+    let closed = conn.closed();
+    tokio::pin!(closed);
+    loop {
+        let next = tokio::select! {
+            // A link that was closed takes no more packets: they are for the one that replaces it.
+            biased;
+            _ = &mut closed => return,
+            p = outgoing.recv() => p,
+        };
+        let Some((_, packet)) = next else { return };
         let must = packet.len() <= MUST_FIT;
         let packet = Bytes::from(packet);
         if conn.max_datagram_size().is_some_and(|max| packet.len() <= max) && conn.send_datagram(packet.clone()).is_ok()
