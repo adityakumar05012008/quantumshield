@@ -16,7 +16,11 @@
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
+    <!-- No backup: it would put the keys (sealed) and the copies of files being sent into the user's
+         Google account. The rules are for moving to a new phone, which allowBackup does not stop. -->
     <application
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:theme="@style/Theme.quantumshield_desktop"
