@@ -371,6 +371,9 @@ legend {
   flex-direction: column;
   gap: 14px;
 }
+.stack + .hint {
+  margin-top: 8px;
+}
 .row {
   display: flex;
   gap: 8px;
