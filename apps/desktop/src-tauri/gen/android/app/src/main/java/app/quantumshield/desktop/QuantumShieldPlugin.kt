@@ -1,18 +1,22 @@
 package app.quantumshield.desktop
 
+import android.Manifest
 import android.app.Activity
-import android.content.Context
+import android.app.NotificationManager
 import android.content.Intent
-import android.media.MediaScannerConnection
 import android.net.Uri
-import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.webkit.WebView
 import androidx.activity.result.ActivityResult
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
@@ -22,33 +26,26 @@ import java.io.IOException
 import java.util.UUID
 
 @InvokeArg
-class MulticastArgs {
-  var on: Boolean = false
+class ListenArgs {
+  lateinit var events: Channel
 }
 
-@InvokeArg
-class ScanArgs {
-  var paths: Array<String> = arrayOf()
-}
+private const val NOTIFICATIONS = "notifications"
 
 /**
  * Android services the Rust side calls (src-tauri/src/android.rs); the web view never calls this
- * plugin directly.
+ * plugin directly. These need the app's window; [Background] has the ones that work without it.
  *
  * - pickFiles: the system document picker. Android gives apps content links, not paths, so each
  *   chosen file is copied into the app's private storage (files/outgoing/<random>/) and the copies'
  *   paths are returned. Copies are kept for [KEEP_DAYS] days, so an interrupted transfer can resume,
  *   then removed when the app starts.
- * - multicast: a Wi-Fi multicast lock, held while the service runs, so other devices'
- *   announcements arrive.
- * - scanFiles: adds received files to Android's media index. They are verified in a hidden
- *   folder and then moved into Download/QuantumShield, and Android does not index moved files on
- *   its own: without this, the file picker, Files' Downloads view and gallery apps do not list them.
+ * - listen: where [Background] sends its events.
+ * - reach, askNotifications: what staying reachable in the background depends on, the second after
+ *   asking for the notification permission.
  */
-@TauriPlugin
+@TauriPlugin(permissions = [Permission(strings = [Manifest.permission.POST_NOTIFICATIONS], alias = NOTIFICATIONS)])
 class QuantumShieldPlugin(private val activity: Activity) : Plugin(activity) {
-  private var lock: WifiManager.MulticastLock? = null
-
   private val outgoing: File
     get() = File(activity.filesDir, "outgoing")
 
@@ -58,34 +55,36 @@ class QuantumShieldPlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   @Command
-  fun multicast(invoke: Invoke) {
-    val args = invoke.parseArgs(MulticastArgs::class.java)
-    try {
-      if (args.on) {
-        if (lock == null) {
-          val wifi = activity.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-          lock = wifi.createMulticastLock("QuantumShield discovery").apply {
-            setReferenceCounted(false)
-            acquire()
-          }
-        }
-      } else {
-        lock?.let { if (it.isHeld) it.release() }
-        lock = null
-      }
-      invoke.resolve()
-    } catch (e: Exception) {
-      invoke.reject("The Wi-Fi multicast lock failed: ${e.message}")
-    }
+  fun listen(invoke: Invoke) {
+    Background.listen(invoke.parseArgs(ListenArgs::class.java).events)
+    invoke.resolve()
   }
 
   @Command
-  fun scanFiles(invoke: Invoke) {
-    val args = invoke.parseArgs(ScanArgs::class.java)
-    if (args.paths.isNotEmpty()) {
-      MediaScannerConnection.scanFile(activity.applicationContext, args.paths, null, null)
+  fun reach(invoke: Invoke) {
+    invoke.resolve(JSObject().apply {
+      put("notifications", activity.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
+      put(
+        "unrestricted",
+        activity.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(activity.packageName),
+      )
+    })
+  }
+
+  @Command
+  fun askNotifications(invoke: Invoke) {
+    val on = activity.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+    if (!on && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      requestPermissionForAlias(NOTIFICATIONS, invoke, "asked")
+    } else {
+      reach(invoke)
     }
-    invoke.resolve()
+  }
+
+  @PermissionCallback
+  fun asked(invoke: Invoke) {
+    Background.showStatus()
+    reach(invoke)
   }
 
   @Command

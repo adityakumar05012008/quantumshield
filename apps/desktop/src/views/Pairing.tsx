@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { Format, scan } from "@tauri-apps/plugin-barcode-scanner";
 import { api, errorText, type InviteInfo, type ManualPairingInfo, type MeInfo, type PairingRequest } from "../api";
 import { isMobile } from "../platform";
+import { cameraAllowed, closeCamera, readQr, Scanner } from "../scanner";
 import { Fingerprint, Modal, QrCode, Spinner } from "../ui";
 
 type Mode = "choose" | "invite" | "join" | "open-manual" | "join-manual";
@@ -30,12 +30,15 @@ export function AddDevice({
   const [address, setAddress] = useState("");
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
+  const [scanning, setScanning] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
+  // The camera closes with this dialog, for example when the app locks itself.
+  useEffect(() => closeCamera, []);
 
   async function createInvite() {
     setError("");
@@ -67,8 +70,12 @@ export function AddDevice({
   async function scanInvite() {
     setError("");
     try {
-      const r = await scan({ formats: [Format.QRCode], windowed: false });
-      const found = r.content.trim();
+      if (!(await cameraAllowed())) {
+        setError("QuantumShield needs the camera to scan. Allow it in Settings, or paste the invitation instead.");
+        return;
+      }
+      setScanning(true);
+      const found = await readQr();
       if (!found.startsWith("QS1INV:")) {
         setError("That QR code is not a QuantumShield invitation.");
         return;
@@ -78,12 +85,9 @@ export function AddDevice({
     } catch (e) {
       const msg = errorText(e);
       // Closing the camera is not an error worth showing.
-      if (/cancel/i.test(msg)) return;
-      setError(
-        /permission/i.test(msg)
-          ? "QuantumShield needs the camera to scan. Allow it in Settings, or paste the invitation instead."
-          : msg,
-      );
+      if (!/cancel/i.test(msg)) setError(msg);
+    } finally {
+      setScanning(false);
     }
   }
 
@@ -129,6 +133,7 @@ export function AddDevice({
 
   return (
     <Modal title="Add a device" onClose={onClose} wide>
+      {scanning && <Scanner />}
       {mode === "choose" && (
         <div className="choices">
           <button className="choice" onClick={createInvite}>

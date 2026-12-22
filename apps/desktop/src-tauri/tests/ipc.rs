@@ -89,6 +89,7 @@ fn commands_work_through_the_capability_and_refuse_other_windows() {
     // camelCase arguments reach the handlers; unknown IDs are errors, not panics.
     assert!(call(&main, "decide_pairing", json!({ "pairingId": 12345, "approve": true })).is_err());
     assert!(call(&main, "set_peer_address", json!({ "peer": "abcd", "address": "nonsense" })).is_err());
+    assert!(call(&main, "set_auto_accept", json!({ "peer": "abcd", "on": true })).is_err());
     assert!(call(&main, "accept", json!({ "id": "00", "dest": null })).is_err());
     assert!(call(&main, "join", json!({ "text": "QS1INV:AAAA" })).is_err());
     assert!(call(&main, "send", json!({ "peers": ["abcd"], "paths": [], "note": "" })).is_err());
@@ -100,16 +101,25 @@ fn commands_work_through_the_capability_and_refuse_other_windows() {
     assert_eq!((s["exists"].as_bool(), s["unlocked"].as_bool()), (Some(true), Some(false)));
     let wrong = call(&main, "unlock", json!({ "passphrase": WRONG }));
     assert!(wrong.unwrap_err().as_str().unwrap().contains("Wrong passphrase"));
-    // The auto-lock setting can only be changed while unlocked.
+    // The settings can only be changed while unlocked.
     assert!(call(&main, "set_auto_lock", json!({ "minutes": 5 })).is_err());
+    assert!(call(&main, "set_wait_for_sends", json!({ "on": true })).is_err());
     let again = call(&main, "unlock", json!({ "passphrase": PASS })).unwrap();
     assert_eq!(again["device_id"], me["device_id"]);
 
     // Locking after a time without use: default 30 minutes, one of the offered choices only.
-    assert_eq!(call(&main, "auto_lock", json!({})).unwrap(), 30);
+    let defaults = json!({ "auto_lock_minutes": 30, "wait_for_sends": false, "background": false });
+    assert_eq!(call(&main, "settings", json!({})).unwrap(), defaults);
     assert!(call(&main, "set_auto_lock", json!({ "minutes": 7 })).is_err());
     call(&main, "set_auto_lock", json!({ "minutes": 5 })).unwrap();
-    assert_eq!(call(&main, "auto_lock", json!({})).unwrap(), 5);
+    assert_eq!(call(&main, "settings", json!({})).unwrap()["auto_lock_minutes"], 5);
+    // Staying reachable after leaving the app is for Android only: elsewhere nothing is saved.
+    for cmd in ["reach", "set_background"] {
+        let refused = call(&main, cmd, json!({ "on": true })).unwrap_err();
+        assert!(refused.as_str().unwrap().contains("Android"), "{cmd}: {refused}");
+    }
+    assert_eq!(call(&main, "settings", json!({})).unwrap()["background"], false);
+    assert_eq!(call(&main, "missed", json!({})).unwrap(), json!({ "pairings": [], "show_transfers": false }));
     call(&main, "note_activity", json!({})).unwrap();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
     let h = app.handle().clone();
@@ -131,14 +141,118 @@ fn commands_work_through_the_capability_and_refuse_other_windows() {
 
     // The capability names the "main" window only: another window gets nothing.
     let other = WebviewWindowBuilder::new(&app, "other", Default::default()).build().unwrap();
-    for cmd in
-        ["status", "me", "invite", "unlock", "clear_history", "rename_peer", "pair_with_address", "set_auto_lock"]
-    {
+    for cmd in [
+        "status",
+        "me",
+        "invite",
+        "unlock",
+        "clear_history",
+        "rename_peer",
+        "pair_with_address",
+        "set_auto_lock",
+        "set_auto_accept",
+        "set_background",
+        "missed",
+        "leave",
+    ] {
         let r = call(&other, cmd, json!({ "passphrase": PASS }));
         assert!(r.is_err(), "{cmd} must be refused for a window without the capability");
     }
     // A command that does not exist is refused.
     assert!(call(&main, "frobnicate", json!({})).is_err());
+
+    call(&main, "lock", json!({})).unwrap();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A second device, without a window.
+async fn other_device(base: &std::path::Path) -> qs_core::Core {
+    let mut c = qs_core::Config::new(base.join("other"), base.join("other-dl"));
+    c.low_memory_kdf = true;
+    c.port = Some(0);
+    c.presence = None;
+    qs_core::Core::create(c, "Other", zeroize::Zeroizing::new(PASS.to_owned()), false).await.unwrap()
+}
+
+/// Calls `f` until it returns something, for up to 20 seconds.
+fn wait_for<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+    for _ in 0..400 {
+        if let Some(v) = f() {
+            return v;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[test]
+fn a_file_that_waits_for_its_device_holds_off_the_lock_only_if_chosen() {
+    use tauri::async_runtime::block_on;
+    let base = std::env::temp_dir().join(format!("qs-desktop-wait-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let dirs = Dirs { data_dir: base.join("data"), download_dir: base.join("dl"), low_memory_kdf: true };
+    let app = app_builder(mock_builder(), Some(dirs)).build(context()).unwrap();
+    let main = WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+    call(&main, "create", json!({ "name": "Test Mac", "passphrase": PASS, "high": false })).unwrap();
+
+    // Pair with a second device, which then goes away.
+    let other = block_on(other_device(&base));
+    let mut events = other.subscribe();
+    let invitation = call(&main, "invite", json!({})).unwrap()["text"].as_str().unwrap().to_owned();
+    block_on(async { other.join(&invitation) }).unwrap();
+    let theirs = wait_for("the other device's pairing request", || match events.try_recv() {
+        Ok(qs_core::CoreEvent::PairingConfirm { pairing_id, .. }) => Some(pairing_id),
+        _ => None,
+    });
+    other.decide_pairing(theirs, true).unwrap();
+    // A window that opens later still learns of the request, until it is answered.
+    let mine = wait_for("this device's pairing request", || {
+        call(&main, "missed", json!({})).unwrap()["pairings"].get(0).cloned()
+    });
+    assert_eq!((mine["type"].as_str(), mine["peer_name"].as_str()), (Some("pairing_confirm"), Some("Other")));
+    call(&main, "decide_pairing", json!({ "pairingId": mine["pairing_id"], "approve": true })).unwrap();
+    assert_eq!(call(&main, "missed", json!({})).unwrap()["pairings"], json!([]));
+    let peer = wait_for("the pairing", || {
+        call(&main, "peers", json!({})).unwrap().get(0).map(|p| p["device_id"].as_str().unwrap().to_owned())
+    });
+    assert_eq!(call(&main, "peers", json!({})).unwrap()[0]["auto_accept"], false);
+    call(&main, "set_auto_accept", json!({ "peer": peer, "on": true })).unwrap();
+    assert_eq!(call(&main, "peers", json!({})).unwrap()[0]["auto_accept"], true);
+    block_on(other.shutdown());
+    drop(other);
+    wait_for("the other device to be gone", || {
+        (call(&main, "peers", json!({})).unwrap()[0]["connected"] == false).then_some(())
+    });
+
+    let file = base.join("note.txt");
+    std::fs::write(&file, b"for later").unwrap();
+    let args = json!({ "peers": [peer], "paths": [file], "note": "" });
+    let id = call(&main, "send", args).unwrap()[0].as_str().unwrap().to_owned();
+    let state = || call(&main, "transfers", json!({})).unwrap()[0]["state"]["kind"].clone();
+    assert_eq!(state(), "waiting_for_peer");
+    let h = app.handle().clone();
+    let day = 24 * 3600 * 1000;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+
+    call(&main, "set_wait_for_sends", json!({ "on": true })).unwrap();
+    assert!(!block_on(lock_if_idle(&h, now + 6 * day)), "it waits for the file");
+    // Cancelled: nothing holds the lock off any more.
+    call(&main, "cancel", json!({ "id": id })).unwrap();
+    assert!(block_on(lock_if_idle(&h, now + 6 * day)));
+
+    call(&main, "unlock", json!({ "passphrase": PASS })).unwrap();
+    assert_eq!(call(&main, "settings", json!({})).unwrap()["wait_for_sends"], true, "kept");
+    let args = json!({ "peers": [peer], "paths": [file], "note": "" });
+    call(&main, "send", args).unwrap();
+    assert!(!block_on(lock_if_idle(&h, now + 6 * day)));
+    assert!(block_on(lock_if_idle(&h, now + 8 * day)), "expired files hold nothing off");
+    // Switched off (the default): a waiting file does not matter, and it is still there afterwards.
+    call(&main, "unlock", json!({ "passphrase": PASS })).unwrap();
+    call(&main, "set_wait_for_sends", json!({ "on": false })).unwrap();
+    assert_eq!(state(), "waiting_for_peer");
+    assert!(block_on(lock_if_idle(&h, now + day)));
+    call(&main, "unlock", json!({ "passphrase": PASS })).unwrap();
+    assert_eq!(state(), "waiting_for_peer");
 
     call(&main, "lock", json!({})).unwrap();
     let _ = std::fs::remove_dir_all(&base);

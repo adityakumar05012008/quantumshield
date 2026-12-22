@@ -1,15 +1,22 @@
-//! Running in the background (macOS): the menu-bar icon, and a window that hides instead of
-//! quitting while the service runs. On every platform: drawing attention to decisions that cannot
-//! wait (pairing requests and incoming transfer offers both expire).
+//! Running in the background. macOS: the menu-bar icon, and a window that hides instead of
+//! quitting while the service runs. Android, if the user chose it: a service with a permanent
+//! notification (`android.rs`), so the app goes on when they leave it or swipe it away. On every
+//! platform: drawing attention to decisions that cannot wait (pairing requests and incoming
+//! transfer offers both expire).
 //!
 //! Windows and Linux keep the old behaviour (closing the window quits) until they get a tested
 //! tray: GNOME hides tray icons by default, the Linux tray library is loaded at run time and
 //! aborts the app if missing, and a second launch there would start a second copy.
 
 use qs_core::{CoreEvent, TransferState};
-use tauri::{AppHandle, Runtime};
 #[cfg(desktop)]
-use tauri::{Manager, UserAttentionType};
+use tauri::UserAttentionType;
+use tauri::{AppHandle, Runtime};
+#[cfg(any(desktop, target_os = "android"))]
+use tauri::{Emitter, Manager};
+
+#[cfg(any(target_os = "macos", target_os = "android"))]
+use crate::{AppState, EVENT};
 
 #[cfg(target_os = "macos")]
 pub(crate) use tray::{install, keeps_running, refresh};
@@ -66,23 +73,55 @@ pub(crate) fn install<R: Runtime>(_app: &AppHandle<R>) -> tauri::Result<()> {
 }
 
 /// Without a tray, closing the window quits.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
 pub(crate) fn keeps_running<R: Runtime>(_app: &AppHandle<R>) -> bool {
     false
 }
 
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn refresh<R: Runtime>(_app: &AppHandle<R>, _core: Option<&qs_core::Core>, _pairings_waiting: usize) {}
+/// Whether the app goes on without its window: while the service runs (or is starting), if the
+/// user chose to stay reachable.
+#[cfg(target_os = "android")]
+pub(crate) fn keeps_running<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<AppState>()
+        .is_some_and(|s| s.settings.get().background && s.core.try_lock().map_or(true, |c| c.is_some()))
+}
+
+/// Brings what shows outside the window in line with the service: called when it starts, stops, or
+/// something in it changes. `pairings_waiting`: pairing requests the user has not answered.
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
+pub(crate) async fn refresh<R: Runtime>(_app: &AppHandle<R>, _pairings_waiting: usize) {}
+
+/// As above. Holds the service's place meanwhile, so that Android hears of an unlock and a lock in
+/// the order they happened.
+#[cfg(target_os = "android")]
+pub(crate) async fn refresh<R: Runtime>(app: &AppHandle<R>, _pairings_waiting: usize) {
+    let state = app.state::<AppState>();
+    let core = state.core.lock().await;
+    crate::android::refresh(app, core.as_ref());
+}
+
+/// Stops the service from outside the window (the menu bar, the phone's notification) and tells the
+/// window to show the unlock screen.
+#[cfg(any(target_os = "macos", target_os = "android"))]
+pub(crate) async fn lock_service<R: Runtime>(app: &AppHandle<R>) {
+    let Some(state) = app.try_state::<AppState>() else { return };
+    let core = state.core.lock().await.take();
+    if let Some(c) = core {
+        c.shutdown().await;
+    }
+    let _ = app.emit(EVENT, serde_json::json!({ "type": "locked" }));
+    refresh(app, 0).await;
+}
 
 #[cfg(target_os = "macos")]
 mod tray {
     use qs_core::{Core, TransferState};
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
     use tauri::tray::TrayIconBuilder;
-    use tauri::{AppHandle, Emitter, Manager, Runtime};
+    use tauri::{AppHandle, Manager, Runtime};
 
-    use super::{show_main, status_line};
-    use crate::{AppState, EVENT};
+    use super::{lock_service, show_main, status_line};
+    use crate::AppState;
 
     const TRAY_ID: &str = "main";
 
@@ -138,20 +177,10 @@ mod tray {
             && app.try_state::<AppState>().is_some_and(|s| s.core.try_lock().map_or(true, |c| c.is_some()))
     }
 
-    /// Stops the service from the menu bar and tells the window to show the unlock screen.
-    async fn lock_service<R: Runtime>(app: &AppHandle<R>) {
-        let Some(state) = app.try_state::<AppState>() else { return };
-        let core = state.core.lock().await.take();
-        if let Some(c) = core {
-            c.shutdown().await;
-        }
-        let _ = app.emit(EVENT, serde_json::json!({ "type": "locked" }));
-        refresh(app, None, 0);
-    }
-
     /// Updates the menu's status line, its Lock item, and the number next to the icon.
-    pub(crate) fn refresh<R: Runtime>(app: &AppHandle<R>, core: Option<&Core>, pairings_waiting: usize) {
-        let (unlocked, connected, waiting) = match core {
+    pub(crate) async fn refresh<R: Runtime>(app: &AppHandle<R>, pairings_waiting: usize) {
+        let core = app.state::<AppState>().core.lock().await.clone();
+        let (unlocked, connected, waiting) = match &core {
             None => (false, 0, 0),
             Some(c) => (true, c.peers().iter().filter(|p| p.connected).count(), offers_waiting(c) + pairings_waiting),
         };
@@ -166,7 +195,7 @@ mod tray {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use qs_core::TransferInfo;
 
@@ -178,8 +207,8 @@ mod tests {
         assert_eq!(status_line(true, 2, 1), "2 devices connected · 1 waiting for you");
     }
 
-    fn transfer(direction: &'static str, state: TransferState) -> CoreEvent {
-        CoreEvent::Transfer(TransferInfo {
+    pub(crate) fn transfer(direction: &'static str, state: TransferState) -> TransferInfo {
+        TransferInfo {
             id: "ab12".into(),
             peer: "cd34".into(),
             peer_name: "Laptop".into(),
@@ -197,17 +226,18 @@ mod tests {
             expires_at: 0,
             created_ms: 0,
             updated_ms: 0,
-        })
+        }
     }
 
     #[test]
     fn only_offers_and_pairing_requests_need_a_decision() {
+        let event = |direction, state| CoreEvent::Transfer(transfer(direction, state));
         assert_eq!(
-            needs_decision(&transfer("receive", TransferState::AwaitingDecision)).as_deref(),
+            needs_decision(&event("receive", TransferState::AwaitingDecision)).as_deref(),
             Some("transfer ab12")
         );
-        assert_eq!(needs_decision(&transfer("send", TransferState::AwaitingDecision)), None);
-        assert_eq!(needs_decision(&transfer("receive", TransferState::Running)), None);
+        assert_eq!(needs_decision(&event("send", TransferState::AwaitingDecision)), None);
+        assert_eq!(needs_decision(&event("receive", TransferState::Running)), None);
         assert_eq!(needs_decision(&CoreEvent::PeersChanged), None);
         assert_eq!(needs_decision(&CoreEvent::InvitationClosed), None);
     }

@@ -15,7 +15,7 @@ use qs_net::quic::{Node, Purpose, accept_streams, close_code};
 use qs_net::signal::{Counter, ReplayWindow};
 use qs_proto::identity::{DeviceId, fingerprint_display};
 use qs_proto::{IdentityFields, InvitationPayload, InvitationSlot, LocalIdentity, Platform, Suite};
-use qs_transfer::engine::{RestoreReport, TransferSummary};
+use qs_transfer::engine::{OfferSummary, RestoreReport, TransferSummary};
 use qs_transfer::{Direction, Engine, EngineConfig, Notice, Prepared};
 use tokio::sync::{Notify, broadcast, oneshot, watch};
 use zeroize::Zeroizing;
@@ -450,22 +450,25 @@ impl Inner {
         }
         self.pending_dirty.store(true, Ordering::Relaxed);
         let name = self.peer_name(peer);
+        let mut held = 0;
         for n in notices {
             match n {
                 Notice::OfferReceived(s) => {
                     let now = qs_net::now_ms();
+                    // Decided first, so that nobody is asked about a transfer that needs no answer.
+                    let unasked = self.save_unasked(peer, &name, &s);
                     let info = TransferInfo {
                         id: hex(&s.transfer_id),
                         peer: hex(peer),
                         peer_name: name.clone(),
                         direction: "receive",
-                        state: TransferState::AwaitingDecision,
+                        state: if unasked.is_some() { TransferState::Running } else { TransferState::AwaitingDecision },
                         names: s.names.clone(),
                         files: s.files,
                         total_bytes: s.total_bytes,
                         done_bytes: 0,
                         note: s.note.clone(),
-                        dest: None,
+                        dest: unasked.clone(),
                         runnable: s.runnable.clone(),
                         runnable_count: s.runnable_count,
                         received: Vec::new(),
@@ -476,14 +479,23 @@ impl Inner {
                     self.log(
                         "info",
                         format!(
-                            "\"{name}\" offers {} file(s), {}",
+                            "\"{name}\" {} {} file(s), {}{}",
+                            if unasked.is_some() { "sends" } else { "offers" },
                             s.files,
-                            crate::service::human_bytes(s.total_bytes)
+                            crate::service::human_bytes(s.total_bytes),
+                            if unasked.is_some() { ": saving without asking" } else { "" }
                         ),
                     );
                     lock(&self.transfers).insert(s.transfer_id, (info.clone(), now));
                     self.emit(CoreEvent::Transfer(info));
+                    if unasked.is_some()
+                        && let Some(m) = lock(&self.peers).get(peer).and_then(|p| p.session.as_ref())
+                    {
+                        // The answer is queued in the engine: have the session send it.
+                        m.wake.notify_one();
+                    }
                 }
+                Notice::OfferHeld { .. } => held += 1,
                 Notice::OfferRejected { transfer_id, detail } => {
                     self.log(
                         "security",
@@ -535,6 +547,52 @@ impl Inner {
                 }
             }
         }
+        if held > 0 {
+            self.log(
+                "info",
+                format!("\"{name}\" offers more transfers than this device takes at a time: {held} follow later."),
+            );
+        }
+    }
+
+    /// Accepts an offer without asking, if the user chose that for the device that sent it
+    /// ([`Core::set_auto_accept`]), and returns the folder it is saved in. `None`: the user is
+    /// asked, as for any other device.
+    fn save_unasked(&self, peer: &DeviceId, name: &str, s: &OfferSummary) -> Option<String> {
+        if !lock(&self.install).trust().auto_accepts(peer) {
+            return None;
+        }
+        match self.try_save_unasked(peer, s) {
+            Ok(dest) => Some(dest),
+            Err(why) => {
+                self.log("info", format!("Asking before saving what \"{name}\" sends: {why}."));
+                None
+            }
+        }
+    }
+
+    fn try_save_unasked(&self, peer: &DeviceId, s: &OfferSummary) -> Result<String, String> {
+        if s.runnable_count > 0 {
+            return Err("it includes something that can run code when opened".into());
+        }
+        let dest = &self.cfg.download_dir;
+        std::fs::create_dir_all(dest).map_err(|e| format!("the folder for received files cannot be used ({e})"))?;
+        // The transfers still arriving need their room as well.
+        let needed = lock(&self.transfers)
+            .values()
+            .filter(|(t, _)| t.direction == "receive")
+            .filter(|(t, _)| matches!(t.state, TransferState::Running | TransferState::WaitingForPeer))
+            .map(|(t, _)| t.total_bytes.saturating_sub(t.done_bytes))
+            .fold(s.total_bytes, u64::saturating_add);
+        let keep = self.cfg.keep_free_unasked_bytes;
+        let free = fs4::available_space(dest).map_err(|e| format!("the free space cannot be read ({e})"))?;
+        if free < needed.saturating_add(keep) {
+            return Err(format!("it would leave less than {} free", size_text(keep)));
+        }
+        let shared = lock(&self.peers).get(peer).map(|p| p.shared.clone());
+        let shared = shared.ok_or_else(|| "the device is no longer paired".to_owned())?;
+        lock(&shared.engine).accept(&s.transfer_id, dest).map_err(|e| e.to_string())?;
+        Ok(dest.display().to_string())
     }
 
     pub(crate) fn update_transfer(&self, id: &[u8; 32], force: bool, f: impl FnOnce(&mut TransferInfo)) {
@@ -1132,6 +1190,7 @@ impl Core {
                     fingerprint: r.fingerprint_display(),
                     suite: suite_name(r.pinned_suite()).to_owned(),
                     paired_at: r.paired_at(),
+                    auto_accept: install.trust().auto_accepts(r.device_id()),
                     online: slot.online(now),
                     connected: slot.session.is_some(),
                     address: address.map(|a| a.to_string()),
@@ -1556,6 +1615,40 @@ impl Core {
             }
         }
         self.inner.save_history();
+        self.inner.emit(CoreEvent::PeersChanged);
+        Ok(())
+    }
+
+    /// Saves what a paired device sends without asking, into the download folder, or asks again
+    /// (QS-DOC-06 §4.1; the choice is stored in the encrypted trust store). It applies to
+    /// transfers offered from now on. The user is still asked about anything that can run code
+    /// when opened, and when less than [`Config::keep_free_unasked_bytes`] would be left free.
+    ///
+    /// # Errors
+    /// Unknown device, or the trust store cannot be saved (the choice is then unchanged).
+    pub fn set_auto_accept(&self, peer: &str, on: bool) -> Result<(), CoreError> {
+        let id = self.resolve(peer)?;
+        {
+            let mut install = lock(&self.inner.install);
+            let before = install.trust().auto_accepts(&id);
+            if before == on {
+                return Ok(());
+            }
+            install.trust_mut().set_auto_accept(&id, on).map_err(|e| identity_error(&e))?;
+            if let Err(e) = install.save_trust() {
+                let _ = install.trust_mut().set_auto_accept(&id, before);
+                return Err(CoreError::new(e.to_string()));
+            }
+        }
+        let name = self.inner.peer_name(&id);
+        self.inner.log(
+            "security",
+            if on {
+                format!("Files from \"{name}\" are now saved without asking (apps and scripts are still asked about).")
+            } else {
+                format!("Files from \"{name}\" are asked about again before they are saved.")
+            },
+        );
         self.inner.emit(CoreEvent::PeersChanged);
         Ok(())
     }

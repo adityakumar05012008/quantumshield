@@ -3,13 +3,14 @@
 // index.html.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
-import type { LogEntry, PeerInfo, TransferInfo } from "../api";
+import type { LogEntry, PeerInfo, Settings, TransferInfo } from "../api";
 
 const now = Date.now();
 const fp = "26958 36017 98958 58904 95092 85074 89111 15361";
 let unlocked = false;
 const exists = !location.search.includes("fresh");
-// `?android` and `?ios` show the phone versions of the interface.
+// `?android` and `?ios` show the phone versions of the interface; `?android&silent` with
+// notifications off.
 const platform = location.search.includes("android") ? "android" : location.search.includes("ios") ? "ios" : "macos";
 // A stand-in pattern with the three corner squares of a real code; it decodes to nothing.
 const qrSize = 33;
@@ -47,6 +48,7 @@ const peers: PeerInfo[] = [
     fingerprint: "90544 06742 17707 26170 35725 13633 58010 62135",
     suite: "Standard (X25519 + ML-KEM-768, ML-DSA)",
     paired_at: now / 1000 - 86400 * 3,
+    auto_accept: true,
     online: true,
     connected: true,
     address: "[fe80::8a1:4cff:fe3b:92d7%4]:47801",
@@ -63,6 +65,7 @@ const peers: PeerInfo[] = [
     fingerprint: "11873 50921 66402 98123 40567 23098 77654 30912",
     suite: "Standard (X25519 + ML-KEM-768, ML-DSA)",
     paired_at: now / 1000 - 86400 * 40,
+    auto_accept: false,
     online: false,
     connected: false,
     address: null,
@@ -160,9 +163,10 @@ const log: LogEntry[] = [
   { time_ms: now - 200_000, level: "warning", alert: false, message: 'Could not reach "Office PC" at 192.168.1.40:47801: no answer' },
 ];
 
-let autoLock = 30;
+const settings: Settings = { auto_lock_minutes: 30, wait_for_sends: false, background: false };
 let node: { address: string | null; enabled: boolean } = { address: null, enabled: false };
 let relayAllowed = true;
+let closeScanner = () => {};
 const nodeInfo = () => {
   const up = !!node.address && node.enabled;
   return {
@@ -202,14 +206,27 @@ mockIPC(
       case "lock":
         unlocked = false;
         return null;
-      case "auto_lock":
-        return autoLock;
+      case "settings":
+        return { ...settings };
       case "set_auto_lock":
         if (!unlocked) throw "QuantumShield is locked.";
-        autoLock = Number(a.minutes);
+        settings.auto_lock_minutes = Number(a.minutes);
         return null;
+      case "set_wait_for_sends":
+        if (!unlocked) throw "QuantumShield is locked.";
+        settings.wait_for_sends = !!a.on;
+        return null;
+      case "reach":
+        return { notifications: !location.search.includes("silent"), unrestricted: false };
+      case "set_background":
+        if (!unlocked) throw "QuantumShield is locked.";
+        settings.background = !!a.on;
+        return null;
+      case "leave":
       case "note_activity":
         return null;
+      case "missed":
+        return { pairings: [], show_transfers: false };
       case "me":
         return me;
       // Copies, as real IPC returns fresh data each time.
@@ -262,6 +279,12 @@ mockIPC(
         setTimeout(() => void emit("qs://event", { type: "peers_changed" }), 0);
         return null;
       }
+      case "set_auto_accept": {
+        const p = peers.find((x) => x.device_id === a.peer);
+        if (p) p.auto_accept = !!a.on;
+        setTimeout(() => void emit("qs://event", { type: "peers_changed" }), 0);
+        return null;
+      }
       case "node_info":
         return nodeInfo();
       case "set_node": {
@@ -281,6 +304,14 @@ mockIPC(
         relayAllowed = !!a.allowed;
         setTimeout(() => void emit("qs://event", { type: "node_changed", ...nodeInfo() }), 0);
         return nodeInfo();
+      case "plugin:barcode-scanner|check_permissions":
+      case "plugin:barcode-scanner|request_permissions":
+        return { camera: "granted" };
+      case "plugin:barcode-scanner|scan":
+        return new Promise((_, reject) => (closeScanner = () => reject({ message: "cancelled" })));
+      case "plugin:barcode-scanner|cancel":
+        closeScanner();
+        return null;
       case "plugin:dialog|open":
         return ["/Users/me/Documents/report.pdf"];
       default:

@@ -348,6 +348,121 @@ fn several_transfers_share_the_session_round_robin() {
     assert!(pos(&id2) < pos(&id1));
 }
 
+/// Runs until quiet, accepting every open offer as it arrives. Returns those offers in order.
+fn accept_all(w: &mut World) -> Vec<[u8; 32]> {
+    let dst = w.dst();
+    let mut accepted = Vec::new();
+    loop {
+        w.quiet();
+        let offers = w.b.notices.iter().filter_map(|n| match n {
+            Notice::OfferReceived(s) => Some(s.transfer_id),
+            _ => None,
+        });
+        let new: Vec<[u8; 32]> = offers.filter(|id| !accepted.contains(id) && !w.completed(id)).collect();
+        if new.is_empty() {
+            return accepted;
+        }
+        for id in new {
+            w.b.engine.accept(&id, &dst).unwrap();
+            accepted.push(id);
+        }
+    }
+}
+
+/// Queues `n` transfers of one small file each while the devices are apart.
+fn queue_while_apart(w: &mut World, n: usize) -> Vec<[u8; 32]> {
+    w.a.engine.session_ended();
+    w.b.engine.session_ended();
+    (0..n)
+        .map(|i| {
+            let p = w.src(&format!("f{i}.txt"), format!("file {i}").as_bytes());
+            w.a.engine.send(&w.a.id, &[p], "").unwrap().0
+        })
+        .collect()
+}
+
+#[test]
+fn more_transfers_than_a_receiver_takes_at_once_all_arrive_oldest_first() {
+    let mut w = World::new("queue");
+    let ids = queue_while_apart(&mut w, 40);
+    w.reconnect();
+    w.quiet();
+    assert_eq!(w.b.engine.active_receives(), 16, "as many as a receiver keeps");
+    assert_eq!(accept_all(&mut w), ids, "offered in the order they were sent");
+    assert_eq!((w.failed(From::A), w.failed(From::B)), (None, None));
+    for (i, id) in ids.iter().enumerate() {
+        assert!(w.completed(id), "transfer {i}");
+        assert_eq!(fs::read(w.dst().join(format!("f{i}.txt"))).unwrap(), format!("file {i}").as_bytes());
+    }
+}
+
+#[test]
+fn a_transfer_that_ends_lets_the_next_one_be_offered() {
+    let mut w = World::new("queue-end");
+    let ids = queue_while_apart(&mut w, 19);
+    w.reconnect();
+    w.quiet();
+    let offered = |w: &World, id: &[u8; 32]| {
+        w.b.notices.iter().any(|n| matches!(n, Notice::OfferReceived(s) if s.transfer_id == *id))
+    };
+    assert!(offered(&w, &ids[15]) && !offered(&w, &ids[16]));
+    // Declined by the receiver, cancelled by the sender, or completed: the next one goes out.
+    w.b.engine.decline(&ids[3]);
+    w.quiet();
+    assert!(offered(&w, &ids[16]) && !offered(&w, &ids[17]));
+    w.a.engine.cancel(&ids[0]);
+    w.quiet();
+    assert!(offered(&w, &ids[17]) && !offered(&w, &ids[18]));
+    let dst = w.dst();
+    w.b.engine.accept(&ids[7], &dst).unwrap();
+    w.quiet();
+    assert!(w.completed(&ids[7]) && offered(&w, &ids[18]));
+    // One cancelled before its turn never goes out.
+    let late = queue_one(&mut w, "late.txt");
+    w.quiet();
+    assert!(!offered(&w, &late));
+    w.a.engine.cancel(&late);
+    w.b.engine.decline(&ids[1]);
+    w.quiet();
+    assert!(!offered(&w, &late));
+}
+
+fn queue_one(w: &mut World, name: &str) -> [u8; 32] {
+    let p = w.src(name, name.as_bytes());
+    w.a.engine.send(&w.a.id, &[p], "").unwrap().0
+}
+
+#[test]
+fn waiting_transfers_keep_their_order_across_a_restart() {
+    let mut w = World::new("queue-restart");
+    let ids = queue_while_apart(&mut w, 40);
+    w.restart();
+    assert_eq!(accept_all(&mut w), ids);
+    assert!(ids.iter().all(|id| w.completed(id)));
+}
+
+#[test]
+fn offers_beyond_the_limit_are_left_for_the_next_session_not_declined() {
+    // Earlier versions offer everything at once.
+    let mut w = World::new("queue-old-sender");
+    let mut c = EngineConfig::new(*w.a.id.doc().device_id());
+    (c.chunk_size, c.max_outgoing) = (CS, usize::MAX);
+    w.a.engine = Engine::new(c, w.b.id.doc().clone());
+    let mut waiting = queue_while_apart(&mut w, 40);
+    let all = waiting.clone();
+    for session in 0..3 {
+        w.reconnect();
+        w.quiet();
+        assert_eq!(w.b.engine.active_receives(), waiting.len().min(16), "session {session}");
+        accept_all(&mut w);
+        assert_eq!((w.failed(From::A), w.failed(From::B)), (None, None), "nothing is refused");
+        waiting.retain(|id| !w.completed(id));
+    }
+    assert!(waiting.is_empty(), "{} left", waiting.len());
+    assert!(w.b.notices.iter().any(|n| matches!(n, Notice::OfferHeld { .. })));
+    assert_eq!(fs::read_dir(w.dst()).unwrap().count(), all.len());
+}
+
 #[test]
 fn declining_tells_the_sender() {
     let mut w = World::new("decline");

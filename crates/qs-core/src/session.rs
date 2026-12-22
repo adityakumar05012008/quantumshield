@@ -756,6 +756,11 @@ async fn run(
         let (dispatched, pumped) = tokio::task::block_in_place(|| {
             let d = dispatch(&shared2, id, &mut session, evs);
             let p = if d.is_ok() { pump(&shared2, id, &mut session, &out) } else { None };
+            // Here too: accepting an offer and saving the history touch the disk.
+            let p = p.map(|(notices, sent)| {
+                inner.handle_notices(&peer, notices);
+                sent
+            });
             (d, p)
         });
         match dispatched {
@@ -772,12 +777,8 @@ async fn run(
             }
         }
         match pumped {
-            Some((notices, sent)) => {
-                if sent {
-                    last_app = Instant::now();
-                }
-                inner.handle_notices(&peer, notices);
-            }
+            Some(true) => last_app = Instant::now(),
+            Some(false) => {}
             None if !session.is_closed() => {
                 // Replaced by a newer session: close this one in an orderly way.
                 let _ = session.close(0);

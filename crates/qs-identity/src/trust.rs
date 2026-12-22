@@ -17,11 +17,14 @@
 //! struct {
 //!     TrustRecord records<0..2^24-1>;
 //!     Tombstone tombstones<0..2^24-1>;
-//!     Label labels<1..2^24-1>;          // present only when at least one label is set
+//!     Label labels<0..2^24-1>;          // present only when it or the next list has an entry
+//!     DeviceId auto_accept<32..2^24-1>; // present only when it has an entry
 //! } TrustDb;
 //! ```
 //!
-//! Stores without labels encode exactly as before labels existed.
+//! `auto_accept` names the paired devices whose transfers are saved without asking
+//! (QS-DOC-06 §4.1). A store without labels encodes exactly as before labels existed, and one
+//! without `auto_accept` exactly as before that list existed.
 
 use crate::IdentityError;
 use qs_crypto::hash::{Digest, sha384};
@@ -244,6 +247,7 @@ pub struct TrustStore {
     records: Vec<TrustRecord>,
     tombstones: Vec<Tombstone>,
     labels: Vec<(DeviceId, String)>,
+    auto_accept: Vec<DeviceId>,
 }
 
 impl TrustStore {
@@ -314,6 +318,28 @@ impl TrustStore {
         Ok(())
     }
 
+    /// Whether the user chose to save what a paired device sends without being asked.
+    #[must_use]
+    pub fn auto_accepts(&self, device_id: &DeviceId) -> bool {
+        self.auto_accept.contains(device_id)
+    }
+
+    /// Saves what a paired device sends without asking (`on`), or asks again. Off for a newly
+    /// paired device.
+    ///
+    /// # Errors
+    /// [`IdentityError::UnknownPeer`] if it is not paired.
+    pub fn set_auto_accept(&mut self, device_id: &DeviceId, on: bool) -> Result<(), IdentityError> {
+        if self.get(device_id).is_none() {
+            return Err(IdentityError::UnknownPeer);
+        }
+        self.auto_accept.retain(|id| id != device_id);
+        if on {
+            self.auto_accept.push(*device_id);
+        }
+        Ok(())
+    }
+
     /// Whether the device or its key is tombstoned.
     #[must_use]
     pub fn is_revoked(&self, device_id: &DeviceId, sig_pk: &[u8]) -> bool {
@@ -359,6 +385,7 @@ impl TrustStore {
         let idx = self.records.iter().position(|r| r.device_id() == device_id).ok_or(IdentityError::UnknownPeer)?;
         let record = self.records.remove(idx);
         self.labels.retain(|(id, _)| id != device_id);
+        self.auto_accept.retain(|id| id != device_id);
         let t = Tombstone { device_id: *device_id, pk_hash: sha384(record.peer.sig_pk()), revoked_at: now, reason };
         drop(record);
         self.tombstones.push(t.clone());
@@ -383,10 +410,18 @@ impl TrustStore {
             }
             Ok(())
         })?;
-        if !self.labels.is_empty() {
+        if !self.labels.is_empty() || !self.auto_accept.is_empty() {
             w.nested(Prefix::U24, |list| {
                 for (id, l) in &self.labels {
                     list.fixed(id).vec(Prefix::U8, l.as_bytes())?;
+                }
+                Ok(())
+            })?;
+        }
+        if !self.auto_accept.is_empty() {
+            w.nested(Prefix::U24, |list| {
+                for id in &self.auto_accept {
+                    list.fixed(id);
                 }
                 Ok(())
             })?;
@@ -419,7 +454,11 @@ impl TrustStore {
             });
         }
         if !r.is_empty() {
-            let mut list = r.nested(Prefix::U24, 1, 0xFF_FFFF)?;
+            let mut list = r.nested(Prefix::U24, 0, 0xFF_FFFF)?;
+            // Written empty only in front of the next list.
+            if list.is_empty() && r.is_empty() {
+                return Err(IdentityError::Corrupt);
+            }
             while !list.is_empty() {
                 let id: DeviceId = list.fixed()?;
                 let l = std::str::from_utf8(list.vec(Prefix::U8, 1, MAX_LABEL)?).map_err(|_| IdentityError::Corrupt)?;
@@ -427,6 +466,16 @@ impl TrustStore {
                     return Err(IdentityError::Corrupt);
                 }
                 store.labels.push((id, l.to_owned()));
+            }
+        }
+        if !r.is_empty() {
+            let mut list = r.nested(Prefix::U24, 32, 0xFF_FFFF)?;
+            while !list.is_empty() {
+                let id: DeviceId = list.fixed()?;
+                if store.get(&id).is_none() || store.auto_accepts(&id) {
+                    return Err(IdentityError::Corrupt);
+                }
+                store.auto_accept.push(id);
             }
         }
         r.finish()?;
@@ -622,6 +671,67 @@ pub(crate) mod tests {
         assert!(TrustStore::decode(&with(&[])).is_err(), "empty list");
         assert!(TrustStore::decode(&with(&[(&a, " padded")])).is_err(), "not trimmed");
         assert!(TrustStore::decode(&with(&[(&a, "bell\u{7}")])).is_err(), "control character");
+    }
+
+    #[test]
+    fn auto_accept_roundtrips_and_stays_strict() {
+        let mut s = TrustStore::default();
+        s.add(record("Mac")).unwrap();
+        s.add(record("Phone")).unwrap();
+        let (a, b) = (*s.records()[0].device_id(), *s.records()[1].device_id());
+        let plain = s.encode().unwrap();
+        s.set_label(&a, Some("Studio Mac")).unwrap();
+        let labelled = s.encode().unwrap();
+        assert!(!s.auto_accepts(&a) && !s.auto_accepts(&b), "off for a newly paired device");
+
+        // Behind a label list, and with an empty one in front.
+        for label in [Some("Studio Mac"), None] {
+            s.set_label(&a, label).unwrap();
+            let without = s.encode().unwrap();
+            s.set_auto_accept(&b, true).unwrap();
+            s.set_auto_accept(&b, true).unwrap();
+            let bytes = s.encode().unwrap();
+            let back = TrustStore::decode(&bytes).unwrap();
+            assert!(back.auto_accepts(&b) && !back.auto_accepts(&a));
+            assert_eq!(back.label(&a), label);
+            assert_eq!(back.encode().unwrap(), bytes, "canonical encoding");
+            // Off again: byte for byte what it was before.
+            s.set_auto_accept(&b, false).unwrap();
+            assert!(!s.auto_accepts(&b));
+            assert_eq!(s.encode().unwrap(), without);
+        }
+        // Stores written before this list existed still decode, as "ask".
+        for old in [&plain, &labelled] {
+            assert!(!TrustStore::decode(old).unwrap().auto_accepts(&b));
+        }
+        assert!(matches!(s.set_auto_accept(&[1; 32], true), Err(IdentityError::UnknownPeer)));
+
+        // Revoking a device forgets the choice.
+        s.set_auto_accept(&b, true).unwrap();
+        s.revoke(&b, RevocationReason::Removed, 1).unwrap();
+        assert!(!s.auto_accepts(&b));
+        assert!(!TrustStore::decode(&s.encode().unwrap()).unwrap().auto_accepts(&b));
+
+        // Hand-made lists: only paired devices, each once, and never an empty list.
+        let with = |front: &[u8], ids: &[&[u8; 32]]| {
+            let mut w = Writer::new();
+            w.nested(Prefix::U24, |l| {
+                for id in ids {
+                    l.fixed(*id);
+                }
+                Ok(())
+            })
+            .unwrap();
+            TrustStore::decode(&[front, &w.into_bytes()].concat())
+        };
+        let empty_labels = [plain.as_slice(), &[0, 0, 0]].concat();
+        for front in [labelled.as_slice(), &empty_labels] {
+            assert!(with(front, &[&a, &b]).unwrap().auto_accepts(&a));
+            assert!(with(front, &[&[1; 32]]).is_err(), "not paired");
+            assert!(with(front, &[&a, &a]).is_err(), "duplicate");
+            assert!(with(front, &[]).is_err(), "empty list");
+        }
+        assert!(TrustStore::decode(&empty_labels).is_err(), "an empty label list with nothing behind it");
     }
 
     #[test]

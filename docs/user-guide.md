@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Document | Installation guide and user guide (required documents, QS-DOC-04 §6) |
-| Date | 2026-12-18 |
+| Date | 2026-12-22 |
 | Applies to | Version 0.1 (development): the desktop app, the Android and iOS apps (in development) and the `qs` command-line client |
 
 > **Before you rely on it.** QuantumShield 0.1 has not been audited, and its builds are not code-signed. Read [Known limitations](known-limitations.md) first. Most importantly, devices on different networks need a coordination node (section 6.1) or a VPN. The node's relay has been tested only in simulation, and networks that block UDP still stop devices connecting.
@@ -70,6 +70,8 @@ The APK is under `apps/desktop/src-tauri/gen/android/app/build/outputs/apk/`. A 
 
 **Installing on a phone.** Copy the APK to the phone and open it. Android asks you to allow installing apps from the app you opened it with (Files, a browser); allow it for that install only, then turn it off again. Google Play Protect may warn that it does not know the app. Install only an APK you built yourself or got from someone you trust.
 
+**A new phone** is a new device: nothing of the app moves along from the old one, so set it up and pair it again. Files you received are in the phone's Download folder.
+
 ### 1.4 Build the iOS app (development)
 
 The iOS app is the same app with the phone layout. It needs iOS 15 or later, on an iPhone or iPad. There is no App Store or TestFlight release, and no signed build: so far it has been tried only in the iOS Simulator.
@@ -129,7 +131,7 @@ Creating the keys takes a few seconds. After that, the app asks for the passphra
 
 **On macOS, closing the window does not quit.** While the app is unlocked, closing its window leaves it running behind a shield icon in the menu bar, so your devices can still reach this one. The icon's menu shows how many devices are connected and how many offers or pairing requests wait for you; that number also appears next to the icon. An incoming offer or pairing request brings the window back. The menu has **Open QuantumShield**, **Lock** and **Quit QuantumShield**, and clicking the Dock icon also reopens the window. When the app is locked, closing the window quits it. On Windows and Linux, closing the window quits the app.
 
-**The app locks itself after 30 minutes without use.** Use means working in its window; a transfer that is running holds the lock off, and time the computer spends asleep counts. Choose another time, or **Never**, under **This device → Lock automatically**. While the app is locked your devices cannot reach this one and offers cannot arrive, so if you rely on receiving files while you are away, choose a longer time. Each automatic lock is recorded in the security log.
+**The app locks itself after 30 minutes without use.** Use means working in its window; a transfer that is running holds the lock off, and time the computer spends asleep counts. Choose another time, or **Never**, under **This device → Lock automatically**. While the app is locked your devices cannot reach this one and offers cannot arrive, so if you rely on receiving files while you are away, choose a longer time. Each automatic lock is recorded in the security log. Files you sent that still wait for their device do not hold the lock off, unless you choose so (section 4.1).
 
 ## 3. Pair two devices
 
@@ -161,14 +163,40 @@ A's window closes after one device pairs, after 10 minutes, or after 3 attempts 
 * **Send.** Choose **Send** or a device's **Send files**. Tick one or more devices, then add files and folders (or drop them on the window), add a note if you like, and choose **Send**. On a phone, **Add files…** opens the system file picker; folders cannot be sent from a phone yet.
   - Sending to several devices hashes the files once, then gives each device a transfer of its own, signed for it alone. Each device accepts or declines on its own.
   - QuantumShield first hashes every file and signs a list of them.
-  - If the other device is not reachable, the transfer waits until it is, as long as both apps stay open.
-* **Receive.** An incoming offer appears under **Transfers → Needs your decision**, with the sender, file names, size and note. Choose **Accept** (saves to `Downloads/QuantumShield`; on Android, `Download/QuantumShield`, which the Files app shows; on iOS, the Files app's On My iPhone › QuantumShield), **Accept to folder…** (computers only), or **Decline**. Nothing is saved without your approval.
+  - If the other device is off, locked or out of reach, send anyway: the files go out by themselves once both devices are on and unlocked (section 4.1).
+* **Receive.** An incoming offer appears under **Transfers → Needs your decision**, with the sender, file names, size and note. Choose **Accept** (saves to `Downloads/QuantumShield`; on Android, `Download/QuantumShield`, which the Files app shows; on iOS, the Files app's On My iPhone › QuantumShield), **Accept to folder…** (computers only), or **Decline**. Nothing is saved without your approval, unless you chose to save what a device sends without being asked (section 4.1).
   - If the offer includes apps, installers, scripts or other files that can run programs when opened, it says so and names them. Accept only if you expected them from that device: a paired device can still send something harmful if it has been taken over. Received files are never made executable, and macOS asks before opening anything downloaded.
 * **Verification.**
   - Every chunk is authenticated as it arrives, and every file is checked against the sender's signed hash before it appears under its real name.
   - Partial data is kept in a hidden `.qs-partial` folder until then.
   - A transfer that fails verification is stopped and its partial data removed.
 * **Interruptions.** If the connection drops, the transfer resumes when the devices reconnect. It also resumes after either app quits, locks or crashes: once both are running again, the sender offers it again and the receiver asks only for what it is missing, without a second prompt. Data received before the restart is checked again first. Transfers expire 7 days after they were sent. A transfer cannot resume if the files being sent were moved, changed or deleted, or the folder it was saving to is gone; the transfer list then says why.
+
+### 4.1 Sending to a device that is off
+
+You can send at any time. No server keeps your files: they wait on the device that sends them, and arrive once both devices are on, unlocked and able to reach each other (on the same network, or as in section 6). Waiting survives quitting and restarting the app, and ends after 7 days. On a computer, leave the files where they are until then.
+
+Three settings let that happen while nobody is at either device. All are off until you turn them on.
+
+1. **On the device that receives: Devices → the sender's card → Save files from this device without asking.** Its files then go straight into the QuantumShield folder and show up under **Transfers**.
+   - You are still asked about apps, installers, scripts and other files that can run programs, and when less than 2 GB would be left free.
+   - Turn it on only for a device you control. If that device is ever hacked or stolen, it can put files on this one until you remove it.
+   - Files arrive over whatever network the device is on. On a phone that includes mobile data.
+2. **On the device that sends: This device → Lock automatically → Stay unlocked while files you sent wait for their device.** Otherwise the app locks itself after its usual time, and the files wait until you unlock it. The keys stay in memory for as long as it waits, at most 7 days, so use this only on a device nobody else can get to.
+3. **On an Android phone: This device → When you leave the app → Stay reachable.** The app then keeps running, unlocked, when you use other apps, swipe it away or turn off the screen.
+   - A small notification shows as long as your devices can reach the phone. **Lock** on it stops that. Other notifications say when files arrive or something needs your answer; they name the device, never the files.
+   - Below the switch, the app lists what would still get in the way: that it locks itself after 30 minutes without use (choose **Never lock automatically** to rely on it), notifications that are off, and Android's battery saving (set the app's battery use to **Unrestricted**).
+   - It costs some battery, and the keys stay in memory the whole time. Use it on a phone with a screen lock.
+   - After the phone restarts, or if Android stopped the app, open and unlock it once. If Android stopped it, a notification says so.
+
+| The other device | When the files arrive |
+|---|---|
+| On and unlocked, within reach | At once |
+| A computer that was off, asleep or locked | Within about a minute after the app is unlocked there |
+| An Android phone with **Stay reachable** on, app closed or screen off | Within about a minute. If the phone moved to another network while its screen was off, it can take up to about half an hour, or until you open the app; with Tailscale (section 6.2) the address stays the same |
+| An Android phone without it, or any iPhone or iPad | Within about a minute after the app is opened and unlocked there. iOS does not let apps like this one run in the background |
+
+These times come from how often the app tries (once a minute at most) and from tests on the Android emulator; a real phone that sleeps for hours has not been tested yet.
 
 ## 5. Rename or remove a device
 
@@ -250,6 +278,6 @@ What to know:
 ## 8. Good practice
 
 * Compare fingerprints every time you pair. It is the step that stops an attacker who can intercept the connection.
-* On a phone, **Back** closes what is open, then returns to Devices; Back on Devices closes the app, which locks it.
+* On a phone, **Back** closes what is open, then returns to Devices; Back on Devices closes the app, which locks it. On Android with **Stay reachable** on (section 4.1), the app keeps running unlocked instead: to lock it, choose **Lock** in its notification or under This device.
 * Keep the passphrase strong and unique. Lock the app (This device → Lock, or Lock in the menu-bar icon's menu) or quit it when you step away. On macOS, closing the window is not enough: the app keeps running with its keys unlocked until it locks itself (30 minutes without use by default). Locking stops the service, closes connections and releases the unlocked keys; the passphrase is needed again.
 * Keep your operating system updated. QuantumShield cannot protect files from malware on the computer itself.

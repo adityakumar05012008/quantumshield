@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Date | 2026-12-10; §9 added 2026-12-11 |
+| Date | 2026-12-10; §9 added 2026-12-11; §10 added 2026-12-22 |
 | Branch | `stage7`. The suite was re-run on commit `bb1962b`, after every code change in this record. |
 | Covers | Fixes and checks QS-VR-001 to QS-VR-007 of the [vulnerability register](../vulnerability-register.md); fuzzing of stored files; the Tamarin model of pairing by address; the supply-chain checks. §9: the V4 review's changes (QS-VR-009, QS-VR-019 to QS-VR-022) |
 | Status | **Internal tests only, on one Mac.** Not audited. Linux and Windows were not tested locally. CI's first run on them failed (§7); its run on commit `8f56851` passed (§9). |
@@ -164,3 +164,32 @@ Commit `01f04d0`, on the machine in §1. Each change and its checks are describe
 **CI on GitHub.** Run 48597198411, push of commit `8f56851` (before this change): every job passed, including the tests on Linux, macOS and Windows (QS-VR-018). After the push of `bc5ce52` (2026-12-10): CodeQL ran, and its 25 warnings were read one by one, with none a secret in the code (QS-VR-022). The Linux tests passed, including the core-dump test. The Windows job failed on an unused import in that test's module, fixed in `b4025d1` (QS-VR-009). The attestation step runs from the next tag.
 
 **Not covered:** core dumps on Windows (nothing is done there); the navigation guard against a real malicious page (there is no way to inject one, so only the predicate and a normal start were tested).
+
+## 10. Sending to a device that is off (2026-12-22)
+
+Commit `a3994d4`, on the machine in §1 (now with Xcode 27.3). It adds three choices, each off by default: saving what a chosen device sends without asking (QS-VR-027), staying unlocked while sent files wait, and staying reachable in the background on Android. It also repairs the Android scanner (QS-VR-028).
+
+**Suite:**
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check` and `cargo clippy --all-targets` with `-D warnings`, workspace and app | Clean |
+| The app's clippy for `aarch64-linux-android` and, library only, `aarch64-apple-ios` | Clean |
+| `cargo test --workspace` | **376 passed, 0 failed** |
+| App `cargo test` | 18 passed, 0 failed (16 unit tests, 2 IPC tests) |
+| `cargo test --release -p qs-fuzz --test stable_runner` | 8 passed, 0 failed |
+| [Load tests](load-tests.md), release build | The two floods of 20 s pass: 11 transfers during the connection flood all completed, and the paired device stayed visible in 40 of 40 samples of the beacon flood. The test with many senders does not run on macOS |
+| `tsc --noEmit`, `npm audit --omit=dev`, `scripts/check-policy.sh` | Clean; 0 vulnerabilities; pass |
+| `cargo deny check`, workspace; `advisories bans sources`, app | All ok |
+
+**Tests for each change:**
+
+| Change | Tests |
+|---|---|
+| Saving without asking | `a_chosen_device_saves_without_asking_and_the_others_still_ask`, `saving_without_asking_needs_more_room_on_the_disk` (two devices), `auto_accept_roundtrips_and_stays_strict`; the IPC test (the command, and its refusal for other windows) |
+| Files that wait for a device | `everything_sent_to_a_device_while_it_was_off_arrives_by_itself` (two devices); four tests of the queue in `qs-transfer` |
+| Staying unlocked | `only_the_users_own_waiting_sends_hold_it_off_and_only_if_chosen`; through the real commands, `a_file_that_waits_for_its_device_holds_off_the_lock_only_if_chosen` |
+| Notifications and staying awake | six tests in `alerts`, among them `arrived_files_are_counted_for_each_device_without_naming_them` and `stays_awake_only_out_of_sight_and_only_while_something_moves` |
+| The Android service, notifications and scanner themselves | By hand in the emulator ([record](android-emulator.md), §6). No automated test runs on Android |
+
+**Not covered:** a real phone; what a taken-over device can do within the limits (QS-VR-027); the network traffic of the QR code reader.

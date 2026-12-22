@@ -32,6 +32,8 @@ export interface PeerInfo {
   fingerprint: string;
   suite: string;
   paired_at: number;
+  /** What it sends is saved without asking (apps and scripts are still asked about). */
+  auto_accept: boolean;
   online: boolean;
   connected: boolean;
   /** Where the session runs while one is up, otherwise the newest address known. */
@@ -42,6 +44,32 @@ export interface PeerInfo {
   rtt_ms: number | null;
   /** Why no session can start while the device is online, if the policy or the node is the reason. */
   blocked: string | null;
+}
+
+/** The app's settings on this device. */
+export interface Settings {
+  /** Minutes without use before the app locks itself; 0 is never. */
+  auto_lock_minutes: number;
+  /** Stay unlocked while something sent from here waits for its device. */
+  wait_for_sends: boolean;
+  /** Android: stay reachable after the user leaves the app. */
+  background: boolean;
+}
+
+/** Android: what staying reachable in the background depends on, besides the setting. */
+export interface Reach {
+  /** Android shows the app's notifications. */
+  notifications: boolean;
+  /** Android does not limit the app in the background to save battery. */
+  unrestricted: boolean;
+}
+
+/** What a window that has just opened, or come back into sight, cannot know. */
+export interface Missed {
+  /** Pairing requests that wait for an answer. */
+  pairings: PairingRequest[];
+  /** The user came through a notification about files. */
+  show_transfers: boolean;
 }
 
 export type TransferState =
@@ -164,8 +192,13 @@ export const api = {
   create: (name: string, passphrase: string, high: boolean) => invoke<MeInfo>("create", { name, passphrase, high }),
   unlock: (passphrase: string) => invoke<MeInfo>("unlock", { passphrase }),
   lock: () => invoke<void>("lock"),
-  autoLock: () => invoke<number>("auto_lock"),
+  settings: () => invoke<Settings>("settings"),
   setAutoLock: (minutes: number) => invoke<void>("set_auto_lock", { minutes }),
+  setWaitForSends: (on: boolean) => invoke<void>("set_wait_for_sends", { on }),
+  reach: () => invoke<Reach>("reach"),
+  setBackground: (on: boolean) => invoke<void>("set_background", { on }),
+  /** Phones: goes to the background if the app stays reachable there, otherwise quits. */
+  leave: () => invoke<void>("leave"),
   noteActivity: () => invoke<void>("note_activity"),
   me: () => invoke<MeInfo>("me"),
   peers: () => invoke<PeerInfo[]>("peers"),
@@ -179,6 +212,7 @@ export const api = {
   openManualPairing: () => invoke<ManualPairingInfo>("open_manual_pairing"),
   cancelManualPairing: () => invoke<void>("cancel_manual_pairing"),
   pairWithAddress: (address: string) => invoke<number>("pair_with_address", { address }),
+  missed: () => invoke<Missed>("missed"),
   decidePairing: (pairingId: number, approve: boolean) => invoke<void>("decide_pairing", { pairingId, approve }),
   send: (peers: string[], paths: string[], note: string) => invoke<string[]>("send", { peers, paths, note }),
   /** Android: the system file picker; the chosen files are copied into the app's storage. */
@@ -190,6 +224,7 @@ export const api = {
   setPeerAddress: (peer: string, address: string) => invoke<void>("set_peer_address", { peer, address }),
   connect: (peer: string) => invoke<void>("connect", { peer }),
   renamePeer: (peer: string, name: string) => invoke<void>("rename_peer", { peer, name }),
+  setAutoAccept: (peer: string, on: boolean) => invoke<void>("set_auto_accept", { peer, on }),
   nodeInfo: () => invoke<NodeInfo>("node_info"),
   setNode: (address: string | null) => invoke<NodeInfo>("set_node", { address }),
   setNodeEnabled: (enabled: boolean) => invoke<NodeInfo>("set_node_enabled", { enabled }),
@@ -204,6 +239,7 @@ export function onCoreEvent(handler: (e: CoreEvent) => void): Promise<UnlistenFn
 /** Error text from a rejected command. */
 export function errorText(e: unknown): string {
   if (typeof e === "string") return e;
-  if (e instanceof Error) return e.message;
+  // An Error, or what a phone plugin rejects with: { message }.
+  if (typeof e === "object" && e && "message" in e && typeof e.message === "string") return e.message;
   return "Something went wrong.";
 }
