@@ -99,7 +99,9 @@ pub async fn lock_if_idle<R: Runtime>(app: &AppHandle<R>, now_ms: u64) -> bool {
         c.shutdown().await;
     }
     let _ = app.emit(EVENT, serde_json::json!({ "type": "locked" }));
-    background::refresh(app, None, 0);
+    #[cfg(target_os = "android")]
+    crate::android::locked_itself(app, state.settings.get().auto_lock_minutes);
+    background::refresh(app, 0).await;
     true
 }
 

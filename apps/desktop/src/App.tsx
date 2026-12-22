@@ -98,7 +98,7 @@ function Main({
   initialMe: MeInfo;
   downloadDir: string;
   onLock: () => void;
-  /** The service was locked elsewhere (the menu bar). */
+  /** The service was locked elsewhere (the menu bar, a notification). */
   onLocked: () => void;
 }) {
   const onLockedRef = useRef(onLocked);
@@ -129,11 +129,14 @@ function Main({
 
   const reloadAll = useCallback(async () => {
     try {
-      const [m, p, t, l] = await Promise.all([api.me(), api.peers(), api.transfers(), api.log()]);
+      const [m, p, t, l, w] = await Promise.all([api.me(), api.peers(), api.transfers(), api.log(), api.missed()]);
       setMe(m);
       setPeers(p);
       setTransfers(t);
       setLog(l);
+      // Added to, not replaced: a request that came in meanwhile is not in the answer.
+      setPairings((now) => [...now, ...w.pairings.filter((x) => !now.some((y) => y.pairing_id === x.pairing_id))]);
+      if (w.show_transfers) setTab("transfers");
       setLoaded(true);
     } catch (e) {
       notify(errorText(e), true);
@@ -219,10 +222,17 @@ function Main({
     for (const k of kinds) window.addEventListener(k, used, { passive: true });
     // Online status also changes by timeout; refresh it now and then.
     const t = setInterval(() => api.peers().then(setPeers, () => {}), 5000);
+    // A phone holds back the web view while another app is in front: catch up on the way back.
+    const returned = () => {
+      if (document.visibilityState !== "visible") return;
+      api.status().then((s) => (s.unlocked ? reloadAll() : onLockedRef.current()), () => {});
+    };
+    document.addEventListener("visibilitychange", returned);
     return () => {
       cancelled = true;
       stop?.();
       clearInterval(t);
+      document.removeEventListener("visibilitychange", returned);
       for (const k of kinds) window.removeEventListener(k, used);
     };
   }, [notify, reloadAll]);

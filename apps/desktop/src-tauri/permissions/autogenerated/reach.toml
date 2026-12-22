@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-reach"
+description = "Enables the reach command without any pre-configured scope."
+commands.allow = ["reach"]
+
+[[permission]]
+identifier = "deny-reach"
+description = "Denies the reach command without any pre-configured scope."
+commands.deny = ["reach"]

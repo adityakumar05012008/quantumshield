@@ -390,6 +390,9 @@ ul.plain {
   flex-direction: column;
   gap: 6px;
 }
+ul.plain button.link {
+  display: block;
+}
 .grid2 {
   display: grid;
   grid-template-columns: 1fr 1fr;

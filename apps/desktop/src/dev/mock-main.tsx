@@ -9,7 +9,8 @@ const now = Date.now();
 const fp = "26958 36017 98958 58904 95092 85074 89111 15361";
 let unlocked = false;
 const exists = !location.search.includes("fresh");
-// `?android` and `?ios` show the phone versions of the interface.
+// `?android` and `?ios` show the phone versions of the interface; `?android&silent` with
+// notifications off.
 const platform = location.search.includes("android") ? "android" : location.search.includes("ios") ? "ios" : "macos";
 // A stand-in pattern with the three corner squares of a real code; it decodes to nothing.
 const qrSize = 33;
@@ -214,8 +215,17 @@ mockIPC(
         if (!unlocked) throw "QuantumShield is locked.";
         settings.wait_for_sends = !!a.on;
         return null;
+      case "reach":
+        return { notifications: !location.search.includes("silent"), unrestricted: false };
+      case "set_background":
+        if (!unlocked) throw "QuantumShield is locked.";
+        settings.background = !!a.on;
+        return null;
+      case "leave":
       case "note_activity":
         return null;
+      case "missed":
+        return { pairings: [], show_transfers: false };
       case "me":
         return me;
       // Copies, as real IPC returns fresh data each time.

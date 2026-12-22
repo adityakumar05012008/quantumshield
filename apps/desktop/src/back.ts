@@ -1,7 +1,8 @@
 // Android's back button and back gesture: close what is open, one step at a time, instead of
 // leaving the app at once. Elsewhere this does nothing (Tauri never calls the handler).
 import { useEffect, useRef } from "react";
-import { exit, onBackButtonPress } from "@tauri-apps/api/app";
+import { onBackButtonPress } from "@tauri-apps/api/app";
+import { api } from "./api";
 import { isMobile } from "./platform";
 
 /** What Back closes, most recent last. */
@@ -22,8 +23,8 @@ export function useBackClose(close: () => void) {
 }
 
 /** Takes over the back button while the main screen is shown. With nothing open to close, Back
- * runs `fallback`, which returns false when it has nothing left to do: then the app quits, which
- * also locks it. */
+ * runs `fallback`, which returns false when it has nothing left to do: then the user leaves the
+ * app. That quits and locks it, unless it stays reachable in the background. */
 export function useBackButton(fallback: () => boolean) {
   const latest = useRef(fallback);
   latest.current = fallback;
@@ -34,7 +35,7 @@ export function useBackButton(fallback: () => boolean) {
     onBackButtonPress(() => {
       const top = stack[stack.length - 1];
       if (top) top.close();
-      else if (!latest.current()) void exit(0);
+      else if (!latest.current()) void api.leave();
     }).then(
       (l) => {
         if (cancelled) void l.unregister();

@@ -56,6 +56,22 @@ export interface Settings {
   background: boolean;
 }
 
+/** Android: what staying reachable in the background depends on, besides the setting. */
+export interface Reach {
+  /** Android shows the app's notifications. */
+  notifications: boolean;
+  /** Android does not limit the app in the background to save battery. */
+  unrestricted: boolean;
+}
+
+/** What a window that has just opened, or come back into sight, cannot know. */
+export interface Missed {
+  /** Pairing requests that wait for an answer. */
+  pairings: PairingRequest[];
+  /** The user came through a notification about files. */
+  show_transfers: boolean;
+}
+
 export type TransferState =
   | { kind: "waiting_for_peer" }
   | { kind: "offered" }
@@ -179,6 +195,10 @@ export const api = {
   settings: () => invoke<Settings>("settings"),
   setAutoLock: (minutes: number) => invoke<void>("set_auto_lock", { minutes }),
   setWaitForSends: (on: boolean) => invoke<void>("set_wait_for_sends", { on }),
+  reach: () => invoke<Reach>("reach"),
+  setBackground: (on: boolean) => invoke<void>("set_background", { on }),
+  /** Phones: goes to the background if the app stays reachable there, otherwise quits. */
+  leave: () => invoke<void>("leave"),
   noteActivity: () => invoke<void>("note_activity"),
   me: () => invoke<MeInfo>("me"),
   peers: () => invoke<PeerInfo[]>("peers"),
@@ -192,6 +212,7 @@ export const api = {
   openManualPairing: () => invoke<ManualPairingInfo>("open_manual_pairing"),
   cancelManualPairing: () => invoke<void>("cancel_manual_pairing"),
   pairWithAddress: (address: string) => invoke<number>("pair_with_address", { address }),
+  missed: () => invoke<Missed>("missed"),
   decidePairing: (pairingId: number, approve: boolean) => invoke<void>("decide_pairing", { pairingId, approve }),
   send: (peers: string[], paths: string[], note: string) => invoke<string[]>("send", { peers, paths, note }),
   /** Android: the system file picker; the chosen files are copied into the app's storage. */

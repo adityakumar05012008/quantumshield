@@ -8,17 +8,21 @@
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::PoisonError;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use qs_core::{
     Config, Core, CoreEvent, InviteInfo, LogEntry, ManualPairingInfo, MeInfo, NodeInfo, PathPolicy, PeerInfo,
     SecurityLogInfo, TransferInfo, TransferState,
 };
 use qs_identity::RevocationReason;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Builder, Emitter, Manager, RunEvent, Runtime, State};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 use zeroize::Zeroizing;
 
+#[cfg(any(target_os = "android", test))]
+mod alerts;
 #[cfg(target_os = "android")]
 mod android;
 mod autolock;
@@ -36,6 +40,10 @@ const EVENT: &str = "qs://event";
 
 struct AppState {
     core: Mutex<Option<Core>>,
+    /// Pairing requests (`CoreEvent::PairingConfirm`) that the user has not answered.
+    pairings: std::sync::Mutex<Vec<CoreEvent>>,
+    /// The user opened a notification about files: the window shows Transfers next.
+    show_transfers: AtomicBool,
     data_dir: PathBuf,
     download_dir: PathBuf,
     low_memory_kdf: bool,
@@ -60,6 +68,8 @@ impl AppState {
     fn new(d: Dirs) -> Self {
         Self {
             core: Mutex::new(None),
+            pairings: std::sync::Mutex::default(),
+            show_transfers: AtomicBool::new(false),
             autolock: autolock::AutoLock::new(),
             settings: settings::Settings::load(&d.data_dir),
             data_dir: d.data_dir,
@@ -70,6 +80,15 @@ impl AppState {
 
     async fn core(&self) -> CmdResult<Core> {
         self.core.lock().await.clone().ok_or_else(|| "QuantumShield is locked.".to_owned())
+    }
+
+    fn pairings(&self) -> std::sync::MutexGuard<'_, Vec<CoreEvent>> {
+        self.pairings.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A pairing was answered, or is over.
+    fn forget_pairing(&self, id: u64) {
+        self.pairings().retain(|p| !matches!(p, CoreEvent::PairingConfirm { pairing_id, .. } if *pairing_id == id));
     }
 
     fn config(&self) -> Config {
@@ -102,15 +121,6 @@ async fn status(state: State<'_, AppState>) -> CmdResult<Status> {
     })
 }
 
-/// Android: Wi-Fi drops multicast packets unless an app holds a multicast lock, and device
-/// discovery needs them. Held while the service runs. Elsewhere, nothing to do.
-fn multicast<R: Runtime>(app: &AppHandle<R>, on: bool) {
-    #[cfg(target_os = "android")]
-    android::multicast(app, on);
-    #[cfg(not(target_os = "android"))]
-    let _ = (app, on);
-}
-
 /// Live feedback while the user types a new passphrase. The final check is in `create`.
 #[tauri::command]
 fn passphrase_ok(passphrase: String, name: String) -> bool {
@@ -118,47 +128,35 @@ fn passphrase_ok(passphrase: String, name: String) -> bool {
     qs_identity::passphrase_is_strong(&passphrase, &[name.as_str(), "quantumshield"])
 }
 
-/// Forwards service events to the web view until the service stops. Also keeps the menu-bar
-/// status current, and brings the window back for each new decision (pairing request or incoming
-/// offer), since those expire.
+/// Forwards service events to the web view until the service stops. Also keeps what shows outside
+/// the window current (menu bar, notifications), and brings the window back for each new decision
+/// (pairing request or incoming offer), since those expire.
 fn forward_events<R: Runtime>(app: &AppHandle<R>, core: &Core) {
     let mut rx = core.subscribe();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         use tokio::sync::broadcast::error::RecvError;
-        let mut pairings: HashSet<u64> = HashSet::new();
         let mut decisions: HashSet<String> = HashSet::new();
+        let state = app.state::<AppState>();
         loop {
             match rx.recv().await {
                 Ok(ev) => {
-                    let _ = app.emit(EVENT, &ev);
                     match &ev {
-                        CoreEvent::PairingConfirm { pairing_id, .. } => {
-                            pairings.insert(*pairing_id);
-                        }
-                        CoreEvent::PairingFinished { pairing_id, .. } => {
-                            pairings.remove(pairing_id);
-                        }
+                        CoreEvent::PairingConfirm { .. } => state.pairings().push(ev.clone()),
+                        CoreEvent::PairingFinished { pairing_id, .. } => state.forget_pairing(*pairing_id),
                         _ => {}
                     }
+                    let _ = app.emit(EVENT, &ev);
                     #[cfg(target_os = "android")]
-                    if let CoreEvent::Transfer(t) = &ev
-                        && t.direction == "receive"
-                        && matches!(t.state, TransferState::Completed | TransferState::Failed { .. })
-                        && !t.received.is_empty()
-                    {
-                        let paths = t.received.iter().map(|f| f.path.clone()).collect();
-                        let app = app.clone();
-                        tauri::async_runtime::spawn_blocking(move || android::media_scan(&app, paths));
-                    }
+                    android::event(&app, &ev);
                     if background::needs_decision(&ev).is_some_and(|key| decisions.insert(key)) {
                         background::show_main(&app, false);
                     }
-                    // Progress ticks and log lines do not change the menu.
+                    // Progress ticks and log lines change nothing there.
                     let progress = matches!(&ev, CoreEvent::Transfer(t) if t.state == TransferState::Running);
                     if !progress && !matches!(ev, CoreEvent::Log(_)) {
-                        let core = app.state::<AppState>().core.lock().await.clone();
-                        background::refresh(&app, core.as_ref(), pairings.len());
+                        let waiting = state.pairings().len();
+                        background::refresh(&app, waiting).await;
                     }
                 }
                 // Missed events: the UI reloads everything.
@@ -180,41 +178,37 @@ async fn create<R: Runtime>(
     high: bool,
 ) -> CmdResult<MeInfo> {
     let passphrase = Zeroizing::new(passphrase);
-    let mut slot = state.core.lock().await;
+    let slot = state.core.lock().await;
     if slot.is_some() {
         return Err("Already unlocked.".into());
     }
-    multicast(&app, true);
-    let core = Core::create(state.config(), name.trim(), passphrase, high).await.map_err(|e| {
-        multicast(&app, false);
-        e.0
-    })?;
-    forward_events(&app, &core);
-    autolock::watch(&app);
+    let core = Core::create(state.config(), name.trim(), passphrase, high).await.map_err(|e| e.0)?;
     let me = core.me();
-    background::refresh(&app, Some(&core), 0);
-    *slot = Some(core);
+    started(&app, slot, core).await;
     Ok(me)
 }
 
 #[tauri::command]
 async fn unlock<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, passphrase: String) -> CmdResult<MeInfo> {
     let passphrase = Zeroizing::new(passphrase);
-    let mut slot = state.core.lock().await;
+    let slot = state.core.lock().await;
     if let Some(c) = slot.as_ref() {
         return Ok(c.me());
     }
-    multicast(&app, true);
-    let core = Core::unlock(state.config(), passphrase).await.map_err(|e| {
-        multicast(&app, false);
-        e.0
-    })?;
-    forward_events(&app, &core);
-    autolock::watch(&app);
+    let core = Core::unlock(state.config(), passphrase).await.map_err(|e| e.0)?;
     let me = core.me();
-    background::refresh(&app, Some(&core), 0);
-    *slot = Some(core);
+    started(&app, slot, core).await;
     Ok(me)
+}
+
+/// The service runs: puts it in its place, and starts what goes with it.
+async fn started<R: Runtime>(app: &AppHandle<R>, mut slot: MutexGuard<'_, Option<Core>>, core: Core) {
+    app.state::<AppState>().pairings().clear();
+    forward_events(app, &core);
+    autolock::watch(app);
+    *slot = Some(core);
+    drop(slot);
+    background::refresh(app, 0).await;
 }
 
 /// Stops the service and forgets the unlocked keys.
@@ -224,8 +218,7 @@ async fn lock<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> CmdR
     if let Some(c) = core {
         c.shutdown().await;
     }
-    multicast(&app, false);
-    background::refresh(&app, None, 0);
+    background::refresh(&app, 0).await;
     Ok(())
 }
 
@@ -257,6 +250,62 @@ async fn set_auto_lock(state: State<'_, AppState>, minutes: u32) -> CmdResult<()
 #[tauri::command]
 async fn set_wait_for_sends(state: State<'_, AppState>, on: bool) -> CmdResult<()> {
     change_setting(&state, |v| v.wait_for_sends = on).await
+}
+
+/// Android: what staying reachable after leaving the app depends on, besides the setting.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+struct Reach {
+    /// Android shows the app's notifications.
+    notifications: bool,
+    /// Android does not limit the app in the background to save battery.
+    unrestricted: bool,
+}
+
+/// Calls [`android::reach`] off the async runtime: it waits for Android, or for the user.
+async fn read_reach<R: Runtime>(app: AppHandle<R>, ask: bool) -> CmdResult<Reach> {
+    #[cfg(target_os = "android")]
+    {
+        tauri::async_runtime::spawn_blocking(move || android::reach(&app, ask))
+            .await
+            .map_err(|e| format!("Android's settings cannot be read: {e}"))?
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, ask);
+        Err("Only the Android app has this setting.".into())
+    }
+}
+
+#[tauri::command]
+async fn reach<R: Runtime>(app: AppHandle<R>) -> CmdResult<Reach> {
+    read_reach(app, false).await
+}
+
+/// Android: whether the app stays reachable after the user leaves it. Turning it on asks to allow
+/// notifications: one shows as long as the app is reachable, others say what arrived.
+#[tauri::command]
+async fn set_background<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, on: bool) -> CmdResult<()> {
+    if !cfg!(target_os = "android") {
+        return Err("Only the Android app has this setting.".into());
+    }
+    change_setting(&state, |v| v.background = on).await?;
+    if on {
+        read_reach(app.clone(), true).await?;
+    }
+    background::refresh(&app, 0).await;
+    Ok(())
+}
+
+/// Phones: the user went back with nothing left to close. The app goes to the background if it
+/// stays reachable there. Otherwise it quits, which locks it.
+#[tauri::command]
+fn leave<R: Runtime>(app: AppHandle<R>) {
+    #[cfg(target_os = "android")]
+    if background::keeps_running(&app) {
+        android::to_back();
+        return;
+    }
+    app.exit(0);
 }
 
 /// The user is working in the window (sent at most every 15 seconds).
@@ -384,9 +433,25 @@ async fn pair_with_address(state: State<'_, AppState>, address: String) -> CmdRe
     state.core().await?.pair_with_address(&address).await.map_err(|e| e.0)
 }
 
+/// What a window that has just opened, or come back into sight, cannot know.
+#[derive(Serialize)]
+struct Missed {
+    /// Pairing requests that wait for the user's answer.
+    pairings: Vec<CoreEvent>,
+    /// The user came through a notification about files.
+    show_transfers: bool,
+}
+
+#[tauri::command]
+fn missed(state: State<'_, AppState>) -> Missed {
+    Missed { pairings: state.pairings().clone(), show_transfers: state.show_transfers.swap(false, Ordering::Relaxed) }
+}
+
 #[tauri::command]
 async fn decide_pairing(state: State<'_, AppState>, pairing_id: u64, approve: bool) -> CmdResult<()> {
-    state.core().await?.decide_pairing(pairing_id, approve).map_err(|e| e.0)
+    state.core().await?.decide_pairing(pairing_id, approve).map_err(|e| e.0)?;
+    state.forget_pairing(pairing_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -536,6 +601,9 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>, dirs: Option<Dirs>) -> Build
         settings,
         set_auto_lock,
         set_wait_for_sends,
+        reach,
+        set_background,
+        leave,
         note_activity,
         me,
         peers,
@@ -549,6 +617,7 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>, dirs: Option<Dirs>) -> Build
         cancel_manual_pairing,
         pair_with_address,
         join,
+        missed,
         decide_pairing,
         send,
         accept,
@@ -584,7 +653,6 @@ fn shutdown<R: Runtime>(handle: &AppHandle<R>) {
             c.shutdown().await;
         }
     });
-    multicast(handle, false);
 }
 
 /// Builds and runs the app.
@@ -625,6 +693,12 @@ pub fn run() {
         // Clicking the Dock icon brings a hidden window back.
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => background::show_main(handle, true),
+        // The user swiped the app away, and with it its only window.
+        #[cfg(target_os = "android")]
+        RunEvent::ExitRequested { code: None, api, .. } if background::keeps_running(handle) => api.prevent_exit(),
+        // They opened it again.
+        #[cfg(target_os = "android")]
+        RunEvent::ActivityRequested { activity_id, .. } => android::new_window(handle, activity_id),
         _ => {}
     });
 }

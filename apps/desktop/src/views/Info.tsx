@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { openAppSettings } from "@tauri-apps/plugin-barcode-scanner";
 import {
   api,
   errorText,
@@ -6,6 +7,7 @@ import {
   type LogEntry,
   type MeInfo,
   type NodeInfo,
+  type Reach,
   type SecurityLogInfo,
   type Settings,
 } from "../api";
@@ -120,15 +122,17 @@ const AUTO_LOCK_CHOICES: [number, string][] = [
   [0, "Never"],
 ];
 
-/** How long the app waits, unused, before it locks itself. */
-function AutoLockSetting() {
+type Change = (f: () => Promise<void>) => Promise<void>;
+
+/** What the app does by itself: whether it goes on when the user leaves it, and when it locks. */
+function Unattended() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [error, setError] = useState("");
   const load = useCallback(() => api.settings().then(setSettings, (e) => setError(errorText(e))), []);
   useEffect(() => {
     void load();
   }, [load]);
-  const change = async (f: () => Promise<void>) => {
+  const change: Change = async (f) => {
     try {
       await f();
       setError("");
@@ -137,6 +141,115 @@ function AutoLockSetting() {
     }
     await load();
   };
+  return (
+    <>
+      {isMobile() ? <LeavingApp settings={settings} change={change} /> : <ClosingWindow />}
+      <AutoLockSetting settings={settings} change={change} />
+      {error && <p className="error">{error}</p>}
+    </>
+  );
+}
+
+function ClosingWindow() {
+  return (
+    <div>
+      <h3>When you close the window</h3>
+      {osName() === "macOS" ? (
+        <p>
+          QuantumShield keeps running in the menu bar, so your devices can still reach this one, until it locks itself (below).
+          Offers and pairing requests bring the window back. To stop it, choose Quit from its menu-bar icon, or Lock to close
+          the connections and forget the keys.
+        </p>
+      ) : (
+        <p>
+          QuantumShield quits, and your devices cannot reach this one until you open and unlock it again. To stay reachable,
+          minimize the window instead.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function LeavingApp({ settings, change }: { settings: Settings | null; change: Change }) {
+  if (osName() === "iOS") {
+    return (
+      <div>
+        <h3>When you leave the app</h3>
+        <p>
+          iOS may pause QuantumShield while it is in the background, so keep it open while you send or receive. Closing it in the
+          app switcher locks it; so does Lock, above.
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div>
+      <h3>When you leave the app</h3>
+      {settings && (
+        <div className="stack">
+          <label className="checkbox">
+            <input
+              type="checkbox"
+              checked={settings.background}
+              onChange={(e) => {
+                const on = e.target.checked;
+                void change(() => api.setBackground(on));
+              }}
+            />
+            <span>Stay reachable: your devices can send files here while you use other apps, close this one or turn off the screen</span>
+          </label>
+          {settings.background && <InTheWay settings={settings} change={change} />}
+        </div>
+      )}
+      <p className="hint">
+        {settings?.background
+          ? "A small notification shows as long as your devices can reach this phone; tap Lock on it to stop. Files that arrive, and what needs your answer, get their own. Your keys stay in memory the whole time, so use it on a phone with a screen lock."
+          : "Android pauses QuantumShield soon after you leave it, so keep it open while you send or receive. Back on the Devices screen closes and locks it; so does Lock, above."}
+      </p>
+    </div>
+  );
+}
+
+/** What would still keep files from arriving while the app stays reachable, and how to change it. */
+function InTheWay({ settings, change }: { settings: Settings; change: Change }) {
+  const [reach, setReach] = useState<Reach | null>(null);
+  useEffect(() => {
+    const load = () => {
+      if (document.visibilityState === "visible") api.reach().then(setReach, () => {});
+    };
+    load();
+    // Android's settings are another app: look again on the way back.
+    document.addEventListener("visibilitychange", load);
+    return () => document.removeEventListener("visibilitychange", load);
+  }, []);
+  const appSettings = (
+    <button className="link" onClick={() => void openAppSettings()}>
+      Open app settings
+    </button>
+  );
+  const lock = AUTO_LOCK_CHOICES.find(([m]) => m === settings.auto_lock_minutes);
+  return (
+    <ul className="plain">
+      {lock && lock[0] !== 0 && (
+        <li>
+          It locks itself {lock[1].replace("After", "after")}, and then nothing can arrive.{" "}
+          <button className="link" onClick={() => void change(() => api.setAutoLock(0))}>
+            Never lock automatically
+          </button>
+        </li>
+      )}
+      {reach && !reach.notifications && (
+        <li>Notifications are off, so nothing tells you when a file arrives. Allow them for QuantumShield. {appSettings}</li>
+      )}
+      {reach && !reach.unrestricted && (
+        <li>To save battery, Android may stop it. To prevent that, set its battery use to Unrestricted. {appSettings}</li>
+      )}
+    </ul>
+  );
+}
+
+/** How long the app waits, unused, before it locks itself. */
+function AutoLockSetting({ settings, change }: { settings: Settings | null; change: Change }) {
   return (
     <div>
       <h3>Lock automatically</h3>
@@ -174,7 +287,6 @@ function AutoLockSetting() {
           )}
         </div>
       )}
-      {error && <p className="error">{error}</p>}
       <p className="hint">
         Locking forgets the keys, so nobody using this device can send, accept or pair in your name. While locked, your
         devices cannot reach this one and files cannot arrive or leave. A transfer that is running holds it off; time asleep
@@ -397,27 +509,7 @@ export function ThisDevice({ me, downloadDir, onLock }: { me: MeInfo; downloadDi
           <h3>Received files go to</h3>
           <p className="mono">{shownFolder(downloadDir)}</p>
         </div>
-        {isMobile() ? (
-          <div>
-            <h3>When you leave the app</h3>
-            <p>
-              {osName()} may pause QuantumShield while it is in the background, so keep it open while you send or receive.{" "}
-              {osName() === "iOS"
-                ? "Closing it in the app switcher locks it; so does Lock, above."
-                : "Back on the Devices screen closes it and locks it; so does Lock, above."}
-            </p>
-          </div>
-        ) : (
-          <div>
-            <h3>When you close the window</h3>
-            <p>
-              QuantumShield keeps running {isMac ? "in the menu bar" : "in the system tray"}, so your devices can still reach
-              this one, until it locks itself (below). Offers and pairing requests bring the window back. To stop it, choose Quit from
-              its {isMac ? "menu-bar icon" : "tray icon"}, or Lock to close the connections and forget the keys.
-            </p>
-          </div>
-        )}
-        <AutoLockSetting />
+        <Unattended />
         <div>
           <h3>Device ID</h3>
           <p className="mono muted">{me.device_id}</p>

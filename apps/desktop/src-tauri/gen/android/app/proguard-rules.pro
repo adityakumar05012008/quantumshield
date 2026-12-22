@@ -19,3 +19,9 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Called by name from Rust (src-tauri/src/android.rs).
+-keep class app.quantumshield.desktop.Background {
+  public static app.quantumshield.desktop.Background INSTANCE;
+  public void command(java.lang.String);
+}

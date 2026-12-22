@@ -113,6 +113,13 @@ fn commands_work_through_the_capability_and_refuse_other_windows() {
     assert!(call(&main, "set_auto_lock", json!({ "minutes": 7 })).is_err());
     call(&main, "set_auto_lock", json!({ "minutes": 5 })).unwrap();
     assert_eq!(call(&main, "settings", json!({})).unwrap()["auto_lock_minutes"], 5);
+    // Staying reachable after leaving the app is for Android only: elsewhere nothing is saved.
+    for cmd in ["reach", "set_background"] {
+        let refused = call(&main, cmd, json!({ "on": true })).unwrap_err();
+        assert!(refused.as_str().unwrap().contains("Android"), "{cmd}: {refused}");
+    }
+    assert_eq!(call(&main, "settings", json!({})).unwrap()["background"], false);
+    assert_eq!(call(&main, "missed", json!({})).unwrap(), json!({ "pairings": [], "show_transfers": false }));
     call(&main, "note_activity", json!({})).unwrap();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
     let h = app.handle().clone();
@@ -144,6 +151,9 @@ fn commands_work_through_the_capability_and_refuse_other_windows() {
         "pair_with_address",
         "set_auto_lock",
         "set_auto_accept",
+        "set_background",
+        "missed",
+        "leave",
     ] {
         let r = call(&other, cmd, json!({ "passphrase": PASS }));
         assert!(r.is_err(), "{cmd} must be refused for a window without the capability");
@@ -195,10 +205,13 @@ fn a_file_that_waits_for_its_device_holds_off_the_lock_only_if_chosen() {
         _ => None,
     });
     other.decide_pairing(theirs, true).unwrap();
-    // The window's side: pairing numbers count up from 1.
-    wait_for("this device's pairing request", || {
-        (1..=4u64).find(|n| call(&main, "decide_pairing", json!({ "pairingId": n, "approve": true })).is_ok())
+    // A window that opens later still learns of the request, until it is answered.
+    let mine = wait_for("this device's pairing request", || {
+        call(&main, "missed", json!({})).unwrap()["pairings"].get(0).cloned()
     });
+    assert_eq!((mine["type"].as_str(), mine["peer_name"].as_str()), (Some("pairing_confirm"), Some("Other")));
+    call(&main, "decide_pairing", json!({ "pairingId": mine["pairing_id"], "approve": true })).unwrap();
+    assert_eq!(call(&main, "missed", json!({})).unwrap()["pairings"], json!([]));
     let peer = wait_for("the pairing", || {
         call(&main, "peers", json!({})).unwrap().get(0).map(|p| p["device_id"].as_str().unwrap().to_owned())
     });
