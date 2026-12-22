@@ -45,6 +45,9 @@ pub struct EngineConfig {
     pub max_incoming_bytes: u64,
     /// Most concurrent incoming transfers from this peer (default 16).
     pub max_incoming: usize,
+    /// Most outgoing transfers offered at a time (default 16, what the peer keeps); the others
+    /// wait their turn, oldest first (QS-DOC-06 §7).
+    pub max_outgoing: usize,
     /// Chunk size for new outgoing transfers.
     pub chunk_size: u32,
 }
@@ -53,7 +56,7 @@ impl EngineConfig {
     /// Defaults for `me`.
     #[must_use]
     pub fn new(me: DeviceId) -> Self {
-        Self { me, max_incoming_bytes: 1 << 40, max_incoming: 16, chunk_size: DEFAULT_CHUNK_SIZE }
+        Self { me, max_incoming_bytes: 1 << 40, max_incoming: 16, max_outgoing: 16, chunk_size: DEFAULT_CHUNK_SIZE }
     }
 }
 
@@ -100,6 +103,13 @@ pub enum Notice {
         transfer_id: [u8; 32],
         /// Why.
         detail: String,
+    },
+    /// The peer offers more transfers than this device keeps at a time
+    /// ([`EngineConfig::max_incoming`]). The offer was left unanswered, not declined: the peer
+    /// offers it again in the next session.
+    OfferHeld {
+        /// Transfer id.
+        transfer_id: [u8; 32],
     },
     /// The peer accepted (or resumed) an outgoing transfer.
     Accepted {
@@ -168,6 +178,11 @@ pub enum Outgoing {
 }
 
 struct Sending {
+    /// Its place in line: transfers are offered in the order they were made. Not a time, so
+    /// setting the clock does not reorder them.
+    seq: u64,
+    /// Offered in this session.
+    offered: bool,
     offer: Vec<u8>,
     tk: Zeroizing<[u8; 32]>,
     keys: TransferKeys,
@@ -274,6 +289,7 @@ pub struct Engine {
     cfg: EngineConfig,
     peer: IdentityDocument,
     sending: BTreeMap<[u8; 32], Sending>,
+    next_seq: u64,
     receiving: BTreeMap<[u8; 32], Receiving>,
     assembling: HashMap<[u8; 32], Assembly>,
     finished: BTreeMap<[u8; 32], (Finished, u64)>,
@@ -292,6 +308,7 @@ impl Engine {
             cfg,
             peer,
             sending: BTreeMap::new(),
+            next_seq: 0,
             receiving: BTreeMap::new(),
             assembling: HashMap::new(),
             finished: BTreeMap::new(),
@@ -339,22 +356,20 @@ impl Engine {
         self.receiving.len()
     }
 
-    /// A session with the peer is up: re-offer every unfinished outgoing transfer, so the peer
-    /// can accept or resume it (QS-DOC-06 §3).
+    /// A session with the peer is up: re-offer the unfinished outgoing transfers, so the peer can
+    /// accept or resume them (QS-DOC-06 §3), at most [`EngineConfig::max_outgoing`] at a time.
     pub fn session_started(&mut self) {
         self.online = true;
         self.stray = 0;
         self.assembling.clear();
-        let ids: Vec<_> = self.sending.keys().copied().collect();
-        for id in ids {
-            if let Some(s) = self.sending.get_mut(&id) {
-                s.plan.clear();
-                s.leaves_sent.clear();
-                s.accepted = false;
-            }
-            self.queue_offer(&id);
+        for s in self.sending.values_mut() {
+            s.plan.clear();
+            s.leaves_sent.clear();
+            s.accepted = false;
+            s.offered = false;
         }
         self.rr.clear();
+        self.offer_waiting();
     }
 
     /// The session ended: everything in flight waits for the next session.
@@ -366,6 +381,7 @@ impl Engine {
         for s in self.sending.values_mut() {
             s.plan.clear();
             s.accepted = false;
+            s.offered = false;
             s.open = None;
         }
         // Partly received files are closed too, and reopened when data arrives again: no file
@@ -425,9 +441,12 @@ impl Engine {
             return Err(TransferError::Invalid("too many files in one transfer"));
         }
         let keys = TransferKeys::new(&tk, transfer_id, chunk_size, signed.mh());
+        let seq = self.take_seq();
         self.sending.insert(
             transfer_id,
             Sending {
+                seq,
+                offered: false,
                 offer,
                 tk,
                 keys,
@@ -442,10 +461,31 @@ impl Engine {
                 verified: BTreeSet::new(),
             },
         );
-        if self.online {
-            self.queue_offer(&transfer_id);
-        }
+        self.offer_waiting();
         Ok((transfer_id, sc.skipped))
+    }
+
+    fn take_seq(&mut self) -> u64 {
+        self.next_seq += 1;
+        self.next_seq
+    }
+
+    /// Offers the transfers waiting for their turn, oldest first, while fewer than
+    /// [`EngineConfig::max_outgoing`] are open. The peer keeps no more than that, so offers beyond
+    /// it would come to nothing (QS-DOC-06 §7).
+    fn offer_waiting(&mut self) {
+        if !self.online {
+            return;
+        }
+        let mut open = self.sending.values().filter(|s| s.offered).count();
+        while open < self.cfg.max_outgoing {
+            let next = self.sending.iter_mut().filter(|(_, s)| !s.offered).min_by_key(|(_, s)| s.seq);
+            let Some((id, s)) = next else { return };
+            s.offered = true;
+            let id = *id;
+            self.queue_offer(&id);
+            open += 1;
+        }
     }
 
     fn queue_offer(&mut self, id: &[u8; 32]) {
@@ -530,6 +570,7 @@ impl Engine {
             self.push_control(&Control::Cancel { transfer_id: *id, reason });
         }
         self.notices.push(Notice::Failed { transfer_id: *id, direction, reason, detail: detail.to_owned() });
+        self.offer_waiting();
     }
 
     fn stray(&mut self) -> Result<(), TransferError> {
@@ -579,6 +620,7 @@ impl Engine {
                 self.rr.retain(|x| x != &id);
                 self.finished.insert(id, (Finished::Completed, s.manifest.expires_at));
                 self.notices.push(Notice::Completed { transfer_id: id, direction: Direction::Send });
+                self.offer_waiting();
                 Ok(())
             }
             Control::Pause { .. } => {
@@ -639,6 +681,11 @@ impl Engine {
         }
         let Some(a) = self.assembling.remove(&id) else { return Ok(()) };
         match self.check_offer(&id, &a.bytes) {
+            // No room for it now. Declining would end the transfer for good at the sender;
+            // unanswered, it is offered again in the next session.
+            Ok(_) if self.receiving.len() >= self.cfg.max_incoming => {
+                self.notices.push(Notice::OfferHeld { transfer_id: id });
+            }
             Ok(signed) => self.offer_ready(id, signed, a.tk),
             Err(e) => {
                 let reason = match e {
@@ -662,9 +709,6 @@ impl Engine {
         let total: u64 = signed.manifest().entries.iter().map(|e| e.size).fold(0, u64::saturating_add);
         if total > self.cfg.max_incoming_bytes {
             return Err(TransferError::Invalid("over the size limit"));
-        }
-        if self.receiving.len() >= self.cfg.max_incoming {
-            return Err(TransferError::Invalid("too many incoming transfers"));
         }
         Ok(signed)
     }

@@ -24,7 +24,8 @@
 //! ```
 //!
 //! `have` is a bitmap: chunk `i` is bit `i mod 8` of byte `i / 8`. Offers still waiting for this
-//! user's decision are not saved: the sender offers them again.
+//! user's decision are not saved: the sender offers them again. `sends` are in the order they were
+//! made, which is the order they are offered in.
 //!
 //! Restoring checks what it can: the receiver re-verifies the sender's signature and the offer's
 //! limits, every leaf list against the signed Merkle root, and every chunk marked present against
@@ -46,7 +47,7 @@ use crate::manifest::{EntryKind, MAX_MANIFEST_BYTES, SignedManifest, chunk_len, 
 use crate::scan::Source;
 
 const VERSION: u16 = 1;
-/// Transfers of one kind kept per peer (a peer has at most 16 incoming at a time).
+/// Transfers of one kind kept per peer (at most 16 of them incoming).
 const MAX_ITEMS: usize = 4096;
 const MAX_PATH: usize = u16::MAX as usize;
 const MAX_LIST: usize = u32::MAX as usize;
@@ -255,7 +256,9 @@ impl Engine {
     /// on disk. A transfer whose paths are not UTF-8 is left out (it cannot resume).
     #[must_use]
     pub fn save(&self) -> Zeroizing<Vec<u8>> {
-        let sends: Vec<Vec<u8>> = self.sending.values().filter_map(|s| encode_send(s).ok()).collect();
+        let mut in_order: Vec<&Sending> = self.sending.values().collect();
+        in_order.sort_by_key(|s| s.seq);
+        let sends: Vec<Vec<u8>> = in_order.into_iter().filter_map(|s| encode_send(s).ok()).collect();
         let mut recvs = Vec::new();
         for r in self.receiving.values().filter(|r| r.state == RecvState::Receiving) {
             for st in &r.entries {
@@ -364,9 +367,12 @@ impl Engine {
             sources.push(Source { entry: e.clone(), path, leaves });
         }
         let keys = TransferKeys::new(&raw.tk, id, m.chunk_size, raw.signed.mh());
+        let seq = self.take_seq();
         self.sending.insert(
             id,
             Sending {
+                seq,
+                offered: false,
                 offer: raw.offer,
                 tk: raw.tk,
                 keys,
@@ -381,9 +387,7 @@ impl Engine {
                 verified: std::collections::BTreeSet::new(),
             },
         );
-        if self.online {
-            self.queue_offer(&id);
-        }
+        self.offer_waiting();
         Outcome::Resumed(sum)
     }
 

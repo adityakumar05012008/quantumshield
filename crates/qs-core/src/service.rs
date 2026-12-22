@@ -450,6 +450,7 @@ impl Inner {
         }
         self.pending_dirty.store(true, Ordering::Relaxed);
         let name = self.peer_name(peer);
+        let mut held = 0;
         for n in notices {
             match n {
                 Notice::OfferReceived(s) => {
@@ -484,6 +485,7 @@ impl Inner {
                     lock(&self.transfers).insert(s.transfer_id, (info.clone(), now));
                     self.emit(CoreEvent::Transfer(info));
                 }
+                Notice::OfferHeld { .. } => held += 1,
                 Notice::OfferRejected { transfer_id, detail } => {
                     self.log(
                         "security",
@@ -534,6 +536,12 @@ impl Inner {
                     );
                 }
             }
+        }
+        if held > 0 {
+            self.log(
+                "info",
+                format!("\"{name}\" offers more transfers than this device takes at a time: {held} follow later."),
+            );
         }
     }
 
