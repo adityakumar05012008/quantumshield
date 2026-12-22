@@ -73,6 +73,10 @@ pub fn decoders() -> Vec<Vec<u8>> {
     store.add(rec(a.doc())).unwrap();
     store.add(rec(b.doc())).unwrap();
     store.revoke(b.doc().device_id(), RevocationReason::LostOrStolen, 5).unwrap();
+    let plain = store.encode().unwrap().to_vec();
+    store.set_auto_accept(a.doc().device_id(), true).unwrap();
+    let auto_accept = store.encode().unwrap().to_vec();
+    store.set_label(a.doc().device_id(), Some("Studio Mac")).unwrap();
     vec![
         tagged(0, body(&ch)),
         tagged(1, body(&sh)),
@@ -87,6 +91,8 @@ pub fn decoders() -> Vec<Vec<u8>> {
         tagged(6, KwkHeader::OsKeystore { account: "qs1-kwk-00112233".into() }.to_bytes().unwrap()),
         tagged(6, KwkHeader::Passphrase { salt: [1; 16], params: KdfParams::DEFAULT }.to_bytes().unwrap()),
         tagged(7, WrappedFile { device_id: [3; 32], sealed: vec![0xEE; 80] }.to_bytes().unwrap()),
+        tagged(8, plain),
+        tagged(8, auto_accept),
         tagged(8, store.encode().unwrap().to_vec()),
         tagged(9, ch),
         tagged(9, sh),

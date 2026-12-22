@@ -781,6 +781,168 @@ async fn accepting_needs_room_on_the_disk() {
     b.shutdown().await;
 }
 
+/// Waits until transfer `id` is complete. Panics if the user is asked about it on the way.
+async fn arrives_unasked(rx: &mut Receiver<CoreEvent>, id: &str) -> qs_core::TransferInfo {
+    wait_for(rx, "a transfer saved without asking", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id => match &t.state {
+            TransferState::Completed => Some(t.clone()),
+            TransferState::Running => None,
+            other => panic!("the user would see {other:?}"),
+        },
+        _ => None,
+    })
+    .await
+}
+
+async fn asked_about(rx: &mut Receiver<CoreEvent>, id: &str) {
+    wait_for(rx, "a question", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id => match &t.state {
+            TransferState::AwaitingDecision => Some(()),
+            other => panic!("not asked: {other:?}"),
+        },
+        _ => None,
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_chosen_device_saves_without_asking_and_the_others_still_ask() {
+    let d = Dir::new("unasked");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "Bob").await;
+    let c = device(&d.0, "c", "Carol").await;
+    pair(&a, &b).await;
+    pair(&c, &b).await;
+    let b_id = b.me().device_id;
+    let choice = |core: &Core, name: &str| core.peers().into_iter().find(|p| p.name == name).unwrap().auto_accept;
+    assert!(!choice(&b, "Alice") && !choice(&b, "Carol"), "off for a newly paired device");
+    b.set_auto_accept(&a.me().device_id, true).unwrap();
+    assert!(choice(&b, "Alice") && !choice(&b, "Carol"));
+    assert!(b.log().iter().any(|l| l.level == "security" && l.message.contains("saved without asking")));
+    assert!(b.set_auto_accept("ffffffff", true).is_err(), "not a paired device");
+
+    let file = |name: &str| {
+        let p = d.0.join(name);
+        std::fs::write(&p, name).unwrap();
+        p
+    };
+    let mut eb = b.subscribe();
+    let id = a.send(&b_id, vec![file("photo.jpg")], String::new()).await.unwrap();
+    let t = arrives_unasked(&mut eb, &id).await;
+    let downloads = d.0.join("b/downloads");
+    assert_eq!(t.dest.as_deref(), downloads.to_str());
+    assert_eq!(std::fs::read(downloads.join("photo.jpg")).unwrap(), b"photo.jpg");
+    // A folder with nothing in it is complete as soon as it is accepted.
+    std::fs::create_dir_all(d.0.join("empty folder")).unwrap();
+    let id = a.send(&b_id, vec![d.0.join("empty folder")], String::new()).await.unwrap();
+    arrives_unasked(&mut eb, &id).await;
+    assert!(downloads.join("empty folder").is_dir());
+
+    // Still asked: a device without the choice, and anything that can run code.
+    let id = c.send(&b_id, vec![file("from-carol.txt")], String::new()).await.unwrap();
+    asked_about(&mut eb, &id).await;
+    let id = a.send(&b_id, vec![file("ok.txt"), file("run-me.command")], String::new()).await.unwrap();
+    asked_about(&mut eb, &id).await;
+    assert!(!downloads.join("ok.txt").exists(), "nothing of it is saved before the answer");
+    b.decline(&id).unwrap();
+
+    // The choice survives a restart, and switching it off asks again.
+    b.shutdown().await;
+    drop(b);
+    let b = Core::unlock(cfg(&d.0, "b"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    assert!(choice(&b, "Alice") && !choice(&b, "Carol"));
+    a.set_peer_address(&b_id, b.local_addr().unwrap()).unwrap();
+    let mut eb = b.subscribe();
+    let id = a.send(&b_id, vec![file("later.txt")], String::new()).await.unwrap();
+    arrives_unasked(&mut eb, &id).await;
+    b.set_auto_accept(&a.me().device_id, false).unwrap();
+    let id = a.send(&b_id, vec![file("ask-me.txt")], String::new()).await.unwrap();
+    asked_about(&mut eb, &id).await;
+    for x in [a, b, c] {
+        x.shutdown().await;
+    }
+}
+
+/// What this is for: files sent to a device that is switched off arrive on their own once it is
+/// back, however many there are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn everything_sent_to_a_device_while_it_was_off_arrives_by_itself() {
+    let d = Dir::new("while-off");
+    let a = device(&d.0, "a", "Alice").await;
+    let b = device(&d.0, "b", "Bob").await;
+    pair(&a, &b).await;
+    b.set_auto_accept(&a.me().device_id, true).unwrap();
+    let b_id = b.me().device_id;
+    b.shutdown().await;
+    drop(b);
+    let gone = async {
+        while a.peers()[0].connected {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), gone).await.expect("A sees B leave");
+
+    let mut sent = Vec::new();
+    for i in 0..40 {
+        let f = d.0.join(format!("photo {i}.jpg"));
+        std::fs::write(&f, pattern(10_000 + i, 7)).unwrap();
+        sent.push(a.send(&b_id, vec![f], String::new()).await.unwrap());
+    }
+    assert!(a.transfers().iter().all(|t| t.state == TransferState::WaitingForPeer));
+    // The sender restarts as well: the queue is kept.
+    a.shutdown().await;
+    drop(a);
+    let a = Core::unlock(cfg(&d.0, "a"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+
+    let b = Core::unlock(cfg(&d.0, "b"), Zeroizing::new(PASS.to_owned())).await.unwrap();
+    let mut eb = b.subscribe();
+    a.set_peer_address(&b_id, b.local_addr().unwrap()).unwrap();
+    let mut left: std::collections::HashSet<String> = sent.iter().cloned().collect();
+    wait_for(&mut eb, "all 40 transfers", |e| {
+        if let CoreEvent::Transfer(t) = e {
+            match &t.state {
+                TransferState::Completed => _ = left.remove(&t.id),
+                TransferState::Running => {}
+                other => panic!("the user would see {other:?}"),
+            }
+        }
+        left.is_empty().then_some(())
+    })
+    .await;
+    for i in 0..40 {
+        let got = std::fs::read(d.0.join(format!("b/downloads/photo {i}.jpg"))).unwrap();
+        assert_eq!(got, pattern(10_000 + i, 7));
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn saving_without_asking_needs_more_room_on_the_disk() {
+    let d = Dir::new("unasked-space");
+    let a = device(&d.0, "a", "Alice").await;
+    let mut c = cfg(&d.0, "b");
+    c.keep_free_unasked_bytes = u64::MAX / 2;
+    let b = Core::create(c, "Bob", Zeroizing::new(PASS.to_owned()), false).await.unwrap();
+    pair(&a, &b).await;
+    b.set_auto_accept(&a.me().device_id, true).unwrap();
+    let f = d.0.join("fits-if-you-say-so.txt");
+    std::fs::write(&f, b"x").unwrap();
+    let mut eb = b.subscribe();
+    let id = a.send(&b.me().device_id, vec![f], String::new()).await.unwrap();
+    asked_about(&mut eb, &id).await;
+    assert!(b.log().iter().any(|l| l.message.contains("Asking before saving") && l.message.contains("free")));
+    // The user may still say yes.
+    b.accept(&id, None).unwrap();
+    wait_for(&mut eb, "completion", |e| match e {
+        CoreEvent::Transfer(t) if t.id == id && t.state == TransferState::Completed => Some(()),
+        _ => None,
+    })
+    .await;
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
 /// Every event still buffered in `rx`, formatted. Panics if any were dropped.
 fn drain(rx: &mut Receiver<CoreEvent>) -> String {
     use tokio::sync::broadcast::error::TryRecvError;

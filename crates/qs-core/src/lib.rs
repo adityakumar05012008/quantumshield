@@ -58,6 +58,9 @@ pub struct Config {
     /// Free space to leave on the disk a transfer is saved to. Accepting needs the rest of the
     /// transfer plus this much; a transfer still running stops when less than half is left.
     pub keep_free_bytes: u64,
+    /// Free space to leave when a transfer is saved without asking ([`Core::set_auto_accept`]),
+    /// counting what the transfers still arriving need. With less, the user is asked.
+    pub keep_free_unasked_bytes: u64,
     /// Makes the socket for QUIC instead of binding `bind_ip` and `port`: for tests that put a
     /// simulated NAT in front of a device.
     #[doc(hidden)]
@@ -92,6 +95,7 @@ impl Config {
             low_memory_kdf: false,
             admission: qs_net::admission::Limits::default(),
             keep_free_bytes: 256 << 20,
+            keep_free_unasked_bytes: 2_000_000_000,
             socket: None,
         }
     }
@@ -156,6 +160,8 @@ pub struct PeerInfo {
     pub suite: String,
     /// When it was paired (Unix seconds).
     pub paired_at: u64,
+    /// Whether what it sends is saved without asking ([`Core::set_auto_accept`]).
+    pub auto_accept: bool,
     /// A session is up, or it announced itself on the LAN in the last 10 seconds.
     pub online: bool,
     /// A session is up.
