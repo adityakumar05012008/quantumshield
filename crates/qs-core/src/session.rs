@@ -29,7 +29,7 @@ use qs_proto::{
 use qs_transfer::Outgoing;
 use qs_transfer::messages::control_type;
 use quinn::{Connection, RecvStream, SendStream};
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use zeroize::Zeroizing;
 
 use crate::addr::link_local_scopes;
@@ -95,6 +95,7 @@ pub(crate) fn ensure_session(inner: Arc<Inner>, peer: DeviceId) {
         let st = lock(&inner.coord);
         (st.policy == PathPolicy::RelayAllowed && st.relay_link.is_some(), st.nat)
     };
+    let (late, turned_up) = oneshot::channel();
     let (addrs, reflexive, proven, nat, relay, line, pin) = {
         let mut peers = lock(&inner.peers);
         let Some(slot) = peers.get_mut(&peer) else { return };
@@ -109,6 +110,7 @@ pub(crate) fn ensure_session(inner: Arc<Inner>, peer: DeviceId) {
             return;
         }
         slot.connecting = true;
+        slot.late = Some(late);
         (slot.addrs.clone(), slot.reflexive.clone(), slot.proven, slot.nat, relay, line, slot.cert_fp)
     };
     // F9: tell the device first, through the coordination node if one is in use, so that it
@@ -117,11 +119,12 @@ pub(crate) fn ensure_session(inner: Arc<Inner>, peer: DeviceId) {
     tokio::spawn(async move {
         let known = Known { addrs: &addrs, reflexive: &reflexive, proven, nat, relay, line };
         let pairs = order(&known, my_nat, &link_local_scopes(), inner.node.is_ipv6());
-        let r = connect(inner.clone(), peer, pairs, pin).await;
+        let r = connect(inner.clone(), peer, pairs, turned_up, pin).await;
         let (failures, retry) = {
             let mut peers = lock(&inner.peers);
             let Some(s) = peers.get_mut(&peer) else { return };
             s.connecting = false;
+            s.late = None;
             let again = std::mem::take(&mut s.again);
             if r.is_err() {
                 // Back off, unless a reason to try at once came during the attempt
@@ -144,9 +147,15 @@ pub(crate) fn ensure_session(inner: Arc<Inner>, peer: DeviceId) {
     });
 }
 
-/// Connects to `peer`, trying `pairs` in parallel; the first attempt to complete QSH becomes the
-/// session.
-async fn connect(inner: Arc<Inner>, peer: DeviceId, pairs: Vec<Pair>, pin: Option<[u8; 48]>) -> Result<(), String> {
+/// Connects to `peer`, trying `pairs` in parallel, and `late` if it comes before that has failed;
+/// the first attempt to complete QSH becomes the session.
+async fn connect(
+    inner: Arc<Inner>,
+    peer: DeviceId,
+    pairs: Vec<Pair>,
+    late: oneshot::Receiver<Pair>,
+    pin: Option<[u8; 48]>,
+) -> Result<(), String> {
     if pairs.is_empty() {
         return Err("no address this device can use is known for it".into());
     }
@@ -161,10 +170,11 @@ async fn connect(inner: Arc<Inner>, peer: DeviceId, pairs: Vec<Pair>, pin: Optio
     };
     let race = Arc::new(Race::default());
     // The attempts' envelopes can reach the device in any order. Their counters come from one
-    // block (at most 8 addresses × 2 keys), which its 64-message replay window accepts in any
-    // order; counters read from the clock would not be (QS-DOC-05 §3.6).
+    // block (at most 8 addresses, the relay, the line and the late one, × 2 keys), which its
+    // 64-message replay window accepts in any order; counters read from the clock would not be
+    // (QS-DOC-05 §3.6).
     let per = keys.len() as u64;
-    let block = inner.counter.reserve(pairs.len() as u64 * per);
+    let block = inner.counter.reserve((pairs.len() as u64 + 1) * per);
     let mut started = 0;
     let began = Instant::now();
     let each = |pair| {
@@ -187,7 +197,8 @@ async fn connect(inner: Arc<Inner>, peer: DeviceId, pairs: Vec<Pair>, pin: Optio
     // one, whichever path it is reached by. Without a pin, it may be another device that now has
     // one of the old addresses.
     let stop = |e: &ConnectError| pin.is_some() && matches!(e, ConnectError::Refused);
-    let won = first(pairs, ATTEMPT_DELAY, each, stop, |r: &Ready| race.decide(Some(&r.conn))).await;
+    let late = async { late.await.ok() };
+    let won = first(pairs, late, ATTEMPT_DELAY, each, stop, |r: &Ready| race.decide(Some(&r.conn))).await;
     let Ready { conn, mut streams, hs, last } = match won {
         Ok(r) => r,
         Err(errors) => {

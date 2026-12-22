@@ -153,7 +153,9 @@ async fn reach(inner: &Arc<Inner>, addrs: &[SocketAddr], pin: Option<[u8; 48]>) 
             if race.register(&conn) { Ok(conn) } else { Err(()) }
         }
     };
-    let won = first(addrs, ATTEMPT_DELAY, each, |()| false, |c: &Connection| race.decide(Some(c))).await;
+    let won =
+        first(addrs, std::future::pending(), ATTEMPT_DELAY, each, |()| false, |c: &Connection| race.decide(Some(c)))
+            .await;
     if won.is_err() {
         race.decide(None);
     }

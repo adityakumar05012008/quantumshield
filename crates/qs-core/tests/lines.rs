@@ -282,6 +282,31 @@ async fn two_devices_that_send_at_once_share_one_session() {
     tokio::join!(a.shutdown(), b.shutdown());
 }
 
+/// A file sent right after the start first goes to the address known from before, where nobody
+/// answers any more. The line that comes up meanwhile joins that attempt, instead of waiting
+/// until it has failed: a phone that was asleep has only seconds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_line_that_comes_up_joins_the_attempt_that_is_running() {
+    let relay = TestRelay::start().await;
+    let d = Dir::new("joins");
+    paired_and_stopped(&d).await;
+    let (a, b) = tokio::join!(start(&d, "a", Some(&relay.relays)), start(&d, "b", Some(&relay.relays)));
+    assert!(peer(&a, &b).address.is_some(), "the old address is known");
+    let mut ea = a.subscribe();
+    let f = canary_file(&d.0, "soon.bin", 50_000);
+    let id = a.send(&b.me().device_id, vec![f], String::new()).await.unwrap();
+    let log = |e: &CoreEvent, start: &str| match e {
+        CoreEvent::Log(l) if l.message.starts_with(start) => Some(()),
+        _ => None,
+    };
+    wait_for(&mut ea, "the line", |e| log(e, "Found ")).await;
+    let t = Instant::now();
+    wait_for(&mut ea, "the session", |e| log(e, "Secure session ")).await;
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?} after the line was up", t.elapsed());
+    accept_and_wait(&b, &mut b.subscribe(), &id).await;
+    tokio::join!(a.shutdown(), b.shutdown());
+}
+
 /// On one network, a session uses the devices' own sockets, although a line is up as well.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn on_the_same_network_the_line_is_not_used() {

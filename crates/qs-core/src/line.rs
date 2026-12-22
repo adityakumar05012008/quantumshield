@@ -42,6 +42,7 @@ use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
+use crate::paths::Pair;
 use crate::service::{Inner, lock};
 use crate::{CoreEvent, InternetInfo, PathPolicy};
 
@@ -748,6 +749,7 @@ impl Keeper {
                 s.cert_fp = Some(m.cert_fp);
                 // Attempts that failed before say nothing about this path.
                 s.try_now();
+                s.try_also(Pair::Line(addr));
                 s.heard(now);
                 s.should_connect(now)
             })

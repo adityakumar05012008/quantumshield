@@ -21,6 +21,7 @@ use tokio::sync::{Notify, broadcast, oneshot, watch};
 use zeroize::Zeroizing;
 
 use crate::addr::local_addrs;
+use crate::paths::Pair;
 use crate::{
     Config, CoreError, CoreEvent, InviteInfo, LogEntry, ManualPairingInfo, MeInfo, NodeInfo, PathKind, PathPolicy,
     PeerInfo, ReceivedFile, SecurityLogInfo, TransferInfo, TransferState,
@@ -101,6 +102,8 @@ pub(crate) struct PeerSlot {
     pub next_try_ms: u64,
     /// A reason to try at once came while an attempt was running ([`PeerSlot::try_now`]).
     pub again: bool,
+    /// Where the running attempt takes one more way to the device ([`PeerSlot::try_also`]).
+    pub late: Option<oneshot::Sender<Pair>>,
     /// Where a direct session with the device last worked.
     pub proven: Option<SocketAddr>,
     /// Which of `addrs` it announced as the address its node sees.
@@ -158,6 +161,7 @@ impl PeerSlot {
             failures: 0,
             next_try_ms: 0,
             again: false,
+            late: None,
             proven: None,
             reflexive: Vec::new(),
             nat: qs_net::signal::NatMapping::Unknown,
@@ -189,6 +193,14 @@ impl PeerSlot {
         self.next_try_ms = 0;
         self.again = self.connecting;
         self.line_wanted.notify_one();
+    }
+
+    /// A new way to the device: the attempt that is running, if one is, takes it along, so that
+    /// it does not have to wait until addresses where nobody answers have timed out.
+    pub(crate) fn try_also(&mut self, pair: Pair) {
+        if let Some(late) = self.late.take() {
+            let _ = late.send(pair);
+        }
     }
 
     /// The device was heard from at `now`: a LAN beacon, or an announcement through the
