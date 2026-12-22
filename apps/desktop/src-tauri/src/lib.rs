@@ -12,7 +12,7 @@ use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use qs_core::{
-    Config, Core, CoreEvent, InviteInfo, LogEntry, ManualPairingInfo, MeInfo, NodeInfo, PathPolicy, PeerInfo,
+    Config, Core, CoreEvent, InviteInfo, LogEntry, ManualPairingInfo, MeInfo, NodeInfo, PathPolicy, PeerInfo, Relays,
     SecurityLogInfo, TransferInfo, TransferState,
 };
 use qs_identity::RevocationReason;
@@ -47,11 +47,12 @@ struct AppState {
     data_dir: PathBuf,
     download_dir: PathBuf,
     low_memory_kdf: bool,
+    internet: Relays,
     autolock: autolock::AutoLock,
     settings: settings::Settings,
 }
 
-/// Where the app keeps its identity and saves received files.
+/// Where the app keeps its identity and saves received files, and what tests set differently.
 #[derive(Clone, Debug)]
 pub struct Dirs {
     /// Identity, keys and trust store.
@@ -60,6 +61,9 @@ pub struct Dirs {
     pub download_dir: PathBuf,
     /// Argon2id at the floor parameters (tests only).
     pub low_memory_kdf: bool,
+    /// The relay servers through which paired devices on other networks are found: the public
+    /// ones (QS-DOC-05 §12), which tests must not contact.
+    pub internet: Relays,
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -75,6 +79,7 @@ impl AppState {
             data_dir: d.data_dir,
             download_dir: d.download_dir,
             low_memory_kdf: d.low_memory_kdf,
+            internet: d.internet,
         }
     }
 
@@ -94,6 +99,7 @@ impl AppState {
     fn config(&self) -> Config {
         let mut c = Config::new(self.data_dir.clone(), self.download_dir.clone());
         c.low_memory_kdf = self.low_memory_kdf;
+        c.internet = Some(self.internet.clone());
         c
     }
 }
@@ -539,6 +545,12 @@ async fn set_relay_allowed(state: State<'_, AppState>, allowed: bool) -> CmdResu
     state.core().await?.set_path_policy(policy).map_err(|e| e.0)
 }
 
+/// Whether paired devices on other networks are found through the public relay servers.
+#[tauri::command]
+async fn set_internet(state: State<'_, AppState>, on: bool) -> CmdResult<NodeInfo> {
+    state.core().await?.set_internet(on).map_err(|e| e.0)
+}
+
 /// Development builds only: `QS_DATA_DIR` keeps the identity (and received files) in another
 /// folder, so a second copy can run beside an installed one without touching its identity.
 /// Release builds ignore it.
@@ -575,14 +587,15 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>, dirs: Option<Dirs>) -> Build
     let builder = match dirs {
         Some(d) => builder.manage(AppState::new(d)),
         None => builder.setup(|app| {
-            let dirs = match dev_data_dir() {
-                Some(data_dir) => Dirs { download_dir: data_dir.join("Downloads"), data_dir, low_memory_kdf: false },
+            let (data_dir, download_dir) = match dev_data_dir() {
+                Some(data_dir) => (data_dir.clone(), data_dir.join("Downloads")),
                 None => {
                     let data_dir = app.path().app_data_dir()?;
                     let download_dir = received_files_dir(app.handle(), &data_dir);
-                    Dirs { data_dir, download_dir, low_memory_kdf: false }
+                    (data_dir, download_dir)
                 }
             };
+            let dirs = Dirs { data_dir, download_dir, low_memory_kdf: false, internet: Relays::public() };
             #[cfg(target_os = "ios")]
             {
                 let data_dir = dirs.data_dir.clone();
@@ -632,6 +645,7 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>, dirs: Option<Dirs>) -> Build
         set_node,
         set_node_enabled,
         set_relay_allowed,
+        set_internet,
         pick_files,
     ])
 }

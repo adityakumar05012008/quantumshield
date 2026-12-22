@@ -1,5 +1,5 @@
 //! Lines between two endpoints in this process, through iroh's own relay server on loopback.
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code
 
 mod common;
 

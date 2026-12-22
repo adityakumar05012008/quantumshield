@@ -340,6 +340,15 @@ fn node_setting() {
         assert!(!out.status.success(), "{bad:?}");
     }
     assert!(run_ok(&d.0, PASS_A, &["node", "--remove"]).contains("no coordination node"));
+    // Devices on other networks with nothing to set up: on from the start, off in strict mode.
+    assert!(run_ok(&d.0, PASS_A, &["internet"]).contains("found through public relay servers"));
+    assert!(run_ok(&d.0, PASS_A, &["node", "--relay", "off"]).contains("no relay is contacted"));
+    assert!(run_ok(&d.0, PASS_A, &["internet"]).contains("strict mode is on"));
+    assert!(run_ok(&d.0, PASS_A, &["internet", "--off"]).contains("no public relay server is contacted"));
+    assert!(run_ok(&d.0, PASS_A, &["node", "--relay", "on"]).contains("relay: allowed"));
+    assert!(run_ok(&d.0, PASS_A, &["internet"]).contains("not looked for"), "kept");
+    assert!(run_ok(&d.0, PASS_A, &["internet", "--on"]).contains("found through public relay servers"));
+    assert!(!qs(&d.0, PASS_A, &["internet", "--on", "--off"]).limited().status.success());
     let out = qs(&d.0, PASS_A, &["node", "--on"]).limited();
     assert!(!out.status.success(), "nothing to switch on");
 }

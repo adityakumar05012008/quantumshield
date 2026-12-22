@@ -48,7 +48,9 @@ use crate::{CoreEvent, InternetInfo, PathPolicy};
 /// Most devices a line is kept to: those dealt with last.
 const MAX_LINES: usize = 8;
 /// How often the set of lines and this device's network are looked at.
-const LOOK_EVERY: Duration = Duration::from_secs(5);
+/// Android wakes a sleeping phone for 15 seconds at a time (`Background.kt`), in which it has to
+/// notice that, find a relay and call.
+const LOOK_EVERY: Duration = Duration::from_secs(3);
 /// How often one line looks at its own state.
 const TICK: Duration = Duration::from_secs(2);
 /// If more time than this passed between two looks, the device slept or the system had stopped

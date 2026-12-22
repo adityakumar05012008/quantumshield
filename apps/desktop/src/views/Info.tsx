@@ -301,13 +301,26 @@ function nodeHost(address: string): string {
   return address.replace(/^qsnode:\/\//i, "").split("/")[0] ?? address;
 }
 
+/** How finding paired devices on other networks does. */
+function internetText({ internet, state }: NodeInfo): string {
+  switch (internet.state) {
+    case "ready":
+      return "On. Your paired devices can find this one from any network.";
+    case "idle":
+      return "On. It starts working when you pair a device.";
+    case "connecting":
+      return "Connecting…";
+    case "unreachable":
+      return internet.problem ?? "No relay server answers.";
+    default:
+      if (internet.enabled) return "Off, because strict mode is on.";
+      return state === "connected" ? "Off." : "Off. Your devices find each other only on the same network.";
+  }
+}
+
 /** What the NAT check found, and what it means for direct connections. */
 function natText(info: NodeInfo): string {
-  const relay = info.relay
-    ? " If none works, sessions go through the node's relay."
-    : info.relay_allowed
-      ? ""
-      : " Strict mode is on, so the relay is not used.";
+  const relay = info.relay ? " If none works, sessions go through a relay." : "";
   switch (info.nat) {
     case "none":
       return "That is this device's own address: no address translation in the way.";
@@ -320,8 +333,8 @@ function natText(info: NodeInfo): string {
   }
 }
 
-/** The coordination node, through which paired devices on different networks find each other. */
-function NodeSetting() {
+/** How paired devices on different networks find each other: by themselves, and with a coordination node if the user has one. */
+function OtherNetworks() {
   const [info, setInfo] = useState<NodeInfo | null>(null);
   const [text, setText] = useState("");
   const [error, setError] = useState("");
@@ -363,7 +376,7 @@ function NodeSetting() {
   const status = !info?.address
     ? ""
     : !info.enabled || info.state === "off"
-      ? "Off. Your devices find each other only on the same network."
+      ? "Off. The node is not used."
       : info.state === "connected"
         ? `Connected to the node at ${nodeHost(info.address)}.`
         : info.state === "connecting"
@@ -373,48 +386,35 @@ function NodeSetting() {
     <div>
       <h3>Devices on other networks</h3>
       <div className="stack">
-        {info?.address ? (
+        {info?.internet.available && (
           <>
-            <p className={info.state === "unreachable" && info.enabled ? "error" : undefined}>{status}</p>
-            {info.observed && info.enabled && (
-              <p className="hint">
-                The node sees this device at <span className="mono">{info.observed}</span>.{" "}
-                {natText(info)}
-              </p>
-            )}
-            {info.check && info.enabled && <p className="error">{info.check}</p>}
-            <div className="row">
-              <button disabled={busy} onClick={() => void change(() => api.setNodeEnabled(!info.enabled))}>
-                {info.enabled ? "Turn off" : "Turn on"}
-              </button>
-              <button disabled={busy} onClick={() => void change(() => api.setNode(null))}>
-                Remove node
-              </button>
-            </div>
-          </>
-        ) : (
-          <>
-            <p>
-              Your devices find each other on the same network by themselves. To reach them on other networks (home and work, or
-              mobile data), join a coordination node that someone you trust runs: paste its address here, on each of your devices.
-            </p>
-            <div className="row">
+            <label className="checkbox">
               <input
-                className="grow mono"
-                placeholder="qsnode://…"
-                value={text}
-                spellCheck={false}
-                autoCapitalize="off"
-                autoCorrect="off"
-                onChange={(e) => setText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && text.trim()) void change(() => api.setNode(text));
+                type="checkbox"
+                checked={info.internet.enabled}
+                disabled={busy}
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  void change(() => api.setInternet(on));
                 }}
               />
-              <button className="primary" disabled={busy || !text.trim()} onClick={() => void change(() => api.setNode(text))}>
-                Join
-              </button>
-            </div>
+              <span>Connect to my paired devices on any network, over the internet</span>
+            </label>
+            <p className={info.internet.state === "unreachable" ? "error" : undefined}>{internetText(info)}</p>
+            <p className="hint">
+              There is nothing to set up: no account, no address and no server of your own. QuantumShield has to be open and
+              unlocked on both devices. Files go straight between them where their networks allow it. Where they do not, a relay
+              server passes the encrypted connection on, at about 1 Mbit/s: a 100 MB file then takes about a quarter of an hour.
+            </p>
+            <details>
+              <summary>Who runs the relay servers, and what they see</summary>
+              <p className="hint">
+                They are public servers run by n0, who make the iroh network library this uses: {info.internet.relays.join(", ")}.
+                They are free, and nobody promises that they always work. They see your devices&apos; internet addresses, when they
+                are online and how much they send. They cannot read anything, change it unnoticed, or pass as one of your devices.
+                Turned off, or in strict mode, this device does not contact them.
+              </p>
+            </details>
           </>
         )}
         {info && (
@@ -423,21 +423,73 @@ function NodeSetting() {
               type="checkbox"
               checked={!info.relay_allowed}
               disabled={busy}
-              onChange={(e) => void change(() => api.setRelayAllowed(!e.target.checked))}
+              onChange={(e) => {
+                const strict = e.target.checked;
+                void change(() => api.setRelayAllowed(!strict));
+              }}
             />
             <span>
-              Strict mode: direct connections only. When no direct path works, transfers wait instead of going through the
-              node&apos;s relay.
+              Strict mode: direct connections only. No relay server is contacted, so devices on other networks are not found by
+              themselves, and transfers wait until a direct path works.
             </span>
           </label>
         )}
         {error && <p className="error">{error}</p>}
-        <p className="hint">
-          The node passes sealed messages between your paired devices, so they learn where to connect. It cannot read or change
-          them, and cannot pass as one of your devices; it does see their internet addresses and when they are online. Files go
-          straight between the devices when the networks allow it. When they do not, the node can relay the devices&apos; encrypted
-          connection: it carries packets it cannot read, and sees how much is sent and when. The relay may be slower.
-        </p>
+        <details open={!!info?.address}>
+          <summary>Use a coordination node of your own</summary>
+          <div className="stack">
+            {info?.address ? (
+              <>
+                <p className={info.state === "unreachable" && info.enabled ? "error" : undefined}>{status}</p>
+                {info.observed && info.enabled && (
+                  <p className="hint">
+                    The node sees this device at <span className="mono">{info.observed}</span>.{" "}
+                    {natText(info)}
+                  </p>
+                )}
+                {info.check && info.enabled && <p className="error">{info.check}</p>}
+                <div className="row">
+                  <button disabled={busy} onClick={() => void change(() => api.setNodeEnabled(!info.enabled))}>
+                    {info.enabled ? "Turn off" : "Turn on"}
+                  </button>
+                  <button disabled={busy} onClick={() => void change(() => api.setNode(null))}>
+                    Remove node
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p>
+                  You do not need this. If you or someone you trust runs a QuantumShield coordination node, paste its address here, on
+                  each of your devices: they then find each other through it as well.
+                </p>
+                <div className="row">
+                  <input
+                    className="grow mono"
+                    placeholder="qsnode://…"
+                    value={text}
+                    spellCheck={false}
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    onChange={(e) => setText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && text.trim()) void change(() => api.setNode(text));
+                    }}
+                  />
+                  <button className="primary" disabled={busy || !text.trim()} onClick={() => void change(() => api.setNode(text))}>
+                    Join
+                  </button>
+                </div>
+              </>
+            )}
+            <p className="hint">
+              The node passes sealed messages between your paired devices, so they learn where to connect. It cannot read or change
+              them, and cannot pass as one of your devices; it does see their internet addresses and when they are online. Files go
+              straight between the devices when the networks allow it. When they do not, the node can relay the devices&apos; encrypted
+              connection: it carries packets it cannot read, and sees how much is sent and when. The relay may be slower.
+            </p>
+          </div>
+        </details>
       </div>
     </div>
   );
@@ -484,7 +536,7 @@ export function ThisDevice({ me, downloadDir, onLock }: { me: MeInfo; downloadDi
             )}
             <p className="hint">
               QUIC over UDP, TLS 1.3 with X25519MLKEM768. If another device cannot find this one, enter one of these under its
-              Devices → Set address. With Tailscale on, its address (100.x.x.x) is listed too, for devices on other networks.
+              Devices → Set address. With Tailscale on, its address (100.x.x.x) is listed too.
             </p>
           </div>
           <div>
@@ -504,7 +556,7 @@ export function ThisDevice({ me, downloadDir, onLock }: { me: MeInfo; downloadDi
             )}
           </div>
         </div>
-        <NodeSetting />
+        <OtherNetworks />
         <div>
           <h3>Received files go to</h3>
           <p className="mono">{shownFolder(downloadDir)}</p>

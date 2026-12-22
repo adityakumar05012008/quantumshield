@@ -592,7 +592,7 @@ async fn whoever_is_in_the_middle_of_a_line_sees_only_sealed_packets() {
     assert_eq!(got, std::fs::read(d.0.join("spoiled.bin")).unwrap());
     assert_eq!((sessions(&a), sessions(&b)), (1, 1), "the same session all the time");
 
-    let seen = middle.seen.lock().unwrap();
+    let seen = std::mem::take(&mut *middle.seen.lock().unwrap());
     assert!(seen.iter().map(Vec::len).sum::<usize>() > 800 << 10, "everything went through the middle");
     let (alice, bob) = (hex_decode(&a.me().device_id).unwrap(), hex_decode(&b.me().device_id).unwrap());
     for p in seen.iter() {
@@ -604,6 +604,5 @@ async fn whoever_is_in_the_middle_of_a_line_sees_only_sealed_packets() {
         assert!((1..=1500).contains(&p.len()), "a packet of {} bytes", p.len());
         assert!(p[0] & 0x80 == 0 || p.get(1..5) == Some(&[0, 0, 0, 1][..]), "not QUIC version 1");
     }
-    drop(seen);
     tokio::join!(a.shutdown(), b.shutdown());
 }

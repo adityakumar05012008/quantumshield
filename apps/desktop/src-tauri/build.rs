@@ -41,6 +41,7 @@ fn main() {
         "set_node",
         "set_node_enabled",
         "set_relay_allowed",
+        "set_internet",
         "pick_files",
     ];
     tauri_build::try_build(

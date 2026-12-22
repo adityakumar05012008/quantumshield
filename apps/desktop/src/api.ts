@@ -39,7 +39,7 @@ export interface PeerInfo {
   /** Where the session runs while one is up, otherwise the newest address known. */
   address: string | null;
   /** How the session reaches the device, while one is up. */
-  path: "direct_ipv6" | "direct_ipv4" | "relayed" | null;
+  path: "direct_ipv6" | "direct_ipv4" | "relayed" | "public_relay" | null;
   /** The session's round-trip time in milliseconds, while one is up. */
   rtt_ms: number | null;
   /** Why no session can start while the device is online, if the policy or the node is the reason. */
@@ -142,8 +142,21 @@ export interface ManualPairingInfo {
   expires_at: number;
 }
 
-/** The coordination node, through which paired devices on different networks find each other. */
+/** How paired devices on other networks are found with nothing to set up: through public relay servers. */
+export interface InternetInfo {
+  available: boolean;
+  /** Switched on, as it is from the start. */
+  enabled: boolean;
+  /** "idle": no device is paired. "off": switched off, or strict mode is on. */
+  state: "off" | "idle" | "connecting" | "ready" | "unreachable";
+  /** The relay servers' host names. */
+  relays: string[];
+  problem: string | null;
+}
+
+/** How this device reaches others on other networks: by itself, and through a coordination node if one is set. */
 export interface NodeInfo {
+  internet: InternetInfo;
   /** `qsnode://host:port/fingerprint`, or null when no node is set. */
   address: string | null;
   enabled: boolean;
@@ -230,6 +243,7 @@ export const api = {
   setNodeEnabled: (enabled: boolean) => invoke<NodeInfo>("set_node_enabled", { enabled }),
   /** False: strict mode, direct paths only. */
   setRelayAllowed: (allowed: boolean) => invoke<NodeInfo>("set_relay_allowed", { allowed }),
+  setInternet: (on: boolean) => invoke<NodeInfo>("set_internet", { on }),
 };
 
 export function onCoreEvent(handler: (e: CoreEvent) => void): Promise<UnlistenFn> {

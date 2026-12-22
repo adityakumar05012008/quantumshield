@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use qs_core::{Config, Core, CoreEvent, PathKind, PathPolicy, TransferInfo, TransferState};
+use qs_core::{Config, Core, CoreEvent, PathKind, PathPolicy, Relays, TransferInfo, TransferState};
 use qs_crypto::sig::SigAlg;
 use qs_identity::{Install, RevocationReason, Unlock, hex};
 use qs_proto::Suite;
@@ -33,12 +33,15 @@ usage: qs <command> --dir DIR [options]
   rename   PEER [NAME...]                            your own name for a paired device
                                                      (no NAME: back to the name it gave itself)
   revoke   PEER [--reason lost|compromised|removed]  revoke a paired device (permanent)
-  node     [ADDRESS | --on | --off | --remove]       devices on other networks: use the
+  internet [--on | --off]                            whether paired devices on other networks are
+                                                     found, through public relay servers, which
+                                                     cannot read anything; on from the start
+  node     [ADDRESS | --on | --off | --remove]       not needed for that: also use the
            [--relay on|off]                          coordination node at ADDRESS
                                                      (qsnode://HOST:PORT/FINGERPRINT), switch
                                                      it on or off, or remove it; alone, show it.
                                                      --relay off: strict mode, direct paths
-                                                     only (no sessions through the node's relay)
+                                                     only; no relay of any kind is contacted
 
   invite   [--yes]                                   show an invitation; pair with one device
   invite   --by-address [--yes]                      fallback without an invitation: wait 10
@@ -55,7 +58,8 @@ usage: qs <command> --dir DIR [options]
   run                                                interactive console (type `help`)
 
 Network options: --port N (default 47801), --bind IP (default all interfaces; 127.0.0.1 for
-a same-machine demo), --no-discovery, --download DIR (default DIR/downloads).
+a same-machine demo, without relay servers), --no-discovery, --download DIR (default
+DIR/downloads).
 PEER is a device-ID prefix (at least 4 hex digits) from `qs peers`.
 Passphrase: QS_PASSPHRASE, or --passphrase-stdin.";
 
@@ -140,6 +144,10 @@ impl Args {
         }
         if self.flag("--no-discovery") {
             cfg.presence = None;
+        }
+        // Bound to this machine alone, it is not to be found from other networks either.
+        if !cfg.bind_ip.is_loopback() {
+            cfg.internet = Some(Relays::public());
         }
         cfg.low_memory_kdf = self.flag("--low-memory");
         Ok(cfg)
@@ -252,6 +260,31 @@ fn cmd_rename(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
+fn cmd_internet(args: &Args) -> Result<(), String> {
+    let (on, off) = (args.flag("--on"), args.flag("--off"));
+    if (on && off) || !args.positional.is_empty() {
+        return Err(format!("internet takes --on or --off\n\n{USAGE}"));
+    }
+    let mut install = args.unlock_files()?;
+    if on || off {
+        qs_core::store_internet(&mut install, on).map_err(|e| e.0)?;
+    }
+    let strict = qs_core::stored_path_policy(&mut install).map_err(|e| e.0)? == PathPolicy::DirectOnly;
+    let what = "paired devices on other networks";
+    match qs_core::stored_internet(&mut install).map_err(|e| e.0)? {
+        true if strict => println!("{what}: not looked for, as strict mode is on (`qs node --relay on` ends it)"),
+        true => {
+            println!("{what}: found through public relay servers, which cannot read anything:");
+            println!("  {}", Relays::public().hosts().join(", "));
+        }
+        false => println!("{what}: not looked for; no public relay server is contacted"),
+    }
+    if on || off {
+        println!("used from the next start of `qs send`, `qs receive` or `qs run`");
+    }
+    Ok(())
+}
+
 fn cmd_node(args: &Args) -> Result<(), String> {
     let relay = match args.get("--relay") {
         None => None,
@@ -280,15 +313,17 @@ fn cmd_node(args: &Args) -> Result<(), String> {
         (None, _) => {}
     }
     match qs_core::stored_node(&mut install).map_err(|e| e.0)? {
-        None => println!("no coordination node: devices find each other on the same network only"),
+        None => println!("no coordination node"),
         Some((address, true)) => println!("coordination node: {address} (on)"),
         Some((address, false)) => println!("coordination node: {address} (off)"),
     }
     match qs_core::stored_path_policy(&mut install).map_err(|e| e.0)? {
         PathPolicy::RelayAllowed => {
-            println!("relay: allowed when no direct path works (the node carries encrypted packets it cannot read)")
+            println!("relay: allowed when no direct path works (it carries encrypted packets it cannot read)")
         }
-        PathPolicy::DirectOnly => println!("relay: off (strict mode): direct paths only; transfers wait for one"),
+        PathPolicy::DirectOnly => {
+            println!("relay: off (strict mode): direct paths only, and no relay is contacted; transfers wait for one")
+        }
     }
     if changes > 0 || relay.is_some() {
         println!("used from the next start of `qs send`, `qs receive` or `qs run`");
@@ -454,7 +489,7 @@ async fn cmd_send(args: &Args) -> Result<(), String> {
             () = &mut give_up, if !reached => {
                 let _ = core.cancel(&id);
                 core.shutdown().await;
-                return Err(format!("the device was not reached within {wait} s (is it running and on this network?)"));
+                return Err(format!("the device was not reached within {wait} s (is it running, and are both devices online?)"));
             }
         };
         match ev {
@@ -561,7 +596,8 @@ commands:
   send PEER PATH...          send files or folders
   accept ID [DIR] | decline ID | cancel ID
   transfers                  all transfers
-  address PEER IP[:PORT]     where to reach a device that LAN discovery cannot see
+  internet [on|off]          whether paired devices on other networks are found
+  address PEER IP[:PORT]     where to reach a device that is not found by itself
   rename PEER [NAME...]      your own name for a device (no NAME: its own name again)
   revoke PEER                revoke a device (permanent)
   log                        activity and security log
@@ -623,6 +659,23 @@ async fn cmd_run(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
+fn print_internet(info: &qs_core::NodeInfo) {
+    let i = &info.internet;
+    let state = match i.state {
+        "ready" => "on; paired devices can find this one",
+        "idle" => "on; starts when a device is paired",
+        "connecting" => "on; connecting to a relay server",
+        "unreachable" => "on, but no relay server can be reached",
+        _ if !i.available => "not with --bind 127.0.0.1",
+        _ if i.enabled => "off, as strict mode is on",
+        _ => "off",
+    };
+    println!("devices on other networks: {state}");
+    if let Some(p) = &i.problem {
+        println!("  {p}");
+    }
+}
+
 fn full_id(core: &Core, prefix: &str) -> Result<String, String> {
     let p = prefix.to_lowercase();
     let v: Vec<String> = core.transfers().into_iter().map(|t| t.id).filter(|id| id.starts_with(&p)).collect();
@@ -649,12 +702,14 @@ async fn run_command(core: &Core, w: &[&str]) -> Result<(), String> {
             }
             for p in peers {
                 let status = match (p.connected, p.path, p.rtt_ms) {
-                    (true, Some(PathKind::Relayed), Some(rtt)) => {
-                        format!("connected (through the node's relay, which cannot read it, {rtt:.1} ms)")
-                    }
                     (true, Some(path), Some(rtt)) => {
-                        let ip = if path == PathKind::DirectIpv6 { "IPv6" } else { "IPv4" };
-                        format!("connected (direct, {ip}, {rtt:.1} ms)")
+                        let how = match path {
+                            PathKind::DirectIpv6 => "direct, IPv6",
+                            PathKind::DirectIpv4 => "direct, IPv4",
+                            PathKind::Relayed => "through the node's relay, which cannot read it",
+                            PathKind::PublicRelay => "through a public relay, which cannot read it",
+                        };
+                        format!("connected ({how}, {rtt:.1} ms)")
                     }
                     (true, ..) => "connected".to_owned(),
                     _ if p.online => match &p.blocked {
@@ -710,6 +765,8 @@ async fn run_command(core: &Core, w: &[&str]) -> Result<(), String> {
                 println!("{}", describe(&t));
             }
         }
+        ["internet"] => print_internet(&core.node_info()),
+        ["internet", what @ ("on" | "off")] => print_internet(&core.set_internet(*what == "on").map_err(e)?),
         ["address", peer, addr] => {
             core.set_peer_address(peer, qs_core::parse_address(addr).ok_or("need IP or IP:PORT")?).map_err(e)?;
         }
@@ -734,6 +791,7 @@ fn run() -> Result<(), String> {
         "peers" => cmd_peers(&args),
         "rename" => cmd_rename(&args),
         "revoke" => cmd_revoke(&args),
+        "internet" => cmd_internet(&args),
         "node" => cmd_node(&args),
         "invite" => runtime()?.block_on(cmd_invite(&args)),
         "join" => runtime()?.block_on(cmd_join(&args)),

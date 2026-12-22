@@ -31,11 +31,16 @@ export function AddDevice({
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
   const [scanning, setScanning] = useState(false);
+  /** The other device can be on another network. */
+  const [anywhere, setAnywhere] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
+  }, []);
+  useEffect(() => {
+    api.nodeInfo().then((i) => setAnywhere(i.internet.state !== "off")).catch(() => {});
   }, []);
   // The camera closes with this dialog, for example when the app locks itself.
   useEffect(() => closeCamera, []);
@@ -262,8 +267,9 @@ export function AddDevice({
             <button onClick={cancelInvite}>Cancel invitation</button>
           </div>
           <p className="muted">
-            <Spinner /> Waiting for the other device. Both devices must be on the same network. You will be asked to compare
-            fingerprints.
+            <Spinner /> Waiting for the other device.{" "}
+            {anywhere ? "It can be on this network or on any other." : "Both devices must be on the same network."} You will be
+            asked to compare fingerprints.
           </p>
         </div>
       )}
