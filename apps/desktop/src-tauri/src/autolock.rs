@@ -1,40 +1,27 @@
 //! Locks the service after a time without use.
 //!
 //! "Use" is the user working in the window (the web view reports it, at most every 15 seconds)
-//! or unlocking. A transfer that is running holds the lock off; offers and pairing requests
-//! that wait do not, so a waiting offer cannot keep the keys in memory for days. Locking is the
-//! same as choosing Lock: the service stops and the unlocked keys are forgotten.
+//! or unlocking. A transfer that is running holds the lock off. If the user chose so, something
+//! they sent that still waits for its device does too, until it is delivered, cancelled or
+//! expires (7 days). Nothing that another device starts and that has not begun to move can hold it
+//! off: a waiting offer or pairing request cannot keep the keys in memory. Locking is the same as
+//! choosing Lock: the service stops and the unlocked keys are forgotten.
 //!
 //! The time is measured with the wall clock, so time asleep counts: a laptop that slept past the
 //! limit locks as soon as it wakes.
 
-use std::io::Write;
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use qs_core::TransferState;
-use serde::{Deserialize, Serialize};
+use qs_core::{TransferInfo, TransferState};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use crate::{AppState, EVENT, background};
 
-/// The choices offered, in minutes; 0 is never.
-pub(crate) const CHOICES: [u32; 6] = [0, 5, 15, 30, 60, 240];
-/// Used when nothing (or something unreadable) is saved.
-pub(crate) const DEFAULT_MINUTES: u32 = 30;
-/// Not secret; kept with the identity, owner-only.
-const FILE: &str = "app-settings.json";
 const CHECK_EVERY: Duration = Duration::from_secs(10);
 
-#[derive(Serialize, Deserialize)]
-struct Saved {
-    auto_lock_minutes: u32,
-}
-
-/// The setting and the time of last use.
+/// The time of last use.
 pub(crate) struct AutoLock {
-    minutes: AtomicU32,
     last_use_ms: AtomicU64,
     watching: AtomicBool,
 }
@@ -44,28 +31,25 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 /// Whether to lock now.
-pub(crate) fn due(minutes: u32, idle_ms: u64, transfer_running: bool) -> bool {
-    minutes != 0 && !transfer_running && idle_ms >= u64::from(minutes) * 60_000
+fn due(minutes: u32, idle_ms: u64, held: bool) -> bool {
+    minutes != 0 && !held && idle_ms >= u64::from(minutes) * 60_000
+}
+
+/// Whether a transfer holds the lock off: one that is running, or with `wait_for_sends` one this
+/// user sent that has not reached its device and still can.
+fn holds(t: &TransferInfo, wait_for_sends: bool, now_ms: u64) -> bool {
+    match t.state {
+        TransferState::Running => true,
+        TransferState::WaitingForPeer | TransferState::Offered => {
+            wait_for_sends && t.direction == "send" && now_ms < t.expires_at
+        }
+        _ => false,
+    }
 }
 
 impl AutoLock {
-    /// The saved setting, or the default if none can be read.
-    pub(crate) fn load(data_dir: &Path) -> Self {
-        let minutes = std::fs::read(data_dir.join(FILE))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Saved>(&b).ok())
-            .map(|s| s.auto_lock_minutes)
-            .filter(|m| CHOICES.contains(m))
-            .unwrap_or(DEFAULT_MINUTES);
-        Self {
-            minutes: AtomicU32::new(minutes),
-            last_use_ms: AtomicU64::new(now_ms()),
-            watching: AtomicBool::new(false),
-        }
-    }
-
-    pub(crate) fn minutes(&self) -> u32 {
-        self.minutes.load(Ordering::Relaxed)
+    pub(crate) fn new() -> Self {
+        Self { last_use_ms: AtomicU64::new(now_ms()), watching: AtomicBool::new(false) }
     }
 
     /// The user did something.
@@ -73,36 +57,9 @@ impl AutoLock {
         self.last_use_ms.store(now_ms(), Ordering::Relaxed);
     }
 
-    /// Changes and saves the setting.
-    pub(crate) fn set(&self, data_dir: &Path, minutes: u32) -> Result<(), String> {
-        if !CHOICES.contains(&minutes) {
-            return Err("Not one of the choices.".into());
-        }
-        save(data_dir, minutes).map_err(|e| format!("Cannot save the setting: {e}"))?;
-        self.minutes.store(minutes, Ordering::Relaxed);
-        self.touch();
-        Ok(())
+    fn due_at(&self, minutes: u32, now_ms: u64, held: bool) -> bool {
+        due(minutes, now_ms.saturating_sub(self.last_use_ms.load(Ordering::Relaxed)), held)
     }
-
-    fn due_at(&self, now_ms: u64, transfer_running: bool) -> bool {
-        due(self.minutes(), now_ms.saturating_sub(self.last_use_ms.load(Ordering::Relaxed)), transfer_running)
-    }
-}
-
-fn save(dir: &Path, minutes: u32) -> std::io::Result<()> {
-    let tmp = dir.join(format!("{FILE}.tmp"));
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600);
-    }
-    let mut f = o.open(&tmp)?;
-    f.write_all(&serde_json::to_vec(&Saved { auto_lock_minutes: minutes }).map_err(std::io::Error::other)?)?;
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(&tmp, dir.join(FILE))
 }
 
 /// Starts checking (once per app run; it then runs until the app quits).
@@ -130,11 +87,12 @@ pub async fn lock_if_idle<R: Runtime>(app: &AppHandle<R>, now_ms: u64) -> bool {
     let core = {
         let mut slot = state.core.lock().await;
         let Some(core) = slot.as_ref() else { return false };
-        let running = core.transfers().iter().any(|t| t.state == TransferState::Running);
-        if !state.autolock.due_at(now_ms, running) {
+        let chosen = state.settings.get();
+        let held = core.transfers().iter().any(|t| holds(t, chosen.wait_for_sends, now_ms));
+        if !state.autolock.due_at(chosen.auto_lock_minutes, now_ms, held) {
             return false;
         }
-        core.security_event(format!("Locked automatically after {} minutes without use.", state.autolock.minutes()));
+        core.security_event(format!("Locked automatically after {} minutes without use.", chosen.auto_lock_minutes));
         slot.take()
     };
     if let Some(c) = core {
@@ -148,9 +106,10 @@ pub async fn lock_if_idle<R: Runtime>(app: &AppHandle<R>, now_ms: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::background::tests::transfer;
 
     #[test]
-    fn locks_only_after_the_time_and_never_during_a_transfer() {
+    fn locks_only_after_the_time_and_never_while_held() {
         assert!(!due(0, u64::MAX, false), "never");
         assert!(!due(15, 15 * 60_000 - 1, false));
         assert!(due(15, 15 * 60_000, false));
@@ -158,34 +117,28 @@ mod tests {
     }
 
     #[test]
-    fn the_setting_is_saved_owner_only_and_bad_files_give_the_default() {
-        let dir = std::env::temp_dir().join(format!("qs-autolock-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(AutoLock::load(&dir).minutes(), DEFAULT_MINUTES, "nothing saved");
-        let a = AutoLock::load(&dir);
-        assert!(a.set(&dir, 7).is_err(), "not a choice");
-        a.set(&dir, 5).unwrap();
-        assert_eq!(AutoLock::load(&dir).minutes(), 5);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(dir.join(FILE)).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600);
+    fn only_the_users_own_waiting_sends_hold_it_off_and_only_if_chosen() {
+        let t = |direction, state| TransferInfo { expires_at: 1000, ..transfer(direction, state) };
+        for chosen in [false, true] {
+            assert!(holds(&t("send", TransferState::Running), chosen, 0));
+            assert!(holds(&t("receive", TransferState::Running), chosen, 0));
+            for state in [TransferState::WaitingForPeer, TransferState::Offered] {
+                assert_eq!(holds(&t("send", state.clone()), chosen, 999), chosen);
+                assert!(!holds(&t("send", state.clone()), chosen, 1000), "it has expired");
+                assert!(!holds(&t("receive", state), chosen, 0), "another device's doing");
+            }
+            assert!(!holds(&t("receive", TransferState::AwaitingDecision), chosen, 0));
+            assert!(!holds(&t("send", TransferState::Completed), chosen, 0));
+            assert!(!holds(&t("send", TransferState::Failed { reason: "x".into() }), chosen, 0));
         }
-        std::fs::write(dir.join(FILE), br#"{"auto_lock_minutes": 999999}"#).unwrap();
-        assert_eq!(AutoLock::load(&dir).minutes(), DEFAULT_MINUTES, "out of range");
-        std::fs::write(dir.join(FILE), b"not json").unwrap();
-        assert_eq!(AutoLock::load(&dir).minutes(), DEFAULT_MINUTES, "unreadable");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn use_resets_the_clock() {
-        let dir = std::env::temp_dir().join(format!("qs-autolock-touch-{}", std::process::id()));
-        let a = AutoLock::load(&dir);
+        let a = AutoLock::new();
         let start = now_ms();
-        assert!(a.due_at(start + 31 * 60_000, false));
+        assert!(a.due_at(30, start + 31 * 60_000, false));
         a.touch();
-        assert!(!a.due_at(now_ms() + 29 * 60_000, false));
+        assert!(!a.due_at(30, now_ms() + 29 * 60_000, false));
     }
 }

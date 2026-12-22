@@ -383,6 +383,13 @@ legend {
 .spacer {
   flex: 1;
 }
+ul.plain {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
 .grid2 {
   display: grid;
   grid-template-columns: 1fr 1fr;

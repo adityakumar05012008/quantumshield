@@ -166,7 +166,7 @@ mod tray {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use qs_core::TransferInfo;
 
@@ -178,8 +178,8 @@ mod tests {
         assert_eq!(status_line(true, 2, 1), "2 devices connected · 1 waiting for you");
     }
 
-    fn transfer(direction: &'static str, state: TransferState) -> CoreEvent {
-        CoreEvent::Transfer(TransferInfo {
+    pub(crate) fn transfer(direction: &'static str, state: TransferState) -> TransferInfo {
+        TransferInfo {
             id: "ab12".into(),
             peer: "cd34".into(),
             peer_name: "Laptop".into(),
@@ -197,17 +197,18 @@ mod tests {
             expires_at: 0,
             created_ms: 0,
             updated_ms: 0,
-        })
+        }
     }
 
     #[test]
     fn only_offers_and_pairing_requests_need_a_decision() {
+        let event = |direction, state| CoreEvent::Transfer(transfer(direction, state));
         assert_eq!(
-            needs_decision(&transfer("receive", TransferState::AwaitingDecision)).as_deref(),
+            needs_decision(&event("receive", TransferState::AwaitingDecision)).as_deref(),
             Some("transfer ab12")
         );
-        assert_eq!(needs_decision(&transfer("send", TransferState::AwaitingDecision)), None);
-        assert_eq!(needs_decision(&transfer("receive", TransferState::Running)), None);
+        assert_eq!(needs_decision(&event("send", TransferState::AwaitingDecision)), None);
+        assert_eq!(needs_decision(&event("receive", TransferState::Running)), None);
         assert_eq!(needs_decision(&CoreEvent::PeersChanged), None);
         assert_eq!(needs_decision(&CoreEvent::InvitationClosed), None);
     }

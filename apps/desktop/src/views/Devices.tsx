@@ -49,6 +49,7 @@ export function Devices({
                 </div>
                 <StatusDot connected={p.connected} online={p.online} />
               </div>
+              <AutoAccept peer={p} notify={notify} />
               <details>
                 <summary>Fingerprint and address</summary>
                 <Fingerprint value={p.fingerprint} />
@@ -88,6 +89,55 @@ export function Devices({
       {revokeFor && <Revoke peer={revokeFor} onClose={() => setRevokeFor(null)} notify={notify} />}
       {renameFor && <Rename peer={renameFor} onClose={() => setRenameFor(null)} notify={notify} />}
     </section>
+  );
+}
+
+/** Whether what this device sends is saved without asking. Turning it on is confirmed, because it
+ * gives the device something it did not have; turning it off is not. */
+function AutoAccept({ peer, notify }: { peer: PeerInfo; notify: (m: string, bad?: boolean) => void }) {
+  const [confirm, setConfirm] = useState(false);
+  async function set(on: boolean) {
+    try {
+      await api.setAutoAccept(peer.device_id, on);
+      notify(on ? `Files from ${peer.name} are now saved without asking.` : `You are asked before saving files from ${peer.name}.`);
+    } catch (e) {
+      notify(errorText(e), true);
+    } finally {
+      setConfirm(false);
+    }
+  }
+  return (
+    <>
+      <label className="checkbox">
+        <input
+          type="checkbox"
+          checked={peer.auto_accept}
+          onChange={(e) => (e.target.checked ? setConfirm(true) : void set(false))}
+        />
+        <span>Save files from this device without asking</span>
+      </label>
+      {confirm && (
+        <Modal title={`Save files from ${peer.name} without asking?`} onClose={() => setConfirm(false)}>
+          <div className="stack">
+            <p>
+              What it sends then goes straight to your QuantumShield folder and shows up under Transfers, also while you are
+              away. Turn this on only for a device you control.
+            </p>
+            <ul className="plain">
+              <li>You are still asked about apps, installers and scripts, and when this device is short of space.</li>
+              <li>Files arrive over whatever network this device is on, mobile data included.</li>
+              <li>If that device is ever hacked or stolen, it can put files here until you remove it.</li>
+            </ul>
+            <div className="row end">
+              <button onClick={() => setConfirm(false)}>Keep asking</button>
+              <button className="primary" onClick={() => void set(true)}>
+                Save without asking
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </>
   );
 }
 

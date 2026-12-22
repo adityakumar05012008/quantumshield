@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, errorText, onCoreEvent, type LogEntry, type MeInfo, type NodeInfo, type SecurityLogInfo } from "../api";
+import {
+  api,
+  errorText,
+  onCoreEvent,
+  type LogEntry,
+  type MeInfo,
+  type NodeInfo,
+  type SecurityLogInfo,
+  type Settings,
+} from "../api";
 import { Fingerprint, formatTime } from "../ui";
 import { isMobile, osName, shownFolder } from "../platform";
 
@@ -113,36 +122,63 @@ const AUTO_LOCK_CHOICES: [number, string][] = [
 
 /** How long the app waits, unused, before it locks itself. */
 function AutoLockSetting() {
-  const [minutes, setMinutes] = useState<number | null>(null);
+  const [settings, setSettings] = useState<Settings | null>(null);
   const [error, setError] = useState("");
+  const load = useCallback(() => api.settings().then(setSettings, (e) => setError(errorText(e))), []);
   useEffect(() => {
-    api.autoLock().then(setMinutes, (e) => setError(errorText(e)));
-  }, []);
-  const change = async (m: number) => {
+    void load();
+  }, [load]);
+  const change = async (f: () => Promise<void>) => {
     try {
-      await api.setAutoLock(m);
-      setMinutes(m);
+      await f();
       setError("");
     } catch (e) {
       setError(errorText(e));
     }
+    await load();
   };
   return (
     <div>
       <h3>Lock automatically</h3>
-      {minutes !== null && (
-        <select className="narrow" value={minutes} onChange={(e) => void change(Number(e.target.value))}>
-          {AUTO_LOCK_CHOICES.map(([m, label]) => (
-            <option key={m} value={m}>
-              {label}
-            </option>
-          ))}
-        </select>
+      {settings && (
+        <div className="stack">
+          <select
+            className="narrow"
+            value={settings.auto_lock_minutes}
+            onChange={(e) => {
+              const minutes = Number(e.target.value);
+              void change(() => api.setAutoLock(minutes));
+            }}
+          >
+            {AUTO_LOCK_CHOICES.map(([m, label]) => (
+              <option key={m} value={m}>
+                {label}
+              </option>
+            ))}
+          </select>
+          {settings.auto_lock_minutes !== 0 && (
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={settings.wait_for_sends}
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  void change(() => api.setWaitForSends(on));
+                }}
+              />
+              <span>
+                Stay unlocked while files you sent wait for their device (at most 7 days). Your keys stay in memory for that
+                long, so use it on a device only you can reach.
+              </span>
+            </label>
+          )}
+        </div>
       )}
       {error && <p className="error">{error}</p>}
       <p className="hint">
         Locking forgets the keys, so nobody using this device can send, accept or pair in your name. While locked, your
-        devices cannot reach this one and offers cannot arrive. A transfer that is running holds it off; time asleep counts.
+        devices cannot reach this one and files cannot arrive or leave. A transfer that is running holds it off; time asleep
+        counts.
       </p>
     </div>
   );

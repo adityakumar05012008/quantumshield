@@ -26,6 +26,7 @@ mod background;
 #[cfg(any(target_os = "ios", test))]
 mod ios;
 mod navigation;
+mod settings;
 
 #[doc(hidden)]
 pub use autolock::lock_if_idle;
@@ -39,6 +40,7 @@ struct AppState {
     download_dir: PathBuf,
     low_memory_kdf: bool,
     autolock: autolock::AutoLock,
+    settings: settings::Settings,
 }
 
 /// Where the app keeps its identity and saves received files.
@@ -58,7 +60,8 @@ impl AppState {
     fn new(d: Dirs) -> Self {
         Self {
             core: Mutex::new(None),
-            autolock: autolock::AutoLock::load(&d.data_dir),
+            autolock: autolock::AutoLock::new(),
+            settings: settings::Settings::load(&d.data_dir),
             data_dir: d.data_dir,
             download_dir: d.download_dir,
             low_memory_kdf: d.low_memory_kdf,
@@ -226,19 +229,34 @@ async fn lock<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> CmdR
     Ok(())
 }
 
-/// Minutes without use before the app locks itself; 0 is never.
+/// The app's settings, as saved.
 #[tauri::command]
-fn auto_lock(state: State<'_, AppState>) -> u32 {
-    state.autolock.minutes()
+fn settings(state: State<'_, AppState>) -> settings::Values {
+    state.settings.get()
 }
 
-/// Changes the time before the app locks itself (one of the offered choices). Unlocked only.
-#[tauri::command]
-async fn set_auto_lock(state: State<'_, AppState>, minutes: u32) -> CmdResult<()> {
+/// Changes a setting. Unlocked only: who finds the app locked cannot make it stay unlocked for
+/// longer next time.
+async fn change_setting(state: &AppState, f: impl FnOnce(&mut settings::Values)) -> CmdResult<()> {
     if state.core.lock().await.is_none() {
         return Err("QuantumShield is locked.".into());
     }
-    state.autolock.set(&state.data_dir, minutes)
+    state.settings.change(f)?;
+    state.autolock.touch();
+    Ok(())
+}
+
+/// Changes the minutes without use before the app locks itself (one of the offered choices; 0 is
+/// never).
+#[tauri::command]
+async fn set_auto_lock(state: State<'_, AppState>, minutes: u32) -> CmdResult<()> {
+    change_setting(&state, |v| v.auto_lock_minutes = minutes).await
+}
+
+/// Whether the app stays unlocked while something the user sent waits for its device.
+#[tauri::command]
+async fn set_wait_for_sends(state: State<'_, AppState>, on: bool) -> CmdResult<()> {
+    change_setting(&state, |v| v.wait_for_sends = on).await
 }
 
 /// The user is working in the window (sent at most every 15 seconds).
@@ -422,6 +440,12 @@ async fn rename_peer(state: State<'_, AppState>, peer: String, name: String) -> 
     state.core().await?.rename_peer(&peer, &name).map_err(|e| e.0)
 }
 
+/// `on`: save what this device sends without asking. Apps and scripts are asked about either way.
+#[tauri::command]
+async fn set_auto_accept(state: State<'_, AppState>, peer: String, on: bool) -> CmdResult<()> {
+    state.core().await?.set_auto_accept(&peer, on).map_err(|e| e.0)
+}
+
 #[tauri::command]
 async fn connect(state: State<'_, AppState>, peer: String) -> CmdResult<()> {
     state.core().await?.connect(&peer).map_err(|e| e.0)
@@ -509,8 +533,9 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>, dirs: Option<Dirs>) -> Build
         create,
         unlock,
         lock,
-        auto_lock,
+        settings,
         set_auto_lock,
+        set_wait_for_sends,
         note_activity,
         me,
         peers,
@@ -532,6 +557,7 @@ pub fn app_builder<R: Runtime>(builder: Builder<R>, dirs: Option<Dirs>) -> Build
         revoke,
         set_peer_address,
         rename_peer,
+        set_auto_accept,
         connect,
         node_info,
         set_node,

@@ -32,6 +32,8 @@ export interface PeerInfo {
   fingerprint: string;
   suite: string;
   paired_at: number;
+  /** What it sends is saved without asking (apps and scripts are still asked about). */
+  auto_accept: boolean;
   online: boolean;
   connected: boolean;
   /** Where the session runs while one is up, otherwise the newest address known. */
@@ -42,6 +44,16 @@ export interface PeerInfo {
   rtt_ms: number | null;
   /** Why no session can start while the device is online, if the policy or the node is the reason. */
   blocked: string | null;
+}
+
+/** The app's settings on this device. */
+export interface Settings {
+  /** Minutes without use before the app locks itself; 0 is never. */
+  auto_lock_minutes: number;
+  /** Stay unlocked while something sent from here waits for its device. */
+  wait_for_sends: boolean;
+  /** Android: stay reachable after the user leaves the app. */
+  background: boolean;
 }
 
 export type TransferState =
@@ -164,8 +176,9 @@ export const api = {
   create: (name: string, passphrase: string, high: boolean) => invoke<MeInfo>("create", { name, passphrase, high }),
   unlock: (passphrase: string) => invoke<MeInfo>("unlock", { passphrase }),
   lock: () => invoke<void>("lock"),
-  autoLock: () => invoke<number>("auto_lock"),
+  settings: () => invoke<Settings>("settings"),
   setAutoLock: (minutes: number) => invoke<void>("set_auto_lock", { minutes }),
+  setWaitForSends: (on: boolean) => invoke<void>("set_wait_for_sends", { on }),
   noteActivity: () => invoke<void>("note_activity"),
   me: () => invoke<MeInfo>("me"),
   peers: () => invoke<PeerInfo[]>("peers"),
@@ -190,6 +203,7 @@ export const api = {
   setPeerAddress: (peer: string, address: string) => invoke<void>("set_peer_address", { peer, address }),
   connect: (peer: string) => invoke<void>("connect", { peer }),
   renamePeer: (peer: string, name: string) => invoke<void>("rename_peer", { peer, name }),
+  setAutoAccept: (peer: string, on: boolean) => invoke<void>("set_auto_accept", { peer, on }),
   nodeInfo: () => invoke<NodeInfo>("node_info"),
   setNode: (address: string | null) => invoke<NodeInfo>("set_node", { address }),
   setNodeEnabled: (enabled: boolean) => invoke<NodeInfo>("set_node_enabled", { enabled }),

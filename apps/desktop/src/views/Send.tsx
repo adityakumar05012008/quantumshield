@@ -110,7 +110,8 @@ export function Send({
           ))}
           {chosen.some((id) => !peers.find((p) => p.device_id === id)?.online) && (
             <p className="muted small">
-              Devices that are not reachable now get the files when they are, as long as this app stays open.
+              Devices that are not reachable now get the files later, when that device and this one are both on and unlocked:
+              within 7 days.{!isMobile() && " Leave the files where they are until then."}
             </p>
           )}
           {chosen.length > 1 && (
@@ -160,7 +161,7 @@ export function Send({
       </div>
       <p className="muted small">
         Every file is hashed and listed in a manifest signed by this device. The other device checks every chunk and the whole
-        file before saving it, and asks its user before accepting.
+        file before saving it, and asks its user first unless they let this device save without asking.
       </p>
     </section>
   );

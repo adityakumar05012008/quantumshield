@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-auto-accept"
+description = "Enables the set_auto_accept command without any pre-configured scope."
+commands.allow = ["set_auto_accept"]
+
+[[permission]]
+identifier = "deny-set-auto-accept"
+description = "Denies the set_auto_accept command without any pre-configured scope."
+commands.deny = ["set_auto_accept"]
