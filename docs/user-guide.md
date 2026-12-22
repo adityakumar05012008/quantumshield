@@ -222,7 +222,7 @@ These times come from how often the app tries (once a minute at most) and from t
 
 ### 6.1 Devices on other networks
 
-**There is nothing to set up.** Paired devices find each other wherever they are: at home, at work, on mobile data. Pairing works from anywhere, too (section 3). Both devices need a connection to the internet, QuantumShield from 2026-12-22 or later, and the app open and unlocked.
+**There is nothing to set up.** Paired devices find each other wherever they are: at home, at work, on mobile data. Pairing works from anywhere, too (section 3). Both devices need a connection to the internet, QuantumShield from 2026-12-22 or later (install it over the old version: your identity and your paired devices stay), and the app open and unlocked.
 
 **This device → Devices on other networks** shows how it stands:
 

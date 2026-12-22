@@ -53,7 +53,7 @@ The carrier alone, without QuantumShield on top, moved 4 MiB in 34 s through a r
 
 ## 4. The Android app
 
-On the emulator, against a Mac that it could reach only over the internet: [Android test record](android-emulator.md), §7.
+On the emulator, against a Mac that it could reach only over the internet, and an update of both from the version before: [Android test record](android-emulator.md), §7.
 
 ## 5. Automated tests
 
@@ -99,6 +99,7 @@ All are fixed.
 |---|---|
 | Right after a start, the first attempt waited for old addresses to time out before it tried the line: 5.8 s lost | Timing the live tests; now `a_line_that_comes_up_joins_the_attempt_that_is_running` |
 | A service that was stopped within milliseconds of its start never finished stopping, so locking the app right after unlocking could have hung it | CI on Linux, where `qs init` did not end; now `a_service_stopped_right_after_its_start_leaves_nothing_running` |
+| Nothing limited how many connections a paired device that was taken over could leave half-finished on a line; each took up memory for 10 s | Reading the code again; now `links_that_say_nothing_are_held_to_a_few` |
 | After `quit`, the command-line console waited for one more line of input (an old fault, not one of lines) | The measurement in §2; now `quit_ends_the_console_while_its_input_stays_open` |
 
 ## 7. Not tested

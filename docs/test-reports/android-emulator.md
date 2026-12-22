@@ -131,4 +131,14 @@ Lines (QS-DOC-05 §12) in the app itself: a release build (arm64, 34.8 MB, signe
 | **Lock** | The Mac saw the phone leave within 1 s |
 | Log and memory | No crash; about 102 MB |
 
+**Updating from the version before** (commit `5256f41`, which has no lines). The phone and the CLI, both on the old version, were paired on one network. Then both were updated in place, the app by installing the new package over the old one, and the program on the Mac got another port, so that the address the phone remembered led nowhere.
+
+| Check | Result |
+|---|---|
+| Identity, paired device and settings | Kept; the app asked for the same passphrase |
+| Finding each other, with nothing set up | 7.4 s after unlocking the app. The card said "Direct · IPv6" |
+| Mac → phone, 3 MB, twice (asked about, then saved without asking) | 0.6 s after **Accept**, and 0.4 s; SHA-256 equal |
+| Locked and unlocked, twice | Back 6.0 s and 6.8 s after unlocking. The Mac saw the first lock after 0.5 s, the second after 11 s: a device is shown as online for 10 s after it appeared, and this one was locked 2 s after |
+| Log | No crash |
+
 Not tested: a real phone and real mobile data (the emulator's goes through the Mac as well), hours of sleep, battery use, two phones, and a network that blocks UDP.
