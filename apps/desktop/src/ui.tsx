@@ -33,6 +33,16 @@ export function baseName(p: string): string {
   return parts[parts.length - 1] ?? p;
 }
 
+/** The logo, black or white after the theme. scripts/make-icons.mjs has the same drawing. */
+export function Logo({ height }: { height: number }) {
+  return (
+    <svg className="logo" width={(height * 56) / 65} height={height} viewBox="20 16 56 65" aria-hidden="true">
+      <path d="M59 20H33A9 9 0 0 0 24 29V45C24 51.3 25.9 56.7 29.1 61.4" />
+      <path d="M72 27.5V45C72 60 61 70 48 77C45.1 75.5 42.4 73.8 39.8 71.9" />
+    </svg>
+  );
+}
+
 /** A fingerprint as a grid of 5-digit groups, easy to compare aloud. */
 export function Fingerprint({ value, large }: { value: string; large?: boolean }) {
   const groups = value.split(/\s+/).filter(Boolean);
