@@ -243,6 +243,7 @@ Evidence names a test, a document or an entry in the [vulnerability register](vu
 | EP-7 | T | Stored files changed or swapped | Sealed tables bound to device, table and seal count; the security log is MAC-chained | ✓ | fuzz target `storage`; QS-VR-006 |
 | EP-7 | R | Events denied or erased | Security log: changes, removals and reordering are detected. It is tamper-evident, not tamper-proof: restoring every log file together is not detected. | ◐ | known limitations §4 |
 | EP-7 | I | Disk theft (T-13, T-14) | Everything encrypted under a key from the passphrase (Argon2id, 256 MiB, t=3, p=4), including where paired devices were last seen (`network.db`, since 2026-12-21). Folder 0700 and files 0600 on macOS and Linux. | ✓ | `no_secret_is_stored_in_the_clear`; `known_addresses_survive_a_restart` |
+| EP-7 | I | Android's backup, or a move to a new phone, copies the key files and the copies of files being sent (T-13, T-14) | The app is left out of both. iOS: not yet | ◐ | QS-VR-029 |
 | EP-7 | I | The KWK in the OS keystore (T-13) | Not built: the passphrase only | ✗ | QS-VR-008 |
 | EP-7 | I | Keys written to disk in a core dump after a crash (T-20) | Core-file limit 0 (soft and hard) at start-up; not dumpable on Linux and Android. Not on Windows. | ◐ | QS-VR-009 |
 | EP-7 | I | Other accounts on the computer list the data folder | Folder created 0700, and tightened at each unlock if an older build made it 0755 | ✓ | QS-VR-020 |

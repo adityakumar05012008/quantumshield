@@ -70,6 +70,8 @@ The APK is under `apps/desktop/src-tauri/gen/android/app/build/outputs/apk/`. A 
 
 **Installing on a phone.** Copy the APK to the phone and open it. Android asks you to allow installing apps from the app you opened it with (Files, a browser); allow it for that install only, then turn it off again. Google Play Protect may warn that it does not know the app. Install only an APK you built yourself or got from someone you trust.
 
+**A new phone** is a new device: nothing of the app moves along from the old one, so set it up and pair it again. Files you received are in the phone's Download folder.
+
 ### 1.4 Build the iOS app (development)
 
 The iOS app is the same app with the phone layout. It needs iOS 15 or later, on an iPhone or iPad. There is no App Store or TestFlight release, and no signed build: so far it has been tried only in the iOS Simulator.

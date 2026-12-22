@@ -77,7 +77,7 @@ This list is meant to be complete and plain. If something is not here and you th
   - The key-wrapping key comes from your passphrase (Argon2id).
   - Storing it in the OS keychain (ADR-0003) is not offered yet, so you type the passphrase at each start.
 * **No recovery.** If you forget the passphrase, the identity cannot be opened. Create a new one and pair your devices again. This is deliberate: there is no back door.
-* **No backup or multi-device identity.** Each installation is its own device with its own keys.
+* **No backup or multi-device identity.** Each installation is its own device with its own keys. On Android nothing of the app goes into Google's backup or along to a new phone. Builds from before 2026-12-22 did not prevent that, and the iOS app does not yet (QS-VR-029).
 * **Revocation is local.** Revoking a device stops your device from talking to it. The revoked device is not told, and devices that are paired with it but not with you are not affected.
 * **Groups are not implemented** (QS-DOC-03 §12).
 * **The security log shows tampering; it cannot prevent it.**

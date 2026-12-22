@@ -106,6 +106,7 @@ The emulator's camera looks into a 3D room. A picture on its wall showed the cod
 4. **The camera could not be closed:** Back closed the dialog behind it, and a camera still starting ignored the request to stop.
 5. **Old pages stayed alive** after the window was closed and opened again: two or three ran at once. The old one is destroyed now.
 6. **The permanent notification did not come back** when notifications were allowed later.
+7. **Android's backup took the app's private files** (QS-VR-029), with the keys and the copies of files being sent. Tested with `bmgr backupnow` and Android's local test transport, set once to an encrypted cloud backup and once to a move to a new phone. Before: both stored three key files and two sent photos. After (**R**): neither stored anything, and the log shows Android reading the rules and leaving out all nine places an app can keep files in. Android's own script for a real move between two phones was not run.
 
 ### 6.4 Not tested
 
