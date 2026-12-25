@@ -46,6 +46,8 @@
 | FIPS 206 (draft) | FN-DSA (Falcon) | Draft | **Not used.** Signing needs floating-point Gaussian sampling, which is hard to make constant-time. Its smaller signatures are not needed here. |
 | HQC | Code-based KEM | Selected Mar 2025 as backup KEM, standard not final | Not used. The suite registry leaves room to add it as an alternative if lattices weaken. |
 
+**Added 2026-12-25: quantum algorithms for module lattices.** On 30 November 2026 Anthropic published quantum algorithms for some module-lattice problems, the family that ML-KEM and ML-DSA rest on. The Cryptography Incident Review Group found that they need far more computation than the best attacks known before on either standard. It advises to go on with the move to post-quantum cryptography, to be able to replace algorithms quickly, and to combine schemes that rest on different mathematics. → Nothing changes in QuantumShield today; [QS-VR-032](vulnerability-register.md) follows it.
+
 ### 2.2 NIST guidance that constrains the design
 
 * **SP 800-227 (final, Sep 2025): *Recommendations for Key-Encapsulation Mechanisms*.** Covers KEM usage, key confirmation, and composite/hybrid KEMs (it gives X-Wing as an example). It notes that a hybrid's security depends on how the combination is built. → We use a combiner whose security argument is already established (TLS 1.3 hybrid design) and do not invent one.
@@ -231,6 +233,7 @@ Standards and guidance
 - NIST FIPS 203 / 204 / 205: <https://csrc.nist.gov/pubs/fips/203/final>, <https://csrc.nist.gov/pubs/fips/204/final>, <https://csrc.nist.gov/pubs/fips/205/final>
 - NIST SP 800-227 (final): <https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-227.pdf>, announcement <https://csrc.nist.gov/news/2025/nist-publishes-sp-800-227>
 - NIST IR 8547 (final, 2026): <https://nvlpubs.nist.gov/nistpubs/ir/2026/NIST.IR.8547.pdf>
+- CIRG, *Initial Assessment of Anthropic's Findings on Lattice Cryptography* (30 Nov 2026): <https://cirg.org/statements/1>
 - RFC 10024: <https://www.rfc-editor.org/rfc/rfc10024>
 - X-Wing draft: <https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/>
 - Hybrid KEMs draft: <https://www.ietf.org/archive/id/draft-irtf-cfrg-hybrid-kems-11.html>

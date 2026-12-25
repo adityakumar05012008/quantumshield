@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Document | Known limitations (required document, QS-DOC-04 §6) |
-| Date | 2026-12-22 |
+| Date | 2026-12-25 |
 | Applies to | Version 0.1 (development): `qs` CLI, the desktop app, and the Android and iOS apps (in development) |
 
 This list is meant to be complete and plain. If something is not here and you think it should be, it is a documentation bug.
@@ -18,6 +18,7 @@ This list is meant to be complete and plain. If something is not here and you th
   - It says nothing about implementation bugs, side channels or computational security.
   - Rekeying, transfers and the network layer are not modelled.
 * **Not "quantum-proof".** The design uses NIST's post-quantum standards (ML-KEM, ML-DSA) in hybrid with X25519, so an attacker must break both. That is the claim, and the only one.
+  - A large quantum computer would break X25519, so against one the protection rests on ML-KEM and ML-DSA alone, and both rest on module lattices. The quantum algorithms published for such lattices in November 2026 do not reach the sizes used here (QS-VR-032). There is no suite without lattices yet.
 * **Unsigned builds.**
   - Release binaries are not signed with a developer certificate or notarized (QS-DOC-04 Stage 9 needs Apple and Windows signing certificates). macOS builds are signed ad hoc, which keeps the bundle intact and lets **Open Anyway** work, but proves nothing about who built it.
   - macOS Gatekeeper and Windows SmartScreen will warn. Verify what you run, for example by building from source.

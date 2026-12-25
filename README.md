@@ -1,6 +1,51 @@
 # QuantumShield
 
-A post-quantum, end-to-end encrypted, peer-to-peer file-sharing application for macOS, Windows and Linux.
+**File sharing built for the day RSA-2048 falls.** Pair two devices once, then send files straight from one to the other, end-to-end encrypted with the post-quantum standards ML-KEM and ML-DSA. No account, and no server that keeps your files. For macOS, Windows and Linux, with early Android and iOS apps.
+
+[Website](https://adityakumar05012008.github.io/quantumshield/) · [User guide](docs/user-guide.md) · [Threat model](docs/02-threat-model.md) · [Test records](#documents) · [What it does not claim](#what-quantumshield-does-not-claim)
+
+## The problem
+
+Much of today's encryption still agrees its keys with RSA or elliptic curves. A large enough quantum computer would break both. Nobody has one yet, but anyone can record encrypted files now and open them once somebody does: *harvest now, decrypt later*. Medical records, contracts and ID documents may have to stay private for decades.
+
+The estimated size of that computer keeps shrinking:
+
+| Published | Physical qubits estimated to factor RSA-2048 | Paper |
+|---|---|---|
+| May 2019 | 20 million | [Gidney, Ekerå](https://arxiv.org/abs/1905.09749) |
+| May 2025 | under 1 million | [Gidney](https://arxiv.org/abs/2505.15917) |
+| February 2026 | under 100,000 | [Webster and others](https://arxiv.org/abs/2602.11457) |
+| October 2026 | 22,593 "cat" qubits | [Alice & Bob](https://arxiv.org/abs/2610.37839) |
+
+These are estimates for machines that do not exist, and they assume different kinds of hardware, so they do not compare one to one. **RSA-2048 has not been broken.** But moving to new cryptography takes years, and NIST ends the use of RSA and elliptic curves in its standards after 2035 ([research report §2.2](docs/01-research-report.md#22-nist-guidance-that-constrains-the-design)).
+
+## How it works
+
+```mermaid
+flowchart LR
+    A["Your device<br/>ML-DSA-65 identity"] <-->|"direct, where the networks allow it"| B["The other device<br/>ML-DSA-65 identity"]
+    A <-.->|"sealed packets only"| R(["Relay<br/>not trusted"])
+    R <-.->|"sealed packets only"| B
+```
+
+1. **Pair once.** Scan a QR code and compare fingerprints on both screens. From then on each device recognizes the other by its ML-DSA-65 key.
+2. **Connect.** The connection is QUIC with TLS 1.3, and accepts nothing but the hybrid key exchange X25519MLKEM768. Inside it runs QSH, a second handshake with ML-KEM-768 and X25519, signed by both devices.
+3. **Send.** Every file is encrypted again under a key of its own, in chunks, with AES-256-GCM. A signed manifest covers all of it, and nothing is handed to you before it has been verified. If the other device is off, the file waits on yours and goes out by itself later.
+
+## What has been shown so far
+
+| | Evidence |
+|---|---|
+| Devices on different networks pair and exchange files with nothing to set up | Four pairs of machines on real networks. With programs that stay open: about 5 seconds to pair, plus the time to compare fingerprints ([record](docs/test-reports/lines.md)) |
+| Automated tests | 428 pass on Linux and on macOS, 425 on Windows, on 22 December 2026 ([CI](https://github.com/adityakumar05012008/quantumshield/actions/workflows/ci.yml)) |
+| The handshake's logic | 17 lemmas verified with the Tamarin prover, in a symbolic model ([formal](formal/README.md)) |
+| Behaviour under floods | Paired devices kept working through 5-minute floods, each time inside one machine, not over a network ([load tests](docs/test-reports/load-tests.md)) |
+
+All of it is the project's own testing. Nobody outside has audited it.
+
+## Built with
+
+Rust. [aws-lc-rs](https://crates.io/crates/aws-lc-rs) for the cryptography, [argon2](https://crates.io/crates/argon2) for the passphrase, [rustls](https://crates.io/crates/rustls) and [quinn](https://crates.io/crates/quinn) for TLS and QUIC, [iroh](https://crates.io/crates/iroh) with n0's public relays between networks, [Tauri](https://tauri.app) and [React](https://react.dev) for the app, [Tamarin](https://tamarin-prover.com) for the model. Everything else is in the [dependency audit](docs/dependency-audit.md).
 
 > **Status: development version 0.1. Not audited. Unsigned builds.**
 >
@@ -54,9 +99,9 @@ Each device has an **ML-DSA-65** identity (FIPS 204). Devices are paired by QR c
 | QS-DOC-05 | [Network Protocol](docs/05-network-protocol.md) | Draft v0.6 (direct connections, LAN presence, coordination node, lines between networks) |
 | QS-DOC-06 | [File Transfer Protocol](docs/06-file-transfer-protocol.md) | Draft v0.1 |
 | | [Installation and user guide](docs/user-guide.md) | 2026-12-22 |
-| | [Known limitations](docs/known-limitations.md) | 2026-12-22 |
+| | [Known limitations](docs/known-limitations.md) | 2026-12-25 |
 | | [Dependency audit and bill of materials](docs/dependency-audit.md) | 2026-12-10; §8 and §9 2026-12-22 |
-| | [Vulnerability register](docs/vulnerability-register.md) | 2026-12-22 |
+| | [Vulnerability register](docs/vulnerability-register.md) | 2026-12-25 |
 | | [V4 security assessment](docs/v4-assessment.md): what the V4 directive needs, what is done, gate status | 2026-12-11 |
 | | [Private network plan](docs/private-network-plan.md): options, a staged plan and the owner's decisions (ADR-0004). Stages N1 to N3 built, tested on one computer only | 2026-12-19 |
 | | [Incident response](docs/incident-response.md) | 2026-12-10 |
